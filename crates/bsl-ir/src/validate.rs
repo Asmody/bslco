@@ -44,14 +44,35 @@ impl AirModule {
                         format!("Block {} has id {} in {}", block_index, block.id, function.name),
                     ));
                 }
-                for op in &block.ops {
+                let mut seen_catch = false;
+                for (op_index, op) in block.ops.iter().enumerate() {
                     if let Some(target) = op.unwind {
                         if target as usize >= function.blocks.len() {
                             errors.push(AirValidationError::new(
                                 "air.bad_block",
                                 format!("Unwind target {} out of range in {}", target, function.name),
                             ));
+                        } else if !function.blocks[target as usize].handler {
+                            errors.push(AirValidationError::new(
+                                "air.bad_unwind_target",
+                                format!(
+                                    "Unwind target {} is not a handler block in {}",
+                                    target, function.name
+                                ),
+                            ));
                         }
+                    }
+                    if matches!(op.instr, AirInstr::CatchException { .. }) {
+                        if op_index != 0 || !block.handler || seen_catch {
+                            errors.push(AirValidationError::new(
+                                "air.bad_catch_placement",
+                                format!(
+                                    "CatchException must be the single first instruction of a handler block in {}",
+                                    function.name
+                                ),
+                            ));
+                        }
+                        seen_catch = true;
                     }
                     validate_instr(&op.instr, self, function, &mut errors);
                 }
@@ -72,7 +93,17 @@ impl AirModule {
                             check_value(*value, function, &mut errors);
                         }
                         if let Some(target) = unwind {
-                            check_block(*target, function, &mut errors);
+                            if *target as usize >= function.blocks.len() {
+                                check_block(*target, function, &mut errors);
+                            } else if !function.blocks[*target as usize].handler {
+                                errors.push(AirValidationError::new(
+                                    "air.bad_unwind_target",
+                                    format!(
+                                        "Raise unwind target {} is not a handler block in {}",
+                                        target, function.name
+                                    ),
+                                ));
+                            }
                         }
                     }
                     AirTerminator::Unreachable => {}
@@ -132,6 +163,27 @@ fn validate_instr(instr: &AirInstr, module: &AirModule, function: &AirFunction, 
         }
         AirInstr::SlotSet { slot, value } => {
             check_slot(slot, module, function, errors);
+            check_value(*value, function, errors);
+        }
+        AirInstr::RefMakeSlot { dest, slot } => {
+            check_dest(*dest);
+            check_slot(slot, module, function, errors);
+        }
+        AirInstr::RefMakeMember { dest, object, .. } => {
+            check_dest(*dest);
+            check_value(*object, function, errors);
+        }
+        AirInstr::RefMakeIndex { dest, object, index } => {
+            check_dest(*dest);
+            check_value(*object, function, errors);
+            check_value(*index, function, errors);
+        }
+        AirInstr::RefGet { dest, reference } => {
+            check_dest(*dest);
+            check_value(*reference, function, errors);
+        }
+        AirInstr::RefSet { reference, value } => {
+            check_value(*reference, function, errors);
             check_value(*value, function, errors);
         }
         AirInstr::ToBool { dest, value } => {

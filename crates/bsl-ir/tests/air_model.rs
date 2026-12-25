@@ -14,10 +14,12 @@ fn valid_module() -> AirModule {
     };
     AirModule {
         name: "m".to_string(),
+        module_id: None,
         span: span(),
         globals: vec![AirGlobal {
             name: "Г".to_string(),
             symbol: 0,
+            annotations: vec![],
             ty: AirType::Any,
             export: true,
             span: span(),
@@ -26,9 +28,11 @@ fn valid_module() -> AirModule {
             id: 0,
             name: "Ф".to_string(),
             symbol: Some(1),
+            annotations: vec![],
             params: vec![AirParam {
                 slot: 0,
                 name: "А".to_string(),
+                annotations: vec![],
                 by_value: true,
                 optional: false,
             }],
@@ -40,10 +44,11 @@ fn valid_module() -> AirModule {
             entry: 0,
             blocks: vec![AirBlock {
                 id: 0,
+                handler: false,
                 ops: vec![
-                    AirOp { instr: AirInstr::SlotGet { dest: 1, slot: SlotRef::Local(0) }, unwind: None },
-                    AirOp { instr: AirInstr::Const { dest: 2, value: AirConst::Number("1".to_string()) }, unwind: None },
-                    AirOp { instr, unwind: None },
+                    AirOp { instr: AirInstr::SlotGet { dest: 1, slot: SlotRef::Local(0) }, unwind: None, span: span() },
+                    AirOp { instr: AirInstr::Const { dest: 2, value: AirConst::Number("1".to_string()) }, unwind: None, span: span() },
+                    AirOp { instr, unwind: None, span: span() },
                 ],
                 terminator: AirTerminator::Return { value: Some(0) },
                 span: span(),
@@ -101,6 +106,96 @@ fn validator_rejects_function_id_mismatch_or_empty_functions() {
     module.functions[0].id = 7;
     assert!(module.validate().unwrap_err().iter().any(|e| e.code == "air.bad_function_id"));
 
-    let empty = AirModule { name: "e".into(), span: span(), globals: vec![], functions: vec![] };
+    let empty = AirModule { name: "e".into(), module_id: None, span: span(), globals: vec![], functions: vec![] };
     assert_eq!(empty.validate(), Ok(()));
+}
+
+#[test]
+fn validator_requires_unwind_targets_to_be_handler_blocks() {
+    let mut module = valid_module();
+    module.functions[0].blocks[0].ops[0].unwind = Some(0);
+    let errors = module.validate().unwrap_err();
+    assert!(errors.iter().any(|e| e.code == "air.bad_unwind_target"), "{errors:?}");
+
+    let mut module = valid_module();
+    module.functions[0].blocks[0].terminator = AirTerminator::Raise { value: None, unwind: Some(0) };
+    let errors = module.validate().unwrap_err();
+    assert!(errors.iter().any(|e| e.code == "air.bad_unwind_target"), "{errors:?}");
+}
+
+#[test]
+fn validator_restricts_catch_exception_placement() {
+    let mut module = valid_module();
+    module.functions[0].blocks[0].ops.insert(
+        0,
+        AirOp { instr: AirInstr::CatchException { dest: 0 }, unwind: None, span: span() },
+    );
+    let errors = module.validate().unwrap_err();
+    assert!(errors.iter().any(|e| e.code == "air.bad_catch_placement"), "{errors:?}");
+
+    let mut module = valid_module();
+    module.functions[0].blocks[0].handler = true;
+    module.functions[0].blocks[0].ops.insert(
+        1,
+        AirOp { instr: AirInstr::CatchException { dest: 0 }, unwind: None, span: span() },
+    );
+    let errors = module.validate().unwrap_err();
+    assert!(errors.iter().any(|e| e.code == "air.bad_catch_placement"), "{errors:?}");
+
+    let mut module = valid_module();
+    module.functions[0].blocks[0].ops.insert(
+        0,
+        AirOp { instr: AirInstr::CatchException { dest: 0 }, unwind: None, span: span() },
+    );
+    module.functions[0].blocks[0].handler = true;
+    module.functions[0].blocks[0].ops.insert(
+        1,
+        AirOp { instr: AirInstr::CatchException { dest: 1 }, unwind: None, span: span() },
+    );
+    let errors = module.validate().unwrap_err();
+    assert!(errors.iter().any(|e| e.code == "air.bad_catch_placement"), "{errors:?}");
+}
+
+#[test]
+fn validator_accepts_try_and_cleanup_handler_blocks() {
+    let mut module = valid_module();
+    module.functions[0].blocks[0].terminator = AirTerminator::Jump(1);
+    module.functions[0].blocks.push(AirBlock {
+        id: 1,
+        handler: true,
+        ops: vec![AirOp { instr: AirInstr::CatchException { dest: 0 }, unwind: None, span: span() }],
+        terminator: AirTerminator::Return { value: None },
+        span: span(),
+    });
+    assert_eq!(module.validate(), Ok(()));
+
+    let mut module = valid_module();
+    module.functions[0].blocks[0].terminator = AirTerminator::Jump(1);
+    module.functions[0].blocks.push(AirBlock {
+        id: 1,
+        handler: true,
+        ops: vec![AirOp { instr: AirInstr::IteratorClose { iterator: 0 }, unwind: None, span: span() }],
+        terminator: AirTerminator::Raise { value: None, unwind: None },
+        span: span(),
+    });
+    assert_eq!(module.validate(), Ok(()));
+}
+
+#[test]
+fn validator_checks_ref_operations_ids_and_slots() {
+    let mut module = valid_module();
+    module.functions[0].blocks[0].ops[0].instr = AirInstr::RefMakeSlot { dest: 0, slot: SlotRef::Local(7) };
+    assert!(module.validate().unwrap_err().iter().any(|e| e.code == "air.bad_slot"));
+
+    let mut module = valid_module();
+    module.functions[0].blocks[0].ops[0].instr = AirInstr::RefSet { reference: 0, value: 42 };
+    assert!(module.validate().unwrap_err().iter().any(|e| e.code == "air.bad_value"));
+
+    let mut module = valid_module();
+    module.functions[0].blocks[0].ops[0].instr = AirInstr::RefMakeMember { dest: 0, object: 9, name: "П".into() };
+    assert!(module.validate().unwrap_err().iter().any(|e| e.code == "air.bad_value"));
+
+    let mut module = valid_module();
+    module.functions[0].blocks[0].ops[0].instr = AirInstr::RefMakeIndex { dest: 0, object: 1, index: 9 };
+    assert!(module.validate().unwrap_err().iter().any(|e| e.code == "air.bad_value"));
 }

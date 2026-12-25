@@ -1,5 +1,5 @@
 use bsl_semantics::{ExportId, GlobalFunctionId, ModuleId, SymbolId, TypeId};
-use bsl_syntax::{BinaryOp, Span, UnaryOp};
+use bsl_syntax::{Annotation, BinaryOp, Span, UnaryOp};
 
 pub type FuncId = u32;
 pub type BlockId = u32;
@@ -37,6 +37,7 @@ pub struct AirSlot {
 pub struct AirGlobal {
     pub name: String,
     pub symbol: SymbolId,
+    pub annotations: Vec<Annotation>,
     pub ty: AirType,
     pub export: bool,
     pub span: Span,
@@ -46,6 +47,7 @@ pub struct AirGlobal {
 pub struct AirParam {
     pub slot: SlotId,
     pub name: String,
+    pub annotations: Vec<Annotation>,
     pub by_value: bool,
     pub optional: bool,
 }
@@ -55,6 +57,7 @@ pub struct AirFunction {
     pub id: FuncId,
     pub name: String,
     pub symbol: Option<SymbolId>,
+    pub annotations: Vec<Annotation>,
     pub params: Vec<AirParam>,
     pub slots: Vec<AirSlot>,
     pub value_count: u32,
@@ -63,18 +66,30 @@ pub struct AirFunction {
     pub span: Span,
 }
 
+/// A basic block. `handler` is true only for exception-handler blocks: `Try`
+/// catch blocks (starting with `CatchException`) and iterator cleanup blocks
+/// (starting with `IteratorClose` and re-raising). Every `unwind` target must
+/// refer to a handler block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AirBlock {
     pub id: BlockId,
+    pub handler: bool,
     pub ops: Vec<AirOp>,
     pub terminator: AirTerminator,
     pub span: Span,
 }
 
+/// A single AIR instruction with its source span.
+///
+/// `unwind` is set for every instruction that may throw (see `lower::can_throw`),
+/// including conversions (`ToBool`), reference/member/index lookups and calls.
+/// Instructions not covered by that predicate are strictly non-throwing and
+/// always carry `unwind: None`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AirOp {
     pub instr: AirInstr,
     pub unwind: Option<BlockId>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +103,15 @@ pub enum AirInstr {
     Const { dest: ValueId, value: AirConst },
     SlotGet { dest: ValueId, slot: SlotRef },
     SlotSet { slot: SlotRef, value: ValueId },
+    /// By-reference argument operations. Callee slot binding and copy-in/out are
+    /// runtime (M2) responsibilities driven by `AirParam::by_value` together with
+    /// reference values; `RefGet`/`RefSet` are provided for the runtime/backend.
+    /// Default-value thunks remain M1c.
+    RefMakeSlot { dest: ValueId, slot: SlotRef },
+    RefMakeMember { dest: ValueId, object: ValueId, name: String },
+    RefMakeIndex { dest: ValueId, object: ValueId, index: ValueId },
+    RefGet { dest: ValueId, reference: ValueId },
+    RefSet { reference: ValueId, value: ValueId },
     This { dest: ValueId },
     ToBool { dest: ValueId, value: ValueId },
     Unary { dest: ValueId, op: UnaryOp, operand: ValueId },
@@ -140,6 +164,8 @@ pub enum AirTerminator {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AirModule {
     pub name: String,
+    /// `None` for standalone `lower_module`; set to the graph `ModuleId` by `lower_program`.
+    pub module_id: Option<ModuleId>,
     pub span: Span,
     pub globals: Vec<AirGlobal>,
     pub functions: Vec<AirFunction>,

@@ -1,6 +1,8 @@
 use bsl_ir::*;
-use bsl_semantics::{bind_module, ContextRegistry};
-use bsl_syntax::{parse_module, SourceId, SourceText};
+use bsl_semantics::{
+    bind_module, ContextRegistry, HirCallTarget, HirExpr, HirModule, HirStmt, SymbolTable,
+};
+use bsl_syntax::{parse_module, BinaryOp, SourceId, SourceText, Span};
 
 fn lower(src: &str) -> LowerResult {
     let text = SourceText::new(SourceId(0), "t.os", src);
@@ -15,9 +17,26 @@ fn lower(src: &str) -> LowerResult {
     lowered
 }
 
+fn lower_with_hir(src: &str) -> (HirModule, LowerResult) {
+    let text = SourceText::new(SourceId(0), "t.os", src);
+    let parsed = parse_module(&text);
+    assert!(parsed.diagnostics.is_empty(), "parse: {:?}", parsed.diagnostics);
+    let mut registry = ContextRegistry::new();
+    registry.register_type("Массив", &["Array"], true);
+    let result = bind_module(&parsed.module, &registry);
+    assert!(result.diagnostics.is_empty(), "bind: {:?}", result.diagnostics);
+    let lowered = lower_module(&result.module, "test");
+    assert_eq!(lowered.module.validate(), Ok(()), "{:?}", lowered.module.validate());
+    (result.module, lowered)
+}
+
 fn fn_body<'a>(lower: &'a LowerResult, name: &str) -> Vec<&'a AirInstr> {
     let f = lower.module.functions.iter().find(|f| f.name == name).unwrap();
     f.blocks.iter().flat_map(|b| b.ops.iter().map(|o| &o.instr)).collect()
+}
+
+fn find_function<'a>(lower: &'a LowerResult, name: &str) -> &'a AirFunction {
+    lower.module.functions.iter().find(|f| f.name == name).unwrap()
 }
 
 #[test]
@@ -43,7 +62,7 @@ fn lowers_globals_locals_arithmetic_and_calls() {
 }
 
 #[test]
-fn lowers_new_member_index_dynamic_calls_and_imported_exprs() {
+fn lowers_new_member_index_and_dynamic_calls() {
     let result = lower(
         "Процедура П(О)\n\
              М = Новый Массив(1, 2);\n\
@@ -167,4 +186,461 @@ fn lowers_goto_labels_handlers_execute_and_reports_bad_targets() {
     let codes: Vec<_> = bad.diagnostics.iter().map(|d| d.code).collect();
     assert!(codes.contains(&"air.unknown_label"), "{codes:?}");
     assert!(codes.contains(&"air.break_outside_loop"), "{codes:?}");
+}
+
+#[test]
+fn lower_assign_evaluates_target_before_rhs() {
+    let result = lower(
+        "Перем А;\n\
+         Функция Ф()\n\
+             Возврат 1;\n\
+         КонецФункции\n\
+         Функция Г()\n\
+             Возврат 2;\n\
+         КонецФункции\n\
+         Функция Об()\n\
+             Возврат Неопределено;\n\
+         КонецФункции\n\
+         Процедура П()\n\
+             А[Ф()] = Г();\n\
+             Об().Поле = Г();\n\
+         КонецПроцедуры",
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let ops = fn_body(&result, "П");
+    let calls: Vec<_> = ops
+        .iter()
+        .filter_map(|instr| match instr {
+            AirInstr::Call { target: AirCallTarget::Method { name, .. }, .. } => {
+                Some(name.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, vec!["Ф", "Г", "Об", "Г"]);
+    let index_set_pos = ops
+        .iter()
+        .position(|i| matches!(i, AirInstr::IndexSet { .. }))
+        .expect("IndexSet");
+    let member_set_pos = ops
+        .iter()
+        .position(|i| matches!(i, AirInstr::MemberSet { .. }))
+        .expect("MemberSet");
+    assert!(index_set_pos > 1, "{index_set_pos}");
+    assert!(member_set_pos > index_set_pos, "{member_set_pos} <= {index_set_pos}");
+}
+
+#[test]
+fn lower_for_initializes_counter_before_evaluating_bound() {
+    let result = lower(
+        "Функция Начало()\n\
+             Возврат 1;\n\
+         КонецФункции\n\
+         Функция Конец()\n\
+             Возврат 3;\n\
+         КонецФункции\n\
+         Процедура П()\n\
+             Для Сч = Начало() По Конец() Цикл\n\
+                 Сч = Сч;\n\
+             КонецЦикла;\n\
+         КонецПроцедуры",
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let f = find_function(&result, "П");
+    let ops = fn_body(&result, "П");
+    let counter_slot = f
+        .slots
+        .iter()
+        .position(|s| s.name == "Сч")
+        .expect("counter slot");
+    let counter_slot = SlotRef::Local(counter_slot as SlotId);
+    let start_call = ops
+        .iter()
+        .position(|i| {
+            matches!(
+                i,
+                AirInstr::Call { target: AirCallTarget::Method { name, .. }, .. }
+                    if name == "Начало"
+            )
+        })
+        .expect("Начало call");
+    let counter_init = ops
+        .iter()
+        .position(|i| matches!(i, AirInstr::SlotSet { slot, .. } if *slot == counter_slot))
+        .expect("counter init");
+    let end_call = ops
+        .iter()
+        .position(|i| {
+            matches!(
+                i,
+                AirInstr::Call { target: AirCallTarget::Method { name, .. }, .. }
+                    if name == "Конец"
+            )
+        })
+        .expect("Конец call");
+    assert!(start_call < counter_init, "{start_call} >= {counter_init}");
+    assert!(counter_init < end_call, "{counter_init} >= {end_call}");
+}
+
+#[test]
+fn lower_invalid_assignment_target_skips_rhs() {
+    let span = Span::new(SourceId(0), 0, 1);
+    let hir = HirModule {
+        imports: vec![],
+        vars: vec![],
+        methods: vec![],
+        body: vec![HirStmt::Assign {
+            target: HirExpr::Number { raw: "1".to_string(), span },
+            value: HirExpr::Call {
+                target: HirCallTarget::Dynamic(Box::new(HirExpr::Number {
+                    raw: "2".to_string(),
+                    span,
+                })),
+                args: vec![],
+                arg_modes: vec![],
+                span,
+            },
+            span,
+        }],
+        symbols: SymbolTable::default(),
+        span,
+    };
+    let lowered = lower_module(&hir, "t");
+    assert!(
+        lowered
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "air.invalid_assignment_target"),
+        "{:?}",
+        lowered.diagnostics
+    );
+    let ops = fn_body(&lowered, "$entry");
+    assert!(!ops.iter().any(|i| matches!(i, AirInstr::Call { .. })), "{ops:?}");
+    assert_eq!(lowered.module.validate(), Ok(()));
+}
+
+#[test]
+fn conditions_convert_to_bool_with_unwind_inside_try() {
+    let result = lower(
+        "Процедура П()\n\
+             Попытка\n\
+                 Если \"с\" Тогда\n\
+                     А = 1;\n\
+                 КонецЕсли;\n\
+                 Пока \"у\" Цикл\n\
+                     Прервать;\n\
+                 КонецЦикла;\n\
+                 Б = ?(\"т\", 1, 2);\n\
+                 В = Истина И \"л\";\n\
+                 Г = Истина ИЛИ \"п\";\n\
+             Исключение\n\
+                 А = 0;\n\
+             КонецПопытки;\n\
+         КонецПроцедуры",
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let f = find_function(&result, "П");
+    let catch_id = f
+        .blocks
+        .iter()
+        .find(|b| b.ops.iter().any(|o| matches!(o.instr, AirInstr::CatchException { .. })))
+        .expect("catch block")
+        .id;
+    let to_bool: Vec<_> = f
+        .blocks
+        .iter()
+        .flat_map(|b| &b.ops)
+        .filter(|o| matches!(o.instr, AirInstr::ToBool { .. }))
+        .collect();
+    assert_eq!(to_bool.len(), 7, "{to_bool:?}");
+    for op in &to_bool {
+        assert_eq!(op.unwind, Some(catch_id), "ToBool without catch unwind: {op:?}");
+    }
+}
+
+#[test]
+fn throwing_reference_lookups_inside_try_unwind_to_handler() {
+    let result = lower(
+        "Функция Вспомогательная()\n\
+             Возврат 1;\n\
+         КонецФункции\n\
+         Процедура П()\n\
+             Попытка\n\
+                 Ф = Вспомогательная;\n\
+                 Т = ЭтотОбъект;\n\
+             Исключение\n\
+             КонецПопытки;\n\
+         КонецПроцедуры",
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let f = find_function(&result, "П");
+    let catch_id = f
+        .blocks
+        .iter()
+        .find(|b| b.ops.iter().any(|o| matches!(o.instr, AirInstr::CatchException { .. })))
+        .expect("catch block")
+        .id;
+    let method_ref = f
+        .blocks
+        .iter()
+        .flat_map(|b| &b.ops)
+        .find(|o| matches!(o.instr, AirInstr::MethodRef { .. }))
+        .expect("MethodRef op");
+    assert_eq!(method_ref.unwind, Some(catch_id));
+    let this_op = f
+        .blocks
+        .iter()
+        .flat_map(|b| &b.ops)
+        .find(|o| matches!(o.instr, AirInstr::This { .. }))
+        .expect("This op");
+    assert_eq!(this_op.unwind, Some(catch_id));
+}
+
+#[test]
+fn return_inside_foreach_closes_iterator() {
+    let result = lower(
+        "Процедура П(М)\n\
+             Для Каждого Эл Из М Цикл\n\
+                 Возврат;\n\
+             КонецЦикла;\n\
+         КонецПроцедуры",
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let f = find_function(&result, "П");
+    let return_blocks: Vec<_> = f
+        .blocks
+        .iter()
+        .filter(|b| matches!(b.terminator, AirTerminator::Return { .. }))
+        .collect();
+    assert!(
+        return_blocks.iter().any(|b| b
+            .ops
+            .iter()
+            .any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))),
+        "{return_blocks:?}"
+    );
+}
+
+#[test]
+fn foreach_cleanup_handles_body_exception_before_try_handler() {
+    let result = lower(
+        "Процедура П(М)\n\
+             Попытка\n\
+                 Для Каждого Эл Из М Цикл\n\
+                     А = 1 + 2;\n\
+                 КонецЦикла;\n\
+             Исключение\n\
+                 Б = 0;\n\
+             КонецПопытки;\n\
+         КонецПроцедуры",
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let f = find_function(&result, "П");
+    let catch = f
+        .blocks
+        .iter()
+        .find(|b| b.ops.iter().any(|o| matches!(o.instr, AirInstr::CatchException { .. })))
+        .expect("catch block");
+    assert!(catch.handler);
+    let cleanup = f
+        .blocks
+        .iter()
+        .find(|b| {
+            b.id != catch.id
+                && b.handler
+                && b.ops.iter().any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
+                && matches!(
+                    b.terminator,
+                    AirTerminator::Raise { value: None, unwind: Some(t) } if t == catch.id
+                )
+        })
+        .expect("foreach cleanup handler targeting catch");
+    let body_op = f
+        .blocks
+        .iter()
+        .flat_map(|b| &b.ops)
+        .find(|o| matches!(o.instr, AirInstr::Binary { op: BinaryOp::Add, .. }))
+        .expect("body Binary op");
+    assert_eq!(body_op.unwind, Some(cleanup.id), "{body_op:?}");
+    assert_ne!(body_op.unwind, Some(catch.id));
+    assert!(cleanup
+        .ops
+        .iter()
+        .any(|o| matches!(o.instr, AirInstr::IteratorClose { .. })));
+}
+
+#[test]
+fn goto_out_of_foreach_closes_iterator() {
+    let result = lower(
+        "Процедура П(М)\n\
+             Для Каждого Эл Из М Цикл\n\
+                 Перейти ~Метка;\n\
+             КонецЦикла;\n\
+             ~Метка:\n\
+             А = 1;\n\
+         КонецПроцедуры",
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let f = find_function(&result, "П");
+    let label_block = f
+        .blocks
+        .iter()
+        .find(|b| {
+            b.ops.iter().any(|o| {
+                matches!(o.instr, AirInstr::Const { value: AirConst::Number(ref n), .. } if n == "1")
+            })
+        })
+        .expect("label block")
+        .id;
+    let goto_block = f.blocks.iter().find(|b| {
+        matches!(b.terminator, AirTerminator::Jump(t) if t == label_block)
+            && b.ops.iter().any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
+    });
+    assert!(goto_block.is_some(), "goto block closing iterator not found: {:#?}", f.blocks);
+}
+
+#[test]
+fn nested_foreach_iterator_cleanup_chain_validates() {
+    let result = lower(
+        "Процедура П(М, Н)\n\
+             Для Каждого А Из М Цикл\n\
+                 Для Каждого Б Из Н Цикл\n\
+                     Х = 1 + 2;\n\
+                 КонецЦикла;\n\
+             КонецЦикла;\n\
+         КонецПроцедуры",
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let f = find_function(&result, "П");
+    let cleanups: Vec<_> = f
+        .blocks
+        .iter()
+        .filter(|b| b.handler && matches!(b.terminator, AirTerminator::Raise { value: None, .. }))
+        .collect();
+    assert_eq!(cleanups.len(), 2, "{cleanups:?}");
+    let inner_cleanup = cleanups
+        .iter()
+        .find(|b| {
+            matches!(
+                b.terminator,
+                AirTerminator::Raise { value: None, unwind: Some(t) } if t != b.id
+            )
+        })
+        .expect("inner cleanup");
+    let outer_cleanup = cleanups
+        .iter()
+        .find(|b| matches!(b.terminator, AirTerminator::Raise { value: None, unwind: None }))
+        .expect("outer cleanup");
+    assert!(matches!(
+        inner_cleanup.terminator,
+        AirTerminator::Raise { value: None, unwind: Some(t) } if t == outer_cleanup.id
+    ));
+    assert!(inner_cleanup
+        .ops
+        .iter()
+        .any(|o| matches!(o.instr, AirInstr::IteratorClose { .. })));
+    assert!(outer_cleanup
+        .ops
+        .iter()
+        .any(|o| matches!(o.instr, AirInstr::IteratorClose { .. })));
+    let body_op = f
+        .blocks
+        .iter()
+        .flat_map(|b| &b.ops)
+        .find(|o| matches!(o.instr, AirInstr::Binary { op: BinaryOp::Add, .. }))
+        .expect("body Binary op");
+    assert_eq!(body_op.unwind, Some(inner_cleanup.id));
+    assert_eq!(result.module.validate(), Ok(()));
+}
+
+#[test]
+fn call_lowering_emits_ref_ops_for_byref_args_and_value_ops_otherwise() {
+    let result = lower(
+        "Перем Об, М;\n\
+         Процедура Изменить(А)\n\
+         КонецПроцедуры\n\
+         Функция Значение(Знач А)\n\
+             Возврат А;\n\
+         КонецФункции\n\
+         Процедура П(Х)\n\
+             Изменить(Х);\n\
+             Изменить(Об.Поле);\n\
+             Изменить(М[1]);\n\
+             Значение(Х);\n\
+         КонецПроцедуры",
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let ops = fn_body(&result, "П");
+    assert_eq!(
+        ops.iter().filter(|i| matches!(i, AirInstr::RefMakeSlot { .. })).count(),
+        1
+    );
+    assert_eq!(
+        ops.iter().filter(|i| matches!(i, AirInstr::RefMakeMember { .. })).count(),
+        1
+    );
+    assert_eq!(
+        ops.iter().filter(|i| matches!(i, AirInstr::RefMakeIndex { .. })).count(),
+        1
+    );
+    assert!(ops.iter().any(|i| matches!(i, AirInstr::RefMakeMember { name, .. } if name == "Поле")));
+    let value_call_pos = ops
+        .iter()
+        .rposition(|i| matches!(i, AirInstr::Call { target: AirCallTarget::Method { name, .. }, .. } if name == "Значение"))
+        .expect("Значение call");
+    assert!(
+        matches!(ops[value_call_pos - 1], AirInstr::SlotGet { .. }),
+        "expected SlotGet before by-value call, got {:?}",
+        ops[value_call_pos - 1]
+    );
+}
+
+#[test]
+fn air_spans_and_annotations_are_preserved() {
+    let (hir, result) = lower_with_hir(
+        "&АннотацияПеременной\n\
+         Перем Значение Экспорт;\n\
+         &АннотацияМетода\n\
+         Процедура Метод(\n\
+             &АннотацияПараметра\n\
+             Знач П = 1\n\
+         )\n\
+             А = 1;\n\
+             Если П = 1 Тогда\n\
+                 Б = 2;\n\
+             КонецЕсли;\n\
+             В = 3;\n\
+         КонецПроцедуры",
+    );
+    assert_eq!(result.module.module_id, None);
+    let global = &result.module.globals[0];
+    assert_eq!(global.annotations.len(), 1);
+    assert_eq!(global.annotations[0].name.name, "АннотацияПеременной");
+    let f = find_function(&result, "Метод");
+    assert_eq!(f.annotations.len(), 1);
+    assert_eq!(f.annotations[0].name.name, "АннотацияМетода");
+    assert_eq!(f.params[0].annotations.len(), 1);
+    assert_eq!(f.params[0].annotations[0].name.name, "АннотацияПараметра");
+
+    let hir_method = &hir.methods[0];
+    let stmt_assign_a = &hir_method.body[0];
+    let stmt_if = &hir_method.body[1];
+    let stmt_assign_v = &hir_method.body[2];
+    let inner_assign_b = match stmt_if {
+        HirStmt::If { branches, .. } => &branches[0].1[0],
+        other => panic!("expected if, got {other:?}"),
+    };
+    let ops: Vec<_> = f.blocks.iter().flat_map(|b| &b.ops).collect();
+    let assign_a_ops: Vec<_> = ops.iter().filter(|o| o.span == stmt_assign_a.span()).collect();
+    assert_eq!(assign_a_ops.len(), 2, "Const + SlotSet for A = 1");
+    let assign_v_ops: Vec<_> = ops.iter().filter(|o| o.span == stmt_assign_v.span()).collect();
+    assert_eq!(assign_v_ops.len(), 2, "Const + SlotSet for V = 3");
+    assert_ne!(assign_a_ops[0].span, assign_v_ops[0].span);
+    let inner_ops: Vec<_> = ops.iter().filter(|o| o.span == inner_assign_b.span()).collect();
+    assert_eq!(inner_ops.len(), 2, "Const + SlotSet for B = 2");
+    assert!(f
+        .blocks
+        .iter()
+        .any(|b| b.span == stmt_if.span() && b.span != f.span));
+    assert_ne!(stmt_assign_a.span(), f.span);
 }
