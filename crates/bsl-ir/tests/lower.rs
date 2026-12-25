@@ -412,13 +412,20 @@ fn return_inside_foreach_closes_iterator() {
         .iter()
         .filter(|b| matches!(b.terminator, AirTerminator::Return { .. }))
         .collect();
-    assert!(
-        return_blocks.iter().any(|b| b
-            .ops
-            .iter()
-            .any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))),
-        "{return_blocks:?}"
-    );
+    let return_block = return_blocks
+        .iter()
+        .find(|b| {
+            b.ops
+                .iter()
+                .any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
+        })
+        .expect("return block with iterator close");
+    let close = return_block
+        .ops
+        .iter()
+        .find(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
+        .expect("close op");
+    assert_eq!(close.unwind, None, "unexpected own cleanup unwind: {close:?}");
 }
 
 #[test]
@@ -496,7 +503,15 @@ fn goto_out_of_foreach_closes_iterator() {
         matches!(b.terminator, AirTerminator::Jump(t) if t == label_block)
             && b.ops.iter().any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
     });
-    assert!(goto_block.is_some(), "goto block closing iterator not found: {:#?}", f.blocks);
+    let goto_block = goto_block.unwrap_or_else(|| {
+        panic!("goto block closing iterator not found: {:#?}", f.blocks);
+    });
+    let close = goto_block
+        .ops
+        .iter()
+        .find(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
+        .expect("close op");
+    assert_eq!(close.unwind, None, "unexpected own cleanup unwind: {close:?}");
 }
 
 #[test]
@@ -643,4 +658,183 @@ fn air_spans_and_annotations_are_preserved() {
         .iter()
         .any(|b| b.span == stmt_if.span() && b.span != f.span));
     assert_ne!(stmt_assign_a.span(), f.span);
+}
+
+#[test]
+fn nested_lowering_restores_enclosing_statement_spans() {
+    let (hir, result) = lower_with_hir(
+        "Процедура ЕслиТест(А)\n\
+             Если А Тогда\n\
+                 Б = 1;\n\
+             ИначеЕсли А = 2 Тогда\n\
+                 В = 3;\n\
+             КонецЕсли;\n\
+         КонецПроцедуры\n\
+         Процедура ДляТест()\n\
+             Для Сч = 1 По 3 Цикл\n\
+                 Х = 5;\n\
+             КонецЦикла;\n\
+         КонецПроцедуры\n\
+         Процедура ЦиклТест(М)\n\
+             Для Каждого Эл Из М Цикл\n\
+                 Х = 6;\n\
+             КонецЦикла;\n\
+         КонецПроцедуры\n\
+         Процедура ПопыткаТест()\n\
+             Попытка\n\
+                 Х = 7;\n\
+             Исключение\n\
+                 Х = 8;\n\
+             КонецПопытки;\n\
+         КонецПроцедуры",
+    );
+    let if_span = hir.methods[0].body[0].span();
+    let if_f = find_function(&result, "ЕслиТест");
+    let num2 = if_f
+        .blocks
+        .iter()
+        .flat_map(|b| &b.ops)
+        .find(|o| matches!(o.instr, AirInstr::Const { value: AirConst::Number(ref n), .. } if n == "2"))
+        .expect("second condition const");
+    assert_eq!(num2.span, if_span, "stale span on second condition: {num2:?}");
+    assert!(
+        if_f.blocks.iter().filter(|b| b.span == if_span).count() >= 5,
+        "expected all If branch/end block spans to be If span: {:?}",
+        if_f.blocks.iter().map(|b| (b.id, b.span)).collect::<Vec<_>>()
+    );
+
+    let for_span = hir.methods[1].body[0].span();
+    let for_f = find_function(&result, "ДляТест");
+    let inc_add = for_f
+        .blocks
+        .iter()
+        .flat_map(|b| &b.ops)
+        .find(|o| matches!(o.instr, AirInstr::Binary { op: BinaryOp::Add, .. }))
+        .expect("increment Add");
+    assert_eq!(inc_add.span, for_span, "increment op span: {inc_add:?}");
+
+    let foreach_span = hir.methods[2].body[0].span();
+    let foreach_f = find_function(&result, "ЦиклТест");
+    let closes: Vec<_> = foreach_f
+        .blocks
+        .iter()
+        .flat_map(|b| &b.ops)
+        .filter(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
+        .collect();
+    assert!(!closes.is_empty());
+    for close in closes {
+        assert_eq!(close.span, foreach_span, "iterator close span: {close:?}");
+    }
+
+    let try_span = hir.methods[3].body[0].span();
+    let try_f = find_function(&result, "ПопыткаТест");
+    let catch_op = try_f
+        .blocks
+        .iter()
+        .flat_map(|b| &b.ops)
+        .find(|o| matches!(o.instr, AirInstr::CatchException { .. }))
+        .expect("CatchException");
+    assert_eq!(catch_op.span, try_span, "catch span: {catch_op:?}");
+}
+
+#[test]
+fn iterator_close_on_return_uses_outer_handler() {
+    let result = lower(
+        "Процедура П(М)\n\
+             Попытка\n\
+                 Для Каждого Эл Из М Цикл\n\
+                     Возврат;\n\
+                 КонецЦикла;\n\
+             Исключение\n\
+             КонецПопытки;\n\
+         КонецПроцедуры",
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let f = find_function(&result, "П");
+    let catch_id = f
+        .blocks
+        .iter()
+        .find(|b| b.ops.iter().any(|o| matches!(o.instr, AirInstr::CatchException { .. })))
+        .expect("catch block")
+        .id;
+    let cleanup_id = f
+        .blocks
+        .iter()
+        .find(|b| {
+            b.handler
+                && b.ops.iter().any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
+                && matches!(
+                    b.terminator,
+                    AirTerminator::Raise { value: None, unwind: Some(t) } if t == catch_id
+                )
+        })
+        .expect("iterator cleanup block")
+        .id;
+    let return_block = f
+        .blocks
+        .iter()
+        .find(|b| {
+            matches!(b.terminator, AirTerminator::Return { .. })
+                && b.ops.iter().any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
+        })
+        .expect("return block with close");
+    let close = return_block
+        .ops
+        .iter()
+        .find(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
+        .expect("close op");
+    assert_eq!(close.unwind, Some(catch_id), "return close unwind: {close:?}");
+    assert_ne!(close.unwind, Some(cleanup_id));
+}
+
+#[test]
+fn iterator_close_on_return_uses_outer_iterator_cleanup() {
+    let result = lower(
+        "Процедура П(М, Н)\n\
+             Для Каждого А Из М Цикл\n\
+                 Для Каждого Б Из Н Цикл\n\
+                     Возврат;\n\
+                 КонецЦикла;\n\
+             КонецЦикла;\n\
+         КонецПроцедуры",
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let f = find_function(&result, "П");
+    let cleanups: Vec<_> = f
+        .blocks
+        .iter()
+        .filter(|b| b.handler && matches!(b.terminator, AirTerminator::Raise { value: None, .. }))
+        .collect();
+    assert_eq!(cleanups.len(), 2, "{cleanups:?}");
+    let outer_cleanup = cleanups
+        .iter()
+        .find(|b| matches!(b.terminator, AirTerminator::Raise { value: None, unwind: None }))
+        .expect("outer cleanup");
+    let inner_cleanup = cleanups
+        .iter()
+        .find(|b| {
+            matches!(
+                b.terminator,
+                AirTerminator::Raise { value: None, unwind: Some(t) } if t == outer_cleanup.id
+            )
+        })
+        .expect("inner cleanup");
+    let return_block = f
+        .blocks
+        .iter()
+        .find(|b| {
+            matches!(b.terminator, AirTerminator::Return { .. })
+                && b.ops.iter().any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
+        })
+        .expect("return block with close");
+    let closes: Vec<_> = return_block
+        .ops
+        .iter()
+        .filter(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
+        .collect();
+    assert_eq!(closes.len(), 2, "{closes:?}");
+    assert_eq!(closes[0].unwind, Some(outer_cleanup.id), "inner close: {:?}", closes[0]);
+    assert_eq!(closes[1].unwind, None, "outer close: {:?}", closes[1]);
+    assert_ne!(closes[0].unwind, Some(inner_cleanup.id));
+    assert_ne!(closes[1].unwind, Some(outer_cleanup.id));
 }

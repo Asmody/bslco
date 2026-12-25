@@ -570,20 +570,15 @@ impl<'a> Binder<'a> {
                 .and_then(|p| p.get(index))
                 .map(|p| !p.by_value)
                 .unwrap_or(false);
-            if wants_ref {
-                if is_assignable_argument(arg, &expr) {
-                    modes.push(HirArgMode::ByRef);
-                } else {
-                    self.diag(
-                        arg.span(),
-                        "sem.invalid_byref_argument",
-                        "Аргумент, передаваемый по ссылке, должен быть переменной, свойством или элементом",
-                    );
-                    modes.push(HirArgMode::Value);
-                }
+            let mode = if wants_ref
+                && !matches!(arg, Expr::Omitted { .. })
+                && is_assignable_argument(arg, &expr)
+            {
+                HirArgMode::ByRef
             } else {
-                modes.push(HirArgMode::Value);
-            }
+                HirArgMode::Value
+            };
+            modes.push(mode);
             bound.push(expr);
         }
         (bound, modes)

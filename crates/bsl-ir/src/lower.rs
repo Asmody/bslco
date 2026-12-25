@@ -327,24 +327,31 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn effective_unwind_target(&self) -> Option<BlockId> {
+        self.effective_unwind_for_depth(self.cleanup_stack.len())
+    }
+
+    fn effective_unwind_for_depth(&self, remaining_depth: usize) -> Option<BlockId> {
         if let Some(handler) = self.current_handler {
-            if handler.depth >= self.cleanup_stack.len() {
+            if handler.depth >= remaining_depth {
                 return Some(handler.block);
             }
         }
-        if let Some(scope) = self.cleanup_stack.last() {
-            return Some(scope.exception_cleanup);
+        if remaining_depth > 0 {
+            if let Some(scope) = self.cleanup_stack.get(remaining_depth - 1) {
+                return Some(scope.exception_cleanup);
+            }
         }
         self.current_handler.map(|handler| handler.block)
     }
 
     fn push(&mut self, instr: AirInstr) {
+        let unwind = self.effective_unwind_target();
+        self.push_with_unwind(instr, unwind);
+    }
+
+    fn push_with_unwind(&mut self, instr: AirInstr, unwind: Option<BlockId>) {
         let block = self.current_block();
-        let unwind = if can_throw(&instr) {
-            self.effective_unwind_target()
-        } else {
-            None
-        };
+        let unwind = if can_throw(&instr) { unwind } else { None };
         let span = self.current_span;
         self.blocks[block as usize].ops.push(AirOp {
             instr,
@@ -500,15 +507,17 @@ impl<'a> FunctionLowerer<'a> {
                     let current_depth = self.cleanup_stack.len();
                     if target_depth < current_depth {
                         let count = current_depth - target_depth;
-                        let iterators: Vec<ValueId> = self
+                        let scopes: Vec<(usize, ValueId)> = self
                             .cleanup_stack
                             .iter()
+                            .enumerate()
                             .rev()
                             .take(count)
-                            .map(|scope| scope.iterator)
+                            .map(|(index, scope)| (index, scope.iterator))
                             .collect();
-                        for iterator in iterators {
-                            self.push(AirInstr::IteratorClose { iterator });
+                        for (remaining_depth, iterator) in scopes {
+                            let unwind = self.effective_unwind_for_depth(remaining_depth);
+                            self.push_with_unwind(AirInstr::IteratorClose { iterator }, unwind);
                         }
                     }
                     self.set_terminator(AirTerminator::Jump(target));
@@ -959,8 +968,10 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn lower_if(&mut self, branches: &[(HirExpr, Vec<HirStmt>)], else_branch: &Option<Vec<HirStmt>>) {
+        let stmt_span = self.current_span;
         let end = self.new_block();
         for (condition, body) in branches {
+            self.current_span = stmt_span;
             let then_block = self.new_block();
             let next_block = self.new_block();
             let condition = self.lower_condition(condition);
@@ -971,13 +982,16 @@ impl<'a> FunctionLowerer<'a> {
             });
             self.switch_to(then_block);
             self.lower_statements(body);
+            self.current_span = stmt_span;
             if self.current.is_some() {
                 self.set_terminator(AirTerminator::Jump(end));
             }
             self.switch_to(next_block);
         }
+        self.current_span = stmt_span;
         if let Some(body) = else_branch {
             self.lower_statements(body);
+            self.current_span = stmt_span;
             if self.current.is_some() {
                 self.set_terminator(AirTerminator::Jump(end));
             }
@@ -985,14 +999,17 @@ impl<'a> FunctionLowerer<'a> {
             self.set_terminator(AirTerminator::Jump(end));
         }
         self.switch_to(end);
+        self.current_span = stmt_span;
     }
 
     fn lower_while(&mut self, condition: &HirExpr, body: &[HirStmt]) {
+        let stmt_span = self.current_span;
         let header = self.new_block();
         let body_block = self.new_block();
         let exit = self.new_block();
         self.set_terminator(AirTerminator::Jump(header));
         self.switch_to(header);
+        self.current_span = stmt_span;
         let condition = self.lower_condition(condition);
         self.set_terminator(AirTerminator::Branch {
             condition,
@@ -1006,10 +1023,12 @@ impl<'a> FunctionLowerer<'a> {
         });
         self.lower_statements(body);
         self.loop_stack.pop();
+        self.current_span = stmt_span;
         if self.current.is_some() {
             self.set_terminator(AirTerminator::Jump(header));
         }
         self.switch_to(exit);
+        self.current_span = stmt_span;
     }
 
     fn lower_for(
@@ -1020,6 +1039,7 @@ impl<'a> FunctionLowerer<'a> {
         body: &[HirStmt],
         span: Span,
     ) {
+        let stmt_span = self.current_span;
         let HirExpr::Var { symbol, .. } = counter else {
             self.diag(
                 span,
@@ -1074,10 +1094,12 @@ impl<'a> FunctionLowerer<'a> {
         });
         self.lower_statements(body);
         self.loop_stack.pop();
+        self.current_span = stmt_span;
         if self.current.is_some() {
             self.set_terminator(AirTerminator::Jump(increment));
         }
         self.switch_to(increment);
+        self.current_span = stmt_span;
         let current = self.alloc_value();
         self.push(AirInstr::SlotGet {
             dest: current,
@@ -1097,9 +1119,11 @@ impl<'a> FunctionLowerer<'a> {
         });
         self.set_terminator(AirTerminator::Jump(header));
         self.switch_to(exit);
+        self.current_span = stmt_span;
     }
 
     fn lower_foreach(&mut self, var: &HirExpr, collection: &HirExpr, body: &[HirStmt]) {
+        let stmt_span = self.current_span;
         let collection = self.lower_expr(collection);
         let iterator = self.alloc_value();
         self.push(AirInstr::IteratorCreate {
@@ -1148,6 +1172,7 @@ impl<'a> FunctionLowerer<'a> {
         });
         self.lower_statements(body);
         self.loop_stack.pop();
+        self.current_span = stmt_span;
         if self.current.is_some() {
             self.set_terminator(AirTerminator::Jump(header));
         }
@@ -1156,9 +1181,11 @@ impl<'a> FunctionLowerer<'a> {
         self.push(AirInstr::IteratorClose { iterator });
         self.set_terminator(AirTerminator::Jump(after));
         self.switch_to(after);
+        self.current_span = stmt_span;
     }
 
     fn lower_try(&mut self, body: &[HirStmt], except_body: &[HirStmt]) {
+        let stmt_span = self.current_span;
         let handler = self.new_handler_block();
         let after = self.new_block();
         let outer_handler = self.current_handler;
@@ -1167,30 +1194,36 @@ impl<'a> FunctionLowerer<'a> {
             depth: self.cleanup_stack.len(),
         });
         self.lower_statements(body);
+        self.current_span = stmt_span;
         if self.current.is_some() {
             self.set_terminator(AirTerminator::Jump(after));
         }
         self.switch_to(handler);
+        self.current_span = stmt_span;
         self.current_handler = outer_handler;
         let exception = self.alloc_value();
         self.push(AirInstr::CatchException { dest: exception });
         self.lower_statements(except_body);
+        self.current_span = stmt_span;
         if self.current.is_some() {
             self.set_terminator(AirTerminator::Jump(after));
         }
         self.switch_to(after);
+        self.current_span = stmt_span;
         self.current_handler = outer_handler;
     }
 
     fn close_active_iterators(&mut self) {
-        let iterators: Vec<ValueId> = self
+        let scopes: Vec<(usize, ValueId)> = self
             .cleanup_stack
             .iter()
+            .enumerate()
             .rev()
-            .map(|scope| scope.iterator)
+            .map(|(index, scope)| (index, scope.iterator))
             .collect();
-        for iterator in iterators {
-            self.push(AirInstr::IteratorClose { iterator });
+        for (remaining_depth, iterator) in scopes {
+            let unwind = self.effective_unwind_for_depth(remaining_depth);
+            self.push_with_unwind(AirInstr::IteratorClose { iterator }, unwind);
         }
     }
 }

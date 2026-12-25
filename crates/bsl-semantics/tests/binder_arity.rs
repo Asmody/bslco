@@ -19,7 +19,7 @@ fn error_codes(result: &BindResult) -> Vec<&'static str> {
 #[test]
 fn required_param_after_optional_declares_and_accepts_two_arguments() {
     let result = bind(
-        "Процедура П(Знач А = 1, Знач Б)\n\
+        "Процедура П(А = 1, Б)\n\
          КонецПроцедуры\n\
          Процедура Тест()\n\
              П(2, 3);\n\
@@ -63,7 +63,7 @@ fn required_param_after_optional_declares_and_accepts_two_arguments() {
 #[test]
 fn required_param_after_optional_rejects_too_few_arguments() {
     let result = bind(
-        "Процедура П(Знач А = 1, Знач Б)\n\
+        "Процедура П(А = 1, Б)\n\
          КонецПроцедуры\n\
          Процедура Тест()\n\
              П(2);\n\
@@ -77,7 +77,7 @@ fn required_param_after_optional_rejects_too_few_arguments() {
 #[test]
 fn optional_trailing_param_allows_short_calls() {
     let ok = bind(
-        "Процедура Q(Знач А, Знач Б = 1)\n\
+        "Процедура Q(А, Б = 1)\n\
          КонецПроцедуры\n\
          Процедура Тест()\n\
              Q(1);\n\
@@ -86,7 +86,7 @@ fn optional_trailing_param_allows_short_calls() {
     assert!(ok.diagnostics.is_empty(), "{:?}", ok.diagnostics);
 
     let bad = bind(
-        "Процедура Q(Знач А, Знач Б = 1)\n\
+        "Процедура Q(А, Б = 1)\n\
          КонецПроцедуры\n\
          Процедура Тест()\n\
              Q();\n\
@@ -98,7 +98,7 @@ fn optional_trailing_param_allows_short_calls() {
 #[test]
 fn all_optional_params_allow_empty_and_omitted_calls() {
     let result = bind(
-        "Процедура R(Знач А = 1, Знач Б = 2)\n\
+        "Процедура R(А = 1, Б = 2)\n\
          КонецПроцедуры\n\
          Процедура Тест()\n\
              R(, 2);\n\

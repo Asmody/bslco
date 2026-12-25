@@ -62,7 +62,7 @@ fn import_target_and_exported_vars_and_methods_are_linked() {
          Функция Один() Экспорт\n\
              Возврат 1;\n\
          КонецФункции\n\
-         Процедура Скажи(Знач А, Знач Б = 2) Экспорт\n\
+         Процедура Скажи(А, Б = 2) Экспорт\n\
          КонецПроцедуры\n\
          Перем Скрытая;\n\
          Функция Тайна()\n\
@@ -128,7 +128,7 @@ fn imported_method_arity_and_non_export_members_are_diagnosed() {
              lib.Тайна();\n\
          КонецПроцедуры",
         "Перем Значение Экспорт;\n\
-         Процедура Скажи(Знач А, Знач Б = 2) Экспорт\n\
+         Процедура Скажи(А, Б = 2) Экспорт\n\
          КонецПроцедуры\n\
          Перем Скрытая;\n\
          Функция Тайна()\n\
@@ -226,7 +226,7 @@ fn module_var_shadows_import_in_member_and_call_position() {
              А = lib.Значение;\n\
          КонецПроцедуры",
         "Перем Значение Экспорт;\n\
-         Процедура Скажи(Знач А, Знач Б = 2) Экспорт\n\
+         Процедура Скажи(А, Б = 2) Экспорт\n\
          КонецПроцедуры",
     );
     let codes = error_codes(&program);
@@ -256,7 +256,7 @@ fn param_and_local_shadow_import_in_member_and_call_position() {
              А = lib.Значение;\n\
          КонецПроцедуры",
         "Перем Значение Экспорт;\n\
-         Процедура Скажи(Знач А, Знач Б = 2) Экспорт\n\
+         Процедура Скажи(А, Б = 2) Экспорт\n\
          КонецПроцедуры",
     );
     let codes = error_codes(&program);
@@ -379,6 +379,38 @@ fn imported_method_arg_modes_follow_param_by_value() {
             assert_eq!(arg_modes, &vec![HirArgMode::ByRef, HirArgMode::Value]);
         }
         other => panic!("expected imported method call, got {other:?}"),
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn imported_var_argument_is_by_value() {
+    let dir = temp_dir("byref_imported_var");
+    let program = bind_two(
+        &dir,
+        "#Использовать lib\n\
+         Процедура П()\n\
+             Принять(lib.Значение);\n\
+         КонецПроцедуры\n\
+         Процедура Принять(А)\n\
+         КонецПроцедуры",
+        "Перем Значение Экспорт;\n\
+         Функция Один() Экспорт\n\
+             Возврат 1;\n\
+         КонецФункции",
+    );
+    assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+    let main = main_module(&program);
+    match &main.methods[0].body[0] {
+        bsl_semantics::HirStmt::Expr {
+            expr: HirExpr::Call { target: HirCallTarget::Method { name, .. }, args, arg_modes, .. },
+            ..
+        } => {
+            assert_eq!(name, "Принять");
+            assert!(matches!(args[0], HirExpr::ImportedVar { .. }));
+            assert_eq!(arg_modes, &vec![HirArgMode::Value]);
+        }
+        other => panic!("expected local method call, got {other:?}"),
     }
     let _ = fs::remove_dir_all(dir);
 }
