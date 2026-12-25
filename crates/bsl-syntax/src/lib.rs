@@ -1,9 +1,13 @@
+pub mod ast;
 pub mod diagnostics;
 pub mod lexer;
+pub mod parser;
 pub mod source;
 pub mod token;
 
+pub use ast::*;
 pub use diagnostics::{Diagnostic, DiagnosticBag, Severity};
 pub use lexer::{lex, lex_text, LexOutput};
+pub use parser::parse_expression;
 pub use source::{SourceId, SourceText, Span};
 pub use token::{keyword_kind, Token, TokenKind};
