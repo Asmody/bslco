@@ -1,0 +1,599 @@
+use std::collections::HashMap;
+
+use bsl_syntax::{
+    Diagnostic, DiagnosticBag, Expr, Ident, MethodDecl, Module, Span, Stmt,
+};
+
+use crate::hir::*;
+use crate::registry::{ContextRegistry, GlobalFunctionId, GlobalPropertyId};
+use crate::symbols::{ParamInfo, SymbolId, SymbolKind, SymbolTable};
+
+pub struct BindResult {
+    pub module: HirModule,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub fn bind_module(ast: &Module, registry: &ContextRegistry) -> BindResult {
+    let mut binder = Binder::new(ast, registry);
+    let module = binder.bind();
+    BindResult {
+        module,
+        diagnostics: binder.diagnostics.into_vec(),
+    }
+}
+
+enum NameBinding {
+    Symbol(SymbolId, SymbolKind),
+    This,
+    GlobalFunction(GlobalFunctionId, String),
+    GlobalProperty(GlobalPropertyId, String),
+}
+
+struct MethodPredecl {
+    symbol: SymbolId,
+    params: Vec<ParamInfo>,
+}
+
+struct Binder<'a> {
+    ast: &'a Module,
+    registry: &'a ContextRegistry,
+    symbols: SymbolTable,
+    diagnostics: DiagnosticBag,
+    module_vars: HashMap<String, SymbolId>,
+    module_methods: HashMap<String, SymbolId>,
+}
+
+impl<'a> Binder<'a> {
+    fn new(ast: &'a Module, registry: &'a ContextRegistry) -> Self {
+        Self {
+            ast,
+            registry,
+            symbols: SymbolTable::default(),
+            diagnostics: DiagnosticBag::default(),
+            module_vars: HashMap::new(),
+            module_methods: HashMap::new(),
+        }
+    }
+
+    fn diag(&mut self, span: Span, code: &'static str, message: impl Into<String>) {
+        self.diagnostics.error(span, code, message);
+    }
+
+    fn bind(&mut self) -> HirModule {
+        let ast = self.ast;
+        let vars = self.predeclare_vars(ast);
+        let predecls = self.predeclare_methods(ast);
+        let mut methods = Vec::new();
+        for (decl, predecl) in ast.methods.iter().zip(predecls.iter()) {
+            methods.push(self.bind_method(decl, predecl));
+        }
+        let module_scope = HashMap::new();
+        let body = self.bind_statements(&ast.body, &module_scope);
+        let imports = ast
+            .imports
+            .iter()
+            .map(|i| HirImport {
+                path: i.path.clone(),
+                span: i.span,
+            })
+            .collect();
+        HirModule {
+            imports,
+            vars,
+            methods,
+            body,
+            symbols: std::mem::take(&mut self.symbols),
+            span: ast.span,
+        }
+    }
+
+    fn predeclare_vars(&mut self, ast: &Module) -> Vec<HirVar> {
+        let mut vars = Vec::new();
+        for decl in &ast.vars {
+            for name in &decl.names {
+                let key = name.name.to_lowercase();
+                if self.module_vars.contains_key(&key) {
+                    self.diag(
+                        name.span,
+                        "sem.duplicate_variable",
+                        format!("Переменная '{}' уже объявлена", name.name),
+                    );
+                    continue;
+                }
+                let id = self.symbols.add(
+                    &name.name,
+                    SymbolKind::ModuleVar,
+                    decl.export,
+                    name.span,
+                    None,
+                );
+                self.module_vars.insert(key, id);
+                vars.push(HirVar {
+                    symbol: id,
+                    name: name.name.clone(),
+                    export: decl.export,
+                    span: name.span,
+                });
+            }
+        }
+        vars
+    }
+
+    fn predeclare_methods(&mut self, ast: &Module) -> Vec<MethodPredecl> {
+        let mut predecls = Vec::new();
+        for decl in &ast.methods {
+            let mut params = Vec::new();
+            let mut seen_params = HashMap::new();
+            let mut seen_optional = false;
+            for param in &decl.params {
+                let key = param.name.name.to_lowercase();
+                if seen_params.insert(key, ()).is_some() {
+                    self.diag(
+                        param.name.span,
+                        "sem.duplicate_param",
+                        format!("Параметр '{}' уже объявлен", param.name.name),
+                    );
+                }
+                let optional = param.default.is_some();
+                if optional {
+                    seen_optional = true;
+                } else if seen_optional {
+                    self.diag(
+                        param.name.span,
+                        "sem.required_param_after_optional",
+                        format!("Обязательный параметр '{}' после необязательного", param.name.name),
+                    );
+                }
+                params.push(ParamInfo {
+                    name: param.name.name.clone(),
+                    by_value: param.by_value,
+                    optional,
+                });
+            }
+
+            let key = decl.name.name.to_lowercase();
+            if self.module_vars.contains_key(&key) {
+                self.diag(
+                    decl.name.span,
+                    "sem.name_conflict",
+                    format!("Имя '{}' уже используется переменной модуля", decl.name.name),
+                );
+            } else if self.module_methods.contains_key(&key) {
+                self.diag(
+                    decl.name.span,
+                    "sem.duplicate_method",
+                    format!("Метод '{}' уже объявлен", decl.name.name),
+                );
+            }
+            let symbol = self.symbols.add(
+                &decl.name.name,
+                SymbolKind::ModuleMethod,
+                decl.export,
+                decl.name.span,
+                Some(params.clone()),
+            );
+            if !self.module_vars.contains_key(&key) && !self.module_methods.contains_key(&key) {
+                self.module_methods.insert(key, symbol);
+            }
+            predecls.push(MethodPredecl { symbol, params });
+        }
+        predecls
+    }
+
+    fn bind_method(&mut self, decl: &MethodDecl, predecl: &MethodPredecl) -> HirMethod {
+        let mut locals: HashMap<String, SymbolId> = HashMap::new();
+        let mut param_symbols = Vec::new();
+        for param in &decl.params {
+            let key = param.name.name.to_lowercase();
+            let id = self.symbols.add(
+                &param.name.name,
+                SymbolKind::Param,
+                false,
+                param.name.span,
+                None,
+            );
+            if !locals.contains_key(&key) {
+                locals.insert(key, id);
+            }
+            param_symbols.push(id);
+        }
+
+        let mut params = Vec::new();
+        for ((param, symbol), info) in decl
+            .params
+            .iter()
+            .zip(param_symbols.iter())
+            .zip(predecl.params.iter())
+        {
+            let default = param.default.as_ref().map(|e| self.bind_expr(e, &locals));
+            params.push(HirParam {
+                symbol: *symbol,
+                name: param.name.name.clone(),
+                by_value: info.by_value,
+                default,
+                span: param.span,
+            });
+        }
+
+        self.collect_locals(&decl.body, &mut locals);
+        let body = self.bind_statements(&decl.body, &locals);
+        HirMethod {
+            symbol: predecl.symbol,
+            name: decl.name.name.clone(),
+            kind: decl.kind,
+            params,
+            export: decl.export,
+            body,
+            span: decl.span,
+        }
+    }
+
+    fn collect_locals(&mut self, stmts: &[Stmt], locals: &mut HashMap<String, SymbolId>) {
+        for stmt in stmts {
+            self.collect_locals_stmt(stmt, locals);
+        }
+    }
+
+    fn collect_locals_stmt(&mut self, stmt: &Stmt, locals: &mut HashMap<String, SymbolId>) {
+        match stmt {
+            Stmt::Var(decl) => {
+                for name in &decl.names {
+                    let key = name.name.to_lowercase();
+                    if locals.contains_key(&key) {
+                        self.diag(
+                            name.span,
+                            "sem.duplicate_local",
+                            format!("Локальная переменная '{}' уже объявлена", name.name),
+                        );
+                    } else {
+                        let id = self.symbols.add(
+                            &name.name,
+                            SymbolKind::LocalVar,
+                            false,
+                            name.span,
+                            None,
+                        );
+                        locals.insert(key, id);
+                    }
+                }
+            }
+            Stmt::Assign { target: Expr::Ident(name), .. } => {
+                self.ensure_implicit_local(name, locals);
+            }
+            Stmt::For { counter: Expr::Ident(name), body, .. } => {
+                self.ensure_implicit_local(name, locals);
+                self.collect_locals(body, locals);
+            }
+            Stmt::ForEach { var, body, .. } => {
+                self.ensure_implicit_local(var, locals);
+                self.collect_locals(body, locals);
+            }
+            Stmt::If { branches, else_branch, .. } => {
+                for (_, body) in branches {
+                    self.collect_locals(body, locals);
+                }
+                if let Some(body) = else_branch {
+                    self.collect_locals(body, locals);
+                }
+            }
+            Stmt::While { body, .. } => self.collect_locals(body, locals),
+            Stmt::Try { body, except_body, .. } => {
+                self.collect_locals(body, locals);
+                self.collect_locals(except_body, locals);
+            }
+            _ => {}
+        }
+    }
+
+    fn ensure_implicit_local(&mut self, ident: &Ident, locals: &mut HashMap<String, SymbolId>) {
+        let key = ident.name.to_lowercase();
+        if locals.contains_key(&key)
+            || self.module_vars.contains_key(&key)
+            || self.module_methods.contains_key(&key)
+            || key == "этотобъект"
+        {
+            return;
+        }
+        let id = self.symbols.add(&ident.name, SymbolKind::LocalVar, false, ident.span, None);
+        locals.insert(key, id);
+    }
+
+    fn resolve_name(
+        &self,
+        name: &str,
+        locals: &HashMap<String, SymbolId>,
+    ) -> Option<NameBinding> {
+        let key = name.to_lowercase();
+        if let Some(&symbol) = locals.get(&key) {
+            let kind = self.symbols.get(symbol).kind;
+            return Some(NameBinding::Symbol(symbol, kind));
+        }
+        if let Some(&symbol) = self.module_vars.get(&key) {
+            return Some(NameBinding::Symbol(symbol, SymbolKind::ModuleVar));
+        }
+        if let Some(&symbol) = self.module_methods.get(&key) {
+            return Some(NameBinding::Symbol(symbol, SymbolKind::ModuleMethod));
+        }
+        if key == "этотобъект" {
+            return Some(NameBinding::This);
+        }
+        if let Some(function) = self.registry.find_global_function(name) {
+            return Some(NameBinding::GlobalFunction(function.id, function.name.clone()));
+        }
+        if let Some(property) = self.registry.find_global_property(name) {
+            return Some(NameBinding::GlobalProperty(property.id, property.name.clone()));
+        }
+        None
+    }
+
+    fn bind_ident(&mut self, ident: &Ident, locals: &HashMap<String, SymbolId>) -> HirExpr {
+        let Some(binding) = self.resolve_name(&ident.name, locals) else {
+            self.diag(
+                ident.span,
+                "sem.unknown_identifier",
+                format!("Неизвестный идентификатор '{}'", ident.name),
+            );
+            return HirExpr::Undefined { span: ident.span };
+        };
+        match binding {
+            NameBinding::Symbol(symbol, SymbolKind::ModuleMethod) => HirExpr::MethodRef {
+                symbol,
+                name: ident.name.clone(),
+                span: ident.span,
+            },
+            NameBinding::Symbol(symbol, _) => HirExpr::Var {
+                symbol,
+                name: ident.name.clone(),
+                span: ident.span,
+            },
+            NameBinding::This => HirExpr::This { span: ident.span },
+            NameBinding::GlobalFunction(id, name) => HirExpr::GlobalFunctionRef {
+                id,
+                name,
+                span: ident.span,
+            },
+            NameBinding::GlobalProperty(id, name) => HirExpr::GlobalProperty {
+                id,
+                name,
+                span: ident.span,
+            },
+        }
+    }
+
+    fn bind_expr(&mut self, expr: &Expr, locals: &HashMap<String, SymbolId>) -> HirExpr {
+        match expr {
+            Expr::Number { raw, span } => HirExpr::Number { raw: raw.clone(), span: *span },
+            Expr::String { raw, span } => HirExpr::String { raw: raw.clone(), span: *span },
+            Expr::Date { raw, span } => HirExpr::Date { raw: raw.clone(), span: *span },
+            Expr::Bool { value, span } => HirExpr::Bool { value: *value, span: *span },
+            Expr::Undefined { span } => HirExpr::Undefined { span: *span },
+            Expr::Null { span } => HirExpr::Null { span: *span },
+            Expr::Omitted { span } => HirExpr::Omitted { span: *span },
+            Expr::Ident(ident) => self.bind_ident(ident, locals),
+            Expr::Member { object, name, span } => HirExpr::Member {
+                object: Box::new(self.bind_expr(object, locals)),
+                name: name.name.clone(),
+                span: *span,
+            },
+            Expr::Index { object, index, span } => HirExpr::Index {
+                object: Box::new(self.bind_expr(object, locals)),
+                index: Box::new(self.bind_expr(index, locals)),
+                span: *span,
+            },
+            Expr::Call { callee, args, span } => self.bind_call(callee, args, *span, locals),
+            Expr::New { type_expr, args, span } => self.bind_new(type_expr, args, *span, locals),
+            Expr::Ternary { condition, when_true, when_false, span } => HirExpr::Ternary {
+                condition: Box::new(self.bind_expr(condition, locals)),
+                when_true: Box::new(self.bind_expr(when_true, locals)),
+                when_false: Box::new(self.bind_expr(when_false, locals)),
+                span: *span,
+            },
+            Expr::Unary { op, operand, span } => HirExpr::Unary {
+                op: *op,
+                operand: Box::new(self.bind_expr(operand, locals)),
+                span: *span,
+            },
+            Expr::Binary { op, left, right, span } => HirExpr::Binary {
+                op: *op,
+                left: Box::new(self.bind_expr(left, locals)),
+                right: Box::new(self.bind_expr(right, locals)),
+                span: *span,
+            },
+        }
+    }
+
+    fn bind_call(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        span: Span,
+        locals: &HashMap<String, SymbolId>,
+    ) -> HirExpr {
+        let target = if let Expr::Ident(ident) = callee {
+            match self.resolve_name(&ident.name, locals) {
+                Some(NameBinding::Symbol(symbol, SymbolKind::ModuleMethod)) => {
+                    let params = self.symbols.get(symbol).params.clone().unwrap_or_default();
+                    self.check_arity(span, &ident.name, &params, args.len());
+                    HirCallTarget::Method { symbol, name: ident.name.clone() }
+                }
+                Some(NameBinding::GlobalFunction(id, name)) => {
+                    let params = self
+                        .registry
+                        .find_global_function(&name)
+                        .map(|f| f.params.clone())
+                        .unwrap_or_default();
+                    self.check_arity(span, &ident.name, &params, args.len());
+                    HirCallTarget::GlobalFunction { id, name }
+                }
+                Some(_) => {
+                    self.diag(
+                        ident.span,
+                        "sem.not_callable",
+                        format!("'{}' не является вызываемой функцией", ident.name),
+                    );
+                    HirCallTarget::Dynamic(Box::new(self.bind_ident(ident, locals)))
+                }
+                None => {
+                    self.diag(
+                        ident.span,
+                        "sem.unknown_identifier",
+                        format!("Неизвестный идентификатор '{}'", ident.name),
+                    );
+                    HirCallTarget::Dynamic(Box::new(HirExpr::Undefined { span: ident.span }))
+                }
+            }
+        } else {
+            HirCallTarget::Dynamic(Box::new(self.bind_expr(callee, locals)))
+        };
+        let bound_args = args.iter().map(|a| self.bind_expr(a, locals)).collect();
+        HirExpr::Call {
+            target,
+            args: bound_args,
+            span,
+        }
+    }
+
+    fn check_arity(&mut self, span: Span, name: &str, params: &[ParamInfo], argc: usize) {
+        let min = params.iter().filter(|p| !p.optional).count();
+        let max = params.len();
+        if argc < min || argc > max {
+            self.diag(
+                span,
+                "sem.wrong_arg_count",
+                format!(
+                    "Неверное число аргументов вызова '{}': передано {}, ожидается от {} до {}",
+                    name, argc, min, max
+                ),
+            );
+        }
+    }
+
+    fn bind_new(
+        &mut self,
+        type_expr: &Expr,
+        args: &[Expr],
+        span: Span,
+        locals: &HashMap<String, SymbolId>,
+    ) -> HirExpr {
+        let type_ref = match type_expr {
+            Expr::Ident(ident) => match self.registry.find_type(&ident.name) {
+                Some(info) => HirNewType::Resolved {
+                    id: info.id,
+                    name: info.name.clone(),
+                },
+                None => {
+                    // `Новый (Имя)` (dynamic type from variable) loses its parens in the
+                    // AST; distinguish it from an unknown static type name by trying to
+                    // resolve the identifier as a value binding.
+                    match self.resolve_name(&ident.name, locals) {
+                        Some(NameBinding::Symbol(_, _))
+                        | Some(NameBinding::This)
+                        | Some(NameBinding::GlobalProperty(_, _)) => {
+                            HirNewType::Dynamic(Box::new(self.bind_ident(ident, locals)))
+                        }
+                        _ => {
+                            self.diag(
+                                ident.span,
+                                "sem.unknown_type",
+                                format!("Неизвестный тип '{}'", ident.name),
+                            );
+                            HirNewType::Unresolved {
+                                name: ident.name.clone(),
+                                span: ident.span,
+                            }
+                        }
+                    }
+                }
+            },
+            other => HirNewType::Dynamic(Box::new(self.bind_expr(other, locals))),
+        };
+        let bound_args = args.iter().map(|a| self.bind_expr(a, locals)).collect();
+        HirExpr::New {
+            type_ref,
+            args: bound_args,
+            span,
+        }
+    }
+
+    fn bind_lvalue(&mut self, expr: &Expr, locals: &HashMap<String, SymbolId>) -> HirExpr {
+        let bound = self.bind_expr(expr, locals);
+        match (&bound, expr) {
+            (HirExpr::Undefined { .. }, _) => bound,
+            (HirExpr::Var { .. }, _) | (HirExpr::Member { .. }, _) | (HirExpr::Index { .. }, _) => bound,
+            _ => {
+                self.diag(
+                    expr.span(),
+                    "sem.invalid_assignment_target",
+                    "Недопустимая цель присваивания",
+                );
+                bound
+            }
+        }
+    }
+
+    fn bind_statements(
+        &mut self,
+        stmts: &[Stmt],
+        locals: &HashMap<String, SymbolId>,
+    ) -> Vec<HirStmt> {
+        stmts
+            .iter()
+            .filter_map(|stmt| self.bind_stmt(stmt, locals))
+            .collect()
+    }
+
+    fn bind_stmt(
+        &mut self,
+        stmt: &Stmt,
+        locals: &HashMap<String, SymbolId>,
+    ) -> Option<HirStmt> {
+        match stmt {
+            Stmt::Var(decl) => {
+                let mut symbols = Vec::new();
+                for name in &decl.names {
+                    let key = name.name.to_lowercase();
+                    if let Some(&symbol) = locals.get(&key) {
+                        symbols.push(symbol);
+                    } else if let Some(&symbol) = self.module_vars.get(&key) {
+                        symbols.push(symbol);
+                    }
+                }
+                Some(HirStmt::VarDecl { symbols, span: decl.span })
+            }
+            Stmt::Assign { target, value, span } => Some(HirStmt::Assign {
+                target: self.bind_lvalue(target, locals),
+                value: self.bind_expr(value, locals),
+                span: *span,
+            }),
+            Stmt::Expr { expr, span } => Some(HirStmt::Expr {
+                expr: self.bind_expr(expr, locals),
+                span: *span,
+            }),
+            Stmt::Return { value, span } => Some(HirStmt::Return {
+                value: value.as_ref().map(|e| self.bind_expr(e, locals)),
+                span: *span,
+            }),
+            Stmt::Raise { value, span } => Some(HirStmt::Raise {
+                value: value.as_ref().map(|e| self.bind_expr(e, locals)),
+                span: *span,
+            }),
+            Stmt::Break { span } => Some(HirStmt::Break { span: *span }),
+            Stmt::Continue { span } => Some(HirStmt::Continue { span: *span }),
+            Stmt::Execute { code, span } => Some(HirStmt::Execute {
+                code: self.bind_expr(code, locals),
+                span: *span,
+            }),
+            Stmt::AddHandler { event, handler, span } => Some(HirStmt::AddHandler {
+                event: self.bind_expr(event, locals),
+                handler: self.bind_expr(handler, locals),
+                span: *span,
+            }),
+            Stmt::RemoveHandler { event, handler, span } => Some(HirStmt::RemoveHandler {
+                event: self.bind_expr(event, locals),
+                handler: self.bind_expr(handler, locals),
+                span: *span,
+            }),
+            _ => None,
+        }
+    }
+}
