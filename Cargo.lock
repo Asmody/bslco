@@ -10,6 +10,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bsl-ir"
+version = "0.1.0"
+dependencies = [
+ "bsl-semantics",
+ "bsl-syntax",
+]
+
+[[package]]
 name = "bsl-semantics"
 version = "0.1.0"
 dependencies = [
