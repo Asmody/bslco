@@ -6,7 +6,7 @@
 
 **Architecture:** A Cargo workspace in `C:\w\rust\bslc` with `crates/bsl-syntax` (pure library, no runtime dependency) and `crates/bsl-cli` (binary `bslc`). The pipeline is `SourceText -> preprocess -> lex -> parse`, producing an AST plus `Diagnostic`s with byte spans; `bslc check` recursively parses `.os` files and reports `file:line:col: error[code]: message`. This plan implements only milestone M0 from the spec; later milestones get their own plans.
 
-**Tech Stack:** Rust 1.98 (edition 2021), `cargo test`; no external crates in M0.
+**Tech Stack:** Rust 1.101 (edition 2021), `cargo test`; no external crates in M0.
 
 **Spec:** `docs/superpowers/specs/2026-12-25-bsl-native-design.md` (sections 1, 3, 7, 8 — milestone M0).
 
