@@ -593,7 +593,56 @@ impl<'a> Binder<'a> {
                 handler: self.bind_expr(handler, locals),
                 span: *span,
             }),
-            _ => None,
+            Stmt::If { branches, else_branch, span } => {
+                let bound_branches = branches
+                    .iter()
+                    .map(|(condition, body)| {
+                        (
+                            self.bind_expr(condition, locals),
+                            self.bind_statements(body, locals),
+                        )
+                    })
+                    .collect();
+                let bound_else = else_branch
+                    .as_ref()
+                    .map(|body| self.bind_statements(body, locals));
+                Some(HirStmt::If {
+                    branches: bound_branches,
+                    else_branch: bound_else,
+                    span: *span,
+                })
+            }
+            Stmt::While { condition, body, span } => Some(HirStmt::While {
+                condition: self.bind_expr(condition, locals),
+                body: self.bind_statements(body, locals),
+                span: *span,
+            }),
+            Stmt::For { counter, from, to, body, span } => Some(HirStmt::For {
+                counter: self.bind_lvalue(counter, locals),
+                from: self.bind_expr(from, locals),
+                to: self.bind_expr(to, locals),
+                body: self.bind_statements(body, locals),
+                span: *span,
+            }),
+            Stmt::ForEach { var, collection, body, span } => Some(HirStmt::ForEach {
+                var: self.bind_ident(var, locals),
+                collection: self.bind_expr(collection, locals),
+                body: self.bind_statements(body, locals),
+                span: *span,
+            }),
+            Stmt::Try { body, except_body, span } => Some(HirStmt::Try {
+                body: self.bind_statements(body, locals),
+                except_body: self.bind_statements(except_body, locals),
+                span: *span,
+            }),
+            Stmt::Goto { label, span } => Some(HirStmt::Goto {
+                label: label.name.clone(),
+                span: *span,
+            }),
+            Stmt::Label { name, span } => Some(HirStmt::Label {
+                name: name.name.clone(),
+                span: *span,
+            }),
         }
     }
 }
