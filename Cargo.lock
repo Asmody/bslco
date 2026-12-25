@@ -10,5 +10,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "bsl-semantics"
+version = "0.1.0"
+dependencies = [
+ "bsl-syntax",
+]
+
+[[package]]
 name = "bsl-syntax"
 version = "0.1.0"
