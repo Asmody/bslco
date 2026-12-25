@@ -6,7 +6,7 @@ use crate::binder::{bind_module_with_imports, BindContext};
 use crate::hir::*;
 use crate::module_graph::{ModuleGraph, ModuleId};
 use crate::registry::ContextRegistry;
-use crate::symbols::ParamInfo;
+use crate::symbols::{ParamInfo, SymbolId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExportKind {
@@ -21,6 +21,8 @@ pub struct ExportInfo {
     pub name: String,
     pub kind: ExportKind,
     pub params: Vec<ParamInfo>,
+    /// Symbol of the exporting HIR var/method, filled after all modules are bound.
+    pub target_symbol: Option<SymbolId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,9 +34,25 @@ pub struct ModuleExports {
 
 #[derive(Debug, Clone)]
 pub struct LinkedProgram {
+    /// Bound HIR modules, indexed by `ModuleId`; length equals the number of
+    /// modules in the source `ModuleGraph`.
     pub modules: Vec<HirModule>,
+    /// Exports of each module, indexed by `ModuleId`; length equals the number
+    /// of modules in the source `ModuleGraph`.
     pub exports: Vec<ModuleExports>,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+impl LinkedProgram {
+    /// Returns the bound HIR module for `id`; `modules` is indexed by `ModuleId`.
+    pub fn module(&self, id: ModuleId) -> Option<&HirModule> {
+        self.modules.get(id as usize)
+    }
+
+    /// Returns the exports of module `id`; `exports` is indexed by `ModuleId`.
+    pub fn module_exports(&self, id: ModuleId) -> Option<&ModuleExports> {
+        self.exports.get(id as usize)
+    }
 }
 
 pub fn bind_graph(graph: &ModuleGraph, registry: &ContextRegistry) -> LinkedProgram {
@@ -73,7 +91,7 @@ pub fn bind_graph(graph: &ModuleGraph, registry: &ContextRegistry) -> LinkedProg
             });
             if let Some(module_id) = target {
                 if let Some(export_module) = exports_by_id.get(&module_id) {
-                    if export_module.name != "package-loader" {
+                    if !export_module.name.eq_ignore_ascii_case("package-loader") {
                         import_objects.insert(export_module.name.to_lowercase(), module_id);
                     }
                 }
@@ -87,6 +105,26 @@ pub fn bind_graph(graph: &ModuleGraph, registry: &ContextRegistry) -> LinkedProg
         let result = bind_module_with_imports(&loaded.ast, registry, &context);
         diagnostics.extend(result.diagnostics);
         modules.push(result.module);
+    }
+    for loaded in &graph.modules {
+        let module = &modules[loaded.id as usize];
+        let Some(module_exports) = exports.get_mut(loaded.id as usize) else {
+            continue;
+        };
+        for export in &mut module_exports.exports {
+            export.target_symbol = match export.kind {
+                ExportKind::Var => module
+                    .vars
+                    .iter()
+                    .find(|v| v.export && v.name.to_lowercase() == export.name.to_lowercase())
+                    .map(|v| v.symbol),
+                ExportKind::Method => module
+                    .methods
+                    .iter()
+                    .find(|m| m.export && m.name.to_lowercase() == export.name.to_lowercase())
+                    .map(|m| m.symbol),
+            };
+        }
     }
     let mut items = diagnostics.into_vec();
     items.sort_by_key(|d| (d.span.source.0, d.span.start, d.span.end));
@@ -112,6 +150,7 @@ fn collect_exports(
             name: name.to_string(),
             kind,
             params,
+            target_symbol: None,
         });
     };
     for var in &module.vars {

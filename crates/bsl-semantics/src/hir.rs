@@ -103,6 +103,12 @@ impl HirStmt {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HirArgMode {
+    Value,
+    ByRef,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum HirExpr {
     Number { raw: String, span: Span },
@@ -122,7 +128,12 @@ pub enum HirExpr {
     ImportedVar { module: ModuleId, export: ExportId, name: String, span: Span },
     ImportedMethodRef { module: ModuleId, export: ExportId, name: String, span: Span },
     Index { object: Box<HirExpr>, index: Box<HirExpr>, span: Span },
-    Call { target: HirCallTarget, args: Vec<HirExpr>, span: Span },
+    Call {
+        target: HirCallTarget,
+        args: Vec<HirExpr>,
+        arg_modes: Vec<HirArgMode>,
+        span: Span,
+    },
     New { type_ref: HirNewType, args: Vec<HirExpr>, span: Span },
     Ternary { condition: Box<HirExpr>, when_true: Box<HirExpr>, when_false: Box<HirExpr>, span: Span },
     Unary { op: UnaryOp, operand: Box<HirExpr>, span: Span },

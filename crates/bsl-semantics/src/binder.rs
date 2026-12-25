@@ -348,15 +348,15 @@ impl<'a> Binder<'a> {
         None
     }
 
-    fn resolve_callable(&self, name: &str) -> Option<NameBinding> {
-        let key = name.to_lowercase();
-        if let Some(&symbol) = self.module_methods.get(&key) {
-            return Some(NameBinding::Symbol(symbol, SymbolKind::ModuleMethod));
-        }
-        if let Some(function) = self.registry.find_global_function(name) {
-            return Some(NameBinding::GlobalFunction(function.id, function.name.clone()));
-        }
-        None
+    fn find_export_of_kind(&self, module: ModuleId, name: &str, kind: ExportKind) -> Option<ExportInfo> {
+        self.context
+            .exports
+            .iter()
+            .find(|m| m.module == module)?
+            .exports
+            .iter()
+            .find(|e| e.kind == kind && e.name.to_lowercase() == name.to_lowercase())
+            .cloned()
     }
 
     fn bind_ident(&mut self, ident: &Ident, locals: &HashMap<String, SymbolId>) -> HirExpr {
@@ -398,17 +398,6 @@ impl<'a> Binder<'a> {
         }
     }
 
-    fn find_export(&self, module: ModuleId, name: &str) -> Option<ExportInfo> {
-        self.context
-            .exports
-            .iter()
-            .find(|m| m.module == module)?
-            .exports
-            .iter()
-            .find(|e| e.name.to_lowercase() == name.to_lowercase())
-            .cloned()
-    }
-
     fn resolve_import_module(
         &self,
         ident: &Ident,
@@ -433,20 +422,20 @@ impl<'a> Binder<'a> {
             Expr::Member { object, name, span } => {
                 if let Expr::Ident(ident) = object.as_ref() {
                     if let Some(module) = self.resolve_import_module(ident, locals) {
-                        if let Some(export) = self.find_export(module, &name.name) {
-                            return match export.kind {
-                                ExportKind::Var => HirExpr::ImportedVar {
-                                    module,
-                                    export: export.id,
-                                    name: name.name.clone(),
-                                    span: *span,
-                                },
-                                ExportKind::Method => HirExpr::ImportedMethodRef {
-                                    module,
-                                    export: export.id,
-                                    name: name.name.clone(),
-                                    span: *span,
-                                },
+                        if let Some(export) = self.find_export_of_kind(module, &name.name, ExportKind::Var) {
+                            return HirExpr::ImportedVar {
+                                module,
+                                export: export.id,
+                                name: name.name.clone(),
+                                span: *span,
+                            };
+                        }
+                        if let Some(export) = self.find_export_of_kind(module, &name.name, ExportKind::Method) {
+                            return HirExpr::ImportedMethodRef {
+                                module,
+                                export: export.id,
+                                name: name.name.clone(),
+                                span: *span,
                             };
                         }
                         self.diag(
@@ -496,23 +485,21 @@ impl<'a> Binder<'a> {
         span: Span,
         locals: &HashMap<String, SymbolId>,
     ) -> HirExpr {
+        let mut target: Option<HirCallTarget> = None;
+        let mut params: Option<Vec<ParamInfo>> = None;
+
         if let Expr::Member { object, name, .. } = callee {
             if let Expr::Ident(ident) = object.as_ref() {
                 if let Some(module) = self.resolve_import_module(ident, locals) {
-                    if let Some(export) = self.find_export(module, &name.name) {
-                        if export.kind == ExportKind::Method {
-                            self.check_arity(span, &name.name, &export.params, args.len());
-                            let bound_args = args.iter().map(|a| self.bind_expr(a, locals)).collect();
-                            return HirExpr::Call {
-                                target: HirCallTarget::ImportedMethod {
-                                    module,
-                                    export: export.id,
-                                    name: name.name.clone(),
-                                },
-                                args: bound_args,
-                                span,
-                            };
-                        }
+                    if let Some(export) = self.find_export_of_kind(module, &name.name, ExportKind::Method) {
+                        self.check_arity(span, &name.name, &export.params, args.len());
+                        target = Some(HirCallTarget::ImportedMethod {
+                            module,
+                            export: export.id,
+                            name: name.name.clone(),
+                        });
+                        params = Some(export.params.clone());
+                    } else if self.find_export_of_kind(module, &name.name, ExportKind::Var).is_some() {
                         self.diag(
                             name.span,
                             "sem.not_callable",
@@ -522,36 +509,84 @@ impl<'a> Binder<'a> {
                 }
             }
         }
-        let target = if let Expr::Ident(ident) = callee {
-            match self.resolve_callable(&ident.name) {
-                Some(NameBinding::Symbol(symbol, SymbolKind::ModuleMethod)) => {
-                    let params = self.symbols.get(symbol).params.clone().unwrap_or_default();
-                    self.check_arity(span, &ident.name, &params, args.len());
-                    HirCallTarget::Method { symbol, name: ident.name.clone() }
-                }
-                Some(NameBinding::GlobalFunction(id, name)) => {
-                    let params = self
-                        .registry
-                        .find_global_function(&name)
-                        .map(|f| f.params.clone())
-                        .unwrap_or_default();
-                    self.check_arity(span, &ident.name, &params, args.len());
-                    HirCallTarget::GlobalFunction { id, name }
-                }
-                _ => {
+
+        if target.is_none() {
+            if let Expr::Ident(ident) = callee {
+                let key = ident.name.to_lowercase();
+                if let Some(&symbol) = self.module_methods.get(&key) {
+                    let method_params = self.symbols.get(symbol).params.clone().unwrap_or_default();
+                    self.check_arity(span, &ident.name, &method_params, args.len());
+                    target = Some(HirCallTarget::Method { symbol, name: ident.name.clone() });
+                    params = Some(method_params);
+                } else {
                     let binding = self.resolve_name(&ident.name, locals);
-                    self.bind_non_callable(ident, binding, locals)
+                    if matches!(binding, Some(NameBinding::ImportedModule(_, _))) {
+                        self.diag(
+                            ident.span,
+                            "sem.not_callable",
+                            format!("'{}' не является вызываемой функцией", ident.name),
+                        );
+                        target = Some(HirCallTarget::Dynamic(Box::new(self.bind_ident(ident, locals))));
+                    } else if let Some(function) = self.registry.find_global_function(&ident.name) {
+                        let function_id = function.id;
+                        let function_name = function.name.clone();
+                        let function_params = function.params.clone();
+                        self.check_arity(span, &ident.name, &function_params, args.len());
+                        target = Some(HirCallTarget::GlobalFunction {
+                            id: function_id,
+                            name: function_name,
+                        });
+                        params = Some(function_params);
+                    } else {
+                        target = Some(self.bind_non_callable(ident, binding, locals));
+                    }
                 }
+            } else {
+                target = Some(HirCallTarget::Dynamic(Box::new(self.bind_expr(callee, locals))));
             }
-        } else {
-            HirCallTarget::Dynamic(Box::new(self.bind_expr(callee, locals)))
-        };
-        let bound_args = args.iter().map(|a| self.bind_expr(a, locals)).collect();
+        }
+
+        let target = target.expect("call target resolved");
+        let (bound_args, arg_modes) = self.bind_call_args(args, params.as_deref(), locals);
         HirExpr::Call {
             target,
             args: bound_args,
+            arg_modes,
             span,
         }
+    }
+
+    fn bind_call_args(
+        &mut self,
+        args: &[Expr],
+        params: Option<&[ParamInfo]>,
+        locals: &HashMap<String, SymbolId>,
+    ) -> (Vec<HirExpr>, Vec<HirArgMode>) {
+        let mut bound = Vec::with_capacity(args.len());
+        let mut modes = Vec::with_capacity(args.len());
+        for (index, arg) in args.iter().enumerate() {
+            let expr = self.bind_expr(arg, locals);
+            let wants_ref = params
+                .and_then(|p| p.get(index))
+                .map(|p| !p.by_value)
+                .unwrap_or(false);
+            if wants_ref {
+                if is_assignable_argument(arg, &expr) {
+                    modes.push(HirArgMode::ByRef);
+                } else {
+                    self.diag(
+                        arg.span(),
+                        "sem.invalid_byref_argument",
+                        "Аргумент, передаваемый по ссылке, должен быть переменной, свойством или элементом",
+                    );
+                    modes.push(HirArgMode::Value);
+                }
+            } else {
+                modes.push(HirArgMode::Value);
+            }
+            bound.push(expr);
+        }
+        (bound, modes)
     }
 
     fn bind_non_callable(
@@ -586,6 +621,20 @@ impl<'a> Binder<'a> {
                     name: ident.name.clone(),
                     span: ident.span,
                 };
+            }
+        }
+        if let Expr::Member { object, name, span } = expr {
+            if let Expr::Ident(ident) = object.as_ref() {
+                if let Some(module) = self.resolve_import_module(ident, locals) {
+                    if let Some(export) = self.find_export_of_kind(module, &name.name, ExportKind::Method) {
+                        return HirExpr::ImportedMethodRef {
+                            module,
+                            export: export.id,
+                            name: name.name.clone(),
+                            span: *span,
+                        };
+                    }
+                }
             }
         }
         self.bind_expr(expr, locals)
@@ -790,4 +839,9 @@ impl<'a> Binder<'a> {
             }),
         }
     }
+}
+
+fn is_assignable_argument(raw: &Expr, bound: &HirExpr) -> bool {
+    matches!(raw, Expr::Ident(_) | Expr::Member { .. } | Expr::Index { .. })
+        && matches!(bound, HirExpr::Var { .. } | HirExpr::Member { .. } | HirExpr::Index { .. })
 }

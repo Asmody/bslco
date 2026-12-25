@@ -2,7 +2,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use bsl_semantics::{
-    bind_graph, ContextRegistry, HirCallTarget, HirExpr, HirModule, LinkedProgram,
+    bind_graph, ContextRegistry, ExportKind, HirArgMode, HirCallTarget, HirExpr, HirModule,
+    LinkedProgram,
 };
 use bsl_semantics::module_graph::ModuleLoader;
 
@@ -20,11 +21,20 @@ fn write(dir: &PathBuf, name: &str, content: &str) -> PathBuf {
     path
 }
 
-fn bind_two(dir: &PathBuf, main_src: &str, lib_src: &str) -> LinkedProgram {
+fn bind_two_with_registry(
+    dir: &PathBuf,
+    main_src: &str,
+    lib_src: &str,
+    registry: &ContextRegistry,
+) -> LinkedProgram {
     let entry = write(dir, "main.os", main_src);
     write(dir, "lib.os", lib_src);
     let graph = ModuleLoader::new(Vec::new()).load(&entry).unwrap();
-    bind_graph(&graph, &ContextRegistry::new())
+    bind_graph(&graph, registry)
+}
+
+fn bind_two(dir: &PathBuf, main_src: &str, lib_src: &str) -> LinkedProgram {
+    bind_two_with_registry(dir, main_src, lib_src, &ContextRegistry::new())
 }
 
 fn error_codes(program: &LinkedProgram) -> Vec<&'static str> {
@@ -52,7 +62,7 @@ fn import_target_and_exported_vars_and_methods_are_linked() {
          Функция Один() Экспорт\n\
              Возврат 1;\n\
          КонецФункции\n\
-         Процедура Скажи(А, Б = 2) Экспорт\n\
+         Процедура Скажи(Знач А, Знач Б = 2) Экспорт\n\
          КонецПроцедуры\n\
          Перем Скрытая;\n\
          Функция Тайна()\n\
@@ -64,12 +74,30 @@ fn import_target_and_exported_vars_and_methods_are_linked() {
     assert_eq!(main.imports.len(), 1);
     let lib_id = main.imports[0].target.expect("import target linked");
     assert_eq!(program.exports[lib_id as usize].name, "lib");
+    assert_eq!(
+        program.module_exports(lib_id).expect("exports accessor").name,
+        "lib"
+    );
+    assert!(program.module(lib_id).is_some());
+    assert!(program.module(99).is_none());
+    assert!(program.module_exports(99).is_none());
     let exports: Vec<_> = program.exports[lib_id as usize]
         .exports
         .iter()
         .map(|e| e.name.as_str())
         .collect();
     assert_eq!(exports, vec!["Значение", "Один", "Скажи"]);
+    for export in &program.exports[lib_id as usize].exports {
+        let target_symbol = export.target_symbol.expect("export target symbol");
+        let module = program.module(lib_id).unwrap();
+        match export.kind {
+            ExportKind::Var => assert!(module.vars.iter().any(|v| v.symbol == target_symbol
+                && v.name.to_lowercase() == export.name.to_lowercase())),
+            ExportKind::Method => assert!(module.methods.iter().any(|m| m.symbol == target_symbol
+                && m.name.to_lowercase() == export.name.to_lowercase())),
+        }
+        assert!(module.symbols.try_get(target_symbol).is_some());
+    }
 
     let body = &main.methods[0].body;
     match &body[0] {
@@ -100,7 +128,7 @@ fn imported_method_arity_and_non_export_members_are_diagnosed() {
              lib.Тайна();\n\
          КонецПроцедуры",
         "Перем Значение Экспорт;\n\
-         Процедура Скажи(А, Б = 2) Экспорт\n\
+         Процедура Скажи(Знач А, Знач Б = 2) Экспорт\n\
          КонецПроцедуры\n\
          Перем Скрытая;\n\
          Функция Тайна()\n\
@@ -108,8 +136,18 @@ fn imported_method_arity_and_non_export_members_are_diagnosed() {
          КонецФункции",
     );
     let codes = error_codes(&program);
-    assert!(codes.contains(&"sem.wrong_arg_count"), "{codes:?}");
-    assert!(codes.contains(&"sem.unknown_module_member"), "{codes:?}");
+    assert_eq!(
+        codes.iter().filter(|c| **c == "sem.wrong_arg_count").count(),
+        1,
+        "{codes:?}"
+    );
+    assert_eq!(
+        codes.iter().filter(|c| **c == "sem.unknown_module_member").count(),
+        2,
+        "{codes:?}"
+    );
+    assert_eq!(codes.len(), 3, "{codes:?}");
+    assert!(!codes.contains(&"sem.not_callable"), "{codes:?}");
     let main = main_module(&program);
     assert!(matches!(
         &main.methods[0].body[0],
@@ -188,7 +226,7 @@ fn module_var_shadows_import_in_member_and_call_position() {
              А = lib.Значение;\n\
          КонецПроцедуры",
         "Перем Значение Экспорт;\n\
-         Процедура Скажи(А, Б = 2) Экспорт\n\
+         Процедура Скажи(Знач А, Знач Б = 2) Экспорт\n\
          КонецПроцедуры",
     );
     let codes = error_codes(&program);
@@ -218,7 +256,7 @@ fn param_and_local_shadow_import_in_member_and_call_position() {
              А = lib.Значение;\n\
          КонецПроцедуры",
         "Перем Значение Экспорт;\n\
-         Процедура Скажи(А, Б = 2) Экспорт\n\
+         Процедура Скажи(Знач А, Знач Б = 2) Экспорт\n\
          КонецПроцедуры",
     );
     let codes = error_codes(&program);
@@ -233,5 +271,114 @@ fn param_and_local_shadow_import_in_member_and_call_position() {
     assert!(matches!(local_body[0], bsl_semantics::HirStmt::VarDecl { .. }));
     assert_dynamic_member_call(local_body, 1, "Скажи");
     assert_member_assign(local_body, 2, "Значение");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn same_name_exported_var_and_method_resolve_by_kind() {
+    let dir = temp_dir("same_name");
+    let program = bind_two(
+        &dir,
+        "#Использовать lib\n\
+         Перем Событие;\n\
+         Процедура П()\n\
+             А = lib.Значение;\n\
+             Б = lib.Значение();\n\
+             ДобавитьОбработчик Событие, lib.Обработчик;\n\
+         КонецПроцедуры",
+        "Перем Значение Экспорт;\n\
+         Функция Значение() Экспорт\n\
+             Возврат 1;\n\
+         КонецФункции\n\
+         Процедура Обработчик() Экспорт\n\
+         КонецПроцедуры",
+    );
+    assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+    let main = main_module(&program);
+    let body = &main.methods[0].body;
+    assert!(matches!(
+        &body[0],
+        bsl_semantics::HirStmt::Assign { value: HirExpr::ImportedVar { name, .. }, .. }
+            if name == "Значение"
+    ));
+    match &body[1] {
+        bsl_semantics::HirStmt::Assign {
+            value: HirExpr::Call { target: HirCallTarget::ImportedMethod { name, .. }, .. },
+            ..
+        } => assert_eq!(name, "Значение"),
+        other => panic!("expected imported method call, got {other:?}"),
+    }
+    match &body[2] {
+        bsl_semantics::HirStmt::AddHandler { handler: HirExpr::ImportedMethodRef { name, .. }, .. } => {
+            assert_eq!(name, "Обработчик");
+        }
+        other => panic!("expected imported method handler, got {other:?}"),
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn registry_global_function_does_not_win_over_imported_module() {
+    let dir = temp_dir("global_vs_module");
+    let mut registry = ContextRegistry::new();
+    registry.register_global_function("lib", &[], vec![], true);
+    let program = bind_two_with_registry(
+        &dir,
+        "#Использовать lib\n\
+         Процедура П()\n\
+             lib.Один();\n\
+             lib();\n\
+         КонецПроцедуры",
+        "Функция Один() Экспорт\n\
+             Возврат 1;\n\
+         КонецФункции",
+        &registry,
+    );
+    let codes = error_codes(&program);
+    assert_eq!(codes, vec!["sem.not_callable"], "{codes:?}");
+    let main = main_module(&program);
+    let body = &main.methods[0].body;
+    assert!(matches!(
+        &body[0],
+        bsl_semantics::HirStmt::Expr {
+            expr: HirExpr::Call { target: HirCallTarget::ImportedMethod { name, .. }, .. },
+            ..
+        } if name == "Один"
+    ));
+    match &body[1] {
+        bsl_semantics::HirStmt::Expr {
+            expr: HirExpr::Call { target: HirCallTarget::Dynamic(callee), .. },
+            ..
+        } => assert!(matches!(callee.as_ref(), HirExpr::ModuleRef { name, .. } if name == "lib")),
+        other => panic!("expected dynamic call on module ref, got {other:?}"),
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn imported_method_arg_modes_follow_param_by_value() {
+    let dir = temp_dir("byref_import");
+    let program = bind_two(
+        &dir,
+        "#Использовать lib\n\
+         Процедура П()\n\
+             Перем Х;\n\
+             lib.Изменить(Х, 2);\n\
+         КонецПроцедуры",
+        "Процедура Изменить(А, Знач Б) Экспорт\n\
+         КонецПроцедуры",
+    );
+    assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+    let main = main_module(&program);
+    match &main.methods[0].body[1] {
+        bsl_semantics::HirStmt::Expr {
+            expr: HirExpr::Call { target: HirCallTarget::ImportedMethod { name, .. }, arg_modes, .. },
+            ..
+        } => {
+            assert_eq!(name, "Изменить");
+            assert_eq!(arg_modes, &vec![HirArgMode::ByRef, HirArgMode::Value]);
+        }
+        other => panic!("expected imported method call, got {other:?}"),
+    }
     let _ = fs::remove_dir_all(dir);
 }

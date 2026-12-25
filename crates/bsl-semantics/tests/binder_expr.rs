@@ -10,13 +10,13 @@ fn registry() -> ContextRegistry {
     r.register_global_function(
         "Pow",
         &[],
-        vec![ParamInfo::required("Число"), ParamInfo::required("Степень")],
+        vec![ParamInfo::required("Число").by_value(), ParamInfo::required("Степень").by_value()],
         true,
     );
     r.register_global_function(
         "СтрПолучитьСтроку",
         &[],
-        vec![ParamInfo::required("Строка"), ParamInfo::required("НомерСтроки")],
+        vec![ParamInfo::required("Строка").by_value(), ParamInfo::required("НомерСтроки").by_value()],
         true,
     );
     r.register_global_property("СтатусСообщения", &["MessageStatus"]);
@@ -215,7 +215,7 @@ fn unknown_names_types_calls_and_arity_are_diagnosed() {
 fn calls_types_operators_and_simple_statements_bind() {
     let result = bind(
         "Перем Событие;\n\
-         Функция Удвоить(А, Б = 1)\n\
+         Функция Удвоить(Знач А, Знач Б = 1)\n\
              Возврат А * 2;\n\
          КонецФункции\n\
          Процедура Обработчик()\n\

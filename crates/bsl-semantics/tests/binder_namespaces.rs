@@ -9,7 +9,7 @@ fn registry() -> ContextRegistry {
     r.register_global_function(
         "Pow",
         &[],
-        vec![ParamInfo::required("Число"), ParamInfo::required("Степень")],
+        vec![ParamInfo::required("Число").by_value(), ParamInfo::required("Степень").by_value()],
         true,
     );
     r
