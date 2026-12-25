@@ -1,0 +1,83 @@
+use bsl_syntax::{lex, SourceId, SourceText, TokenKind};
+
+fn tokens(src: &str) -> Vec<(TokenKind, String)> {
+    let text = SourceText::new(SourceId(0), "t.os", src);
+    let out = lex(&text);
+    out.tokens
+        .into_iter()
+        .map(|t| (t.kind, text.text[t.span.start..t.span.end].to_string()))
+        .collect()
+}
+
+#[test]
+fn string_with_escaped_quote_is_one_token() {
+    let items = tokens("\"а\"\"б\"");
+    assert_eq!(items[0].0, TokenKind::String);
+    assert_eq!(items[0].1, "\"а\"\"б\"");
+    assert_eq!(items[1].0, TokenKind::Eof);
+}
+
+#[test]
+fn multiline_string_with_pipe_continuation() {
+    let src = "Текст = \"Первая\n\t|Вторая\";";
+    let items = tokens(src);
+    let string = items.iter().find(|(k, _)| *k == TokenKind::String).unwrap();
+    assert!(string.1.contains("Первая"));
+    assert!(string.1.contains("|Вторая"));
+    assert!(string.1.ends_with('"'));
+}
+
+#[test]
+fn date_literal_is_one_token() {
+    let items = tokens("Д = '20140101121727'");
+    assert_eq!(items[2].0, TokenKind::Date);
+    assert_eq!(items[2].1, "'20140101121727'");
+}
+
+#[test]
+fn directive_is_recognized_only_at_line_start() {
+    let items = tokens("  #Если Windows Тогда\nА = 1;");
+    assert_eq!(items[0].0, TokenKind::Directive);
+    assert_eq!(items[0].1, "#Если Windows Тогда");
+    assert_eq!(items[1].0, TokenKind::Ident); // А
+
+    let text = SourceText::new(SourceId(0), "t.os", "А = #;");
+    let out = lex(&text);
+    assert!(out
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "lex.unexpected_char"));
+}
+
+#[test]
+fn unterminated_string_and_invalid_date_report_diagnostics() {
+    let text = SourceText::new(SourceId(0), "t.os", "\"abc");
+    let out = lex(&text);
+    assert!(out
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "lex.unterminated_string"));
+
+    let text = SourceText::new(SourceId(0), "t.os", "Д = '12'");
+    let out = lex(&text);
+    assert!(out.diagnostics.iter().any(|d| d.code == "lex.invalid_date"));
+}
+
+#[test]
+fn label_and_annotation_punctuation_tokens() {
+    let kinds: Vec<TokenKind> = tokens("~Метка: &Аннотация")
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            TokenKind::Tilde,
+            TokenKind::Ident,
+            TokenKind::Colon,
+            TokenKind::Amp,
+            TokenKind::Ident,
+            TokenKind::Eof,
+        ]
+    );
+}

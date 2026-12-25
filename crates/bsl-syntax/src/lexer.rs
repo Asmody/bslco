@@ -47,6 +47,11 @@ impl<'a> Lexer<'a> {
                     self.pos += 1;
                     self.at_line_start = true;
                 }
+                b'#' if self.at_line_start => {
+                    let start = self.pos;
+                    self.at_line_start = false;
+                    self.scan_directive(start);
+                }
                 b'/' if self.text.as_bytes().get(self.pos + 1) == Some(&b'/') => {
                     self.skip_line_comment()
                 }
@@ -66,8 +71,27 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    fn scan_directive(&mut self, start: usize) {
+        while self.pos < self.text.len() && self.text.as_bytes()[self.pos] != b'\n' {
+            self.pos += 1;
+        }
+        let mut end = self.pos;
+        while end > start && matches!(self.text.as_bytes()[end - 1], b' ' | b'\t' | b'\r') {
+            end -= 1;
+        }
+        self.pos = end;
+        self.tokens.push(Token {
+            kind: TokenKind::Directive,
+            span: Span::new(self.source_id, start, end),
+        });
+        // Leave the newline for the main loop so at_line_start resets.
+    }
+
     fn next_char(&self) -> Option<(char, usize)> {
-        self.text[self.pos..].chars().next().map(|c| (c, c.len_utf8()))
+        self.text[self.pos..]
+            .chars()
+            .next()
+            .map(|c| (c, c.len_utf8()))
     }
 
     fn push_token(&mut self, kind: TokenKind, start: usize) {
@@ -83,8 +107,8 @@ impl<'a> Lexer<'a> {
         let bytes = self.text.as_bytes();
         let byte = bytes[start];
         match byte {
-            b'"' => self.scan_unimplemented_literal(TokenKind::String, start),
-            b'\'' => self.scan_unimplemented_literal(TokenKind::Date, start),
+            b'"' => self.scan_string(start),
+            b'\'' => self.scan_date(start),
             b'0'..=b'9' => self.scan_number(start),
             b'+' => self.single(TokenKind::Plus, start),
             b'-' => self.single(TokenKind::Minus, start),
@@ -146,9 +170,77 @@ impl<'a> Lexer<'a> {
         self.push_token(kind, start);
     }
 
-    fn scan_unimplemented_literal(&mut self, kind: TokenKind, start: usize) {
-        self.pos += 1;
-        self.push_token(kind, start);
+    fn scan_string(&mut self, start: usize) {
+        self.pos += 1; // opening quote
+        let mut closed = false;
+        let mut reported_newline = false;
+        while self.pos < self.text.len() {
+            match self.text[self.pos..].chars().next().unwrap() {
+                '"' => {
+                    if self.text.as_bytes().get(self.pos + 1) == Some(&b'"') {
+                        self.pos += 2;
+                    } else {
+                        self.pos += 1;
+                        closed = true;
+                        break;
+                    }
+                }
+                '\n' | '\r' => {
+                    let mark = self.pos;
+                    let mut p = self.pos;
+                    if self.text.as_bytes().get(p) == Some(&b'\r') {
+                        p += 1;
+                    }
+                    if self.text.as_bytes().get(p) == Some(&b'\n') {
+                        p += 1;
+                    }
+                    while matches!(self.text.as_bytes().get(p), Some(b' ') | Some(b'\t')) {
+                        p += 1;
+                    }
+                    if self.text.as_bytes().get(p) == Some(&b'|') {
+                        self.pos = p + 1;
+                    } else {
+                        self.diagnostics.error(
+                            Span::new(self.source_id, mark, mark + 1),
+                            "lex.unterminated_string",
+                            "Строковый литерал не завершён",
+                        );
+                        reported_newline = true;
+                        break;
+                    }
+                }
+                ch => self.pos += ch.len_utf8(),
+            }
+        }
+        if !closed && !reported_newline {
+            self.diagnostics.error(
+                Span::new(self.source_id, start, self.pos),
+                "lex.unterminated_string",
+                "Строковый литерал не завершён",
+            );
+        }
+        self.push_token(TokenKind::String, start);
+    }
+
+    fn scan_date(&mut self, start: usize) {
+        self.pos += 1; // opening quote
+        let digits_start = self.pos;
+        while matches!(self.text.as_bytes().get(self.pos), Some(b'0'..=b'9')) {
+            self.pos += 1;
+        }
+        let digits = self.pos - digits_start;
+        let valid =
+            self.text.as_bytes().get(self.pos) == Some(&b'\'') && matches!(digits, 8 | 12 | 14);
+        if valid {
+            self.pos += 1;
+        } else {
+            self.diagnostics.error(
+                Span::new(self.source_id, start, self.pos),
+                "lex.invalid_date",
+                "Некорректный литерал даты",
+            );
+        }
+        self.push_token(TokenKind::Date, start);
     }
 
     fn scan_ident(&mut self, start: usize) {
