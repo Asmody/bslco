@@ -120,3 +120,30 @@ fn missing_operand_reports_diagnostic() {
     assert!(expr.is_none());
     assert!(diagnostics.iter().any(|d| d.code == "parse.expected_expression"));
 }
+
+#[test]
+fn adjacent_string_literals_form_single_string_expression() {
+    let expr = parse("\"a\" \"b\"");
+    match expr {
+        Expr::String { raw, .. } => {
+            assert!(raw.starts_with("\"a\""), "raw: {raw:?}");
+            assert!(raw.ends_with("\"b\""), "raw: {raw:?}");
+        }
+        other => panic!("unexpected AST: {other:?}"),
+    }
+}
+
+#[test]
+fn omitted_call_arguments_become_placeholders() {
+    let expr = parse("Ф(, 2, ,)");
+    match expr {
+        Expr::Call { args, .. } => {
+            assert_eq!(args.len(), 4);
+            assert!(matches!(args[0], Expr::Omitted { .. }));
+            assert!(matches!(args[1], Expr::Number { .. }));
+            assert!(matches!(args[2], Expr::Omitted { .. }));
+            assert!(matches!(args[3], Expr::Omitted { .. }));
+        }
+        other => panic!("unexpected AST: {other:?}"),
+    }
+}

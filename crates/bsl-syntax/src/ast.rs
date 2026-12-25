@@ -104,7 +104,7 @@ pub enum Stmt {
     For { counter: Expr, from: Expr, to: Expr, body: Vec<Stmt>, span: Span },
     ForEach { var: Ident, collection: Expr, body: Vec<Stmt>, span: Span },
     Try { body: Vec<Stmt>, except_body: Vec<Stmt>, span: Span },
-    Raise { value: Expr, span: Span },
+    Raise { value: Option<Expr>, span: Span },
     Return { value: Option<Expr>, span: Span },
     Break { span: Span },
     Continue { span: Span },
@@ -171,6 +171,7 @@ pub enum Expr {
     Bool { value: bool, span: Span },
     Undefined { span: Span },
     Null { span: Span },
+    Omitted { span: Span },
     Ident(Ident),
     Member { object: Box<Expr>, name: Ident, span: Span },
     Index { object: Box<Expr>, index: Box<Expr>, span: Span },
@@ -190,6 +191,7 @@ impl Expr {
             | Expr::Bool { span, .. }
             | Expr::Undefined { span }
             | Expr::Null { span }
+            | Expr::Omitted { span }
             | Expr::Member { span, .. }
             | Expr::Index { span, .. }
             | Expr::Call { span, .. }

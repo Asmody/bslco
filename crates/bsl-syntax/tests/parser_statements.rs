@@ -93,3 +93,15 @@ fn missing_endif_reports_diagnostic() {
     let (_, diagnostics) = parse("Если А Тогда Б = 1;");
     assert!(diagnostics.iter().any(|d| d.code == "parse.expected_endif"));
 }
+
+#[test]
+fn bare_raise_has_no_value() {
+    let stmts = parse_ok("Попытка ВызватьИсключение; Исключение ВызватьИсключение; КонецПопытки;");
+    match &stmts[0] {
+        Stmt::Try { body, except_body, .. } => {
+            assert!(matches!(body.as_slice(), [Stmt::Raise { value: None, .. }]));
+            assert!(matches!(except_body.as_slice(), [Stmt::Raise { value: None, .. }]));
+        }
+        other => panic!("expected Try, got {other:?}"),
+    }
+}

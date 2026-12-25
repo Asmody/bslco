@@ -48,9 +48,13 @@ impl<'a> Lexer<'a> {
                     self.at_line_start = true;
                 }
                 b'#' if self.at_line_start => {
-                    let start = self.pos;
                     self.at_line_start = false;
-                    self.scan_directive(start);
+                    if self.text.as_bytes().get(self.pos + 1) == Some(&b'!') {
+                        self.skip_line_comment();
+                    } else {
+                        let start = self.pos;
+                        self.scan_directive(start);
+                    }
                 }
                 b'/' if self.text.as_bytes().get(self.pos + 1) == Some(&b'/') => {
                     self.skip_line_comment()
@@ -187,18 +191,8 @@ impl<'a> Lexer<'a> {
                 }
                 '\n' | '\r' => {
                     let mark = self.pos;
-                    let mut p = self.pos;
-                    if self.text.as_bytes().get(p) == Some(&b'\r') {
-                        p += 1;
-                    }
-                    if self.text.as_bytes().get(p) == Some(&b'\n') {
-                        p += 1;
-                    }
-                    while matches!(self.text.as_bytes().get(p), Some(b' ') | Some(b'\t')) {
-                        p += 1;
-                    }
-                    if self.text.as_bytes().get(p) == Some(&b'|') {
-                        self.pos = p + 1;
+                    if let Some(next) = self.find_multiline_continuation(self.pos) {
+                        self.pos = next;
                     } else {
                         self.diagnostics.error(
                             Span::new(self.source_id, mark, mark + 1),
@@ -222,18 +216,56 @@ impl<'a> Lexer<'a> {
         self.push_token(TokenKind::String, start);
     }
 
+    /// Multiline strings continue on the next line starting with `|`;
+    /// blank lines and comment-only lines in between are ignored.
+    fn find_multiline_continuation(&self, from: usize) -> Option<usize> {
+        let bytes = self.text.as_bytes();
+        let mut p = from;
+        loop {
+            if p >= bytes.len() {
+                return None;
+            }
+            if bytes[p] == b'\r' {
+                p += 1;
+            }
+            if bytes.get(p) == Some(&b'\n') {
+                p += 1;
+            }
+            if p >= bytes.len() {
+                return None;
+            }
+            while matches!(bytes.get(p), Some(b' ') | Some(b'\t')) {
+                p += 1;
+            }
+            match bytes.get(p) {
+                Some(b'|') => return Some(p + 1),
+                Some(b'/') if bytes.get(p + 1) == Some(&b'/') => {
+                    while p < bytes.len() && bytes[p] != b'\n' && bytes[p] != b'\r' {
+                        p += 1;
+                    }
+                }
+                Some(b'\r') | Some(b'\n') => {}
+                _ => return None,
+            }
+        }
+    }
+
     fn scan_date(&mut self, start: usize) {
         self.pos += 1; // opening quote
-        let digits_start = self.pos;
-        while matches!(self.text.as_bytes().get(self.pos), Some(b'0'..=b'9')) {
+        let content_start = self.pos;
+        while self.pos < self.text.len() {
+            match self.text.as_bytes()[self.pos] {
+                b'\'' | b'\n' | b'\r' => break,
+                _ => self.pos += 1,
+            }
+        }
+        let content_end = self.pos;
+        let closed = self.text.as_bytes().get(self.pos) == Some(&b'\'');
+        if closed {
             self.pos += 1;
         }
-        let digits = self.pos - digits_start;
-        let valid =
-            self.text.as_bytes().get(self.pos) == Some(&b'\'') && matches!(digits, 8 | 12 | 14);
-        if valid {
-            self.pos += 1;
-        } else {
+        let content = &self.text[content_start..content_end];
+        if !closed || !is_valid_date_literal(content) {
             self.diagnostics.error(
                 Span::new(self.source_id, start, self.pos),
                 "lex.invalid_date",
@@ -283,4 +315,72 @@ impl<'a> Lexer<'a> {
         }
         self.push_token(TokenKind::Number, start);
     }
+}
+
+fn is_valid_date_literal(content: &str) -> bool {
+    // OneScript accepts compact digit dates, ISO-like dates with separators,
+    // and Russian worded dates.
+    if content.is_empty() {
+        return false;
+    }
+    if content.bytes().all(|byte| byte.is_ascii_digit()) {
+        return matches!(content.len(), 8 | 12 | 14);
+    }
+    if !content.is_ascii() {
+        return is_valid_worded_date(content);
+    }
+    let bytes = content.as_bytes();
+    let digits = |start: usize, end: usize| {
+        bytes
+            .get(start..end)
+            .is_some_and(|slice| slice.iter().all(|byte| byte.is_ascii_digit()))
+    };
+    // YYYY-MM-DD, optionally followed by HH:MM or HH:MM:SS.
+    if bytes.len() < 10 || bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
+        return false;
+    }
+    if !(digits(0, 4) && digits(5, 7) && digits(8, 10)) {
+        return false;
+    }
+    match bytes.len() {
+        10 => true,
+        16 => {
+            bytes.get(10) == Some(&b' ')
+                && bytes.get(13) == Some(&b':')
+                && digits(11, 13)
+                && digits(14, 16)
+        }
+        19 => {
+            bytes.get(10) == Some(&b' ')
+                && bytes.get(13) == Some(&b':')
+                && bytes.get(16) == Some(&b':')
+                && digits(11, 13)
+                && digits(14, 16)
+                && digits(17, 19)
+        }
+        _ => false,
+    }
+}
+
+fn is_valid_worded_date(content: &str) -> bool {
+    const DATE_WORDS: [&str; 3] = ["год", "месяц", "число"];
+    const TIME_WORDS: [&str; 3] = ["часов", "минут", "секунд"];
+    let tokens: Vec<&str> = content.split_whitespace().collect();
+    if tokens.len() != 6 && tokens.len() != 12 {
+        return false;
+    }
+    let is_number = |token: &str| !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_digit());
+    let date_ok = (0..3).all(|index| {
+        is_number(tokens[index * 2]) && tokens[index * 2 + 1].to_lowercase() == DATE_WORDS[index]
+    });
+    if !date_ok {
+        return false;
+    }
+    if tokens.len() == 6 {
+        return true;
+    }
+    (0..3).all(|index| {
+        is_number(tokens[6 + index * 2])
+            && tokens[6 + index * 2 + 1].to_lowercase() == TIME_WORDS[index]
+    })
 }

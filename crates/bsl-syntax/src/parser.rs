@@ -243,10 +243,17 @@ impl<'a> Parser<'a> {
                 }
             }
             TokenKind::String => {
+                // In BSL, adjacent string literals form one multiline string
+                // literal joined with a newline.
                 let token = self.bump();
+                let mut span = token.span;
+                while self.at(TokenKind::String) {
+                    let next = self.bump();
+                    span = span.merge(next.span);
+                }
                 Expr::String {
-                    raw: self.source_slice(token.span).to_string(),
-                    span: token.span,
+                    raw: self.source_slice(span).to_string(),
+                    span,
                 }
             }
             TokenKind::Date => {
@@ -354,20 +361,31 @@ impl<'a> Parser<'a> {
     fn parse_call_args(&mut self) -> Vec<Expr> {
         self.bump(); // '('
         let mut args = Vec::new();
-        if !self.at(TokenKind::RParen) {
-            loop {
-                let before = self.pos;
-                args.push(self.parse_expr());
-                if self.match_kind(TokenKind::Comma) {
-                    if self.at(TokenKind::RParen) {
-                        break;
-                    }
-                    continue;
+        if self.match_kind(TokenKind::RParen) {
+            return args;
+        }
+        loop {
+            match self.peek() {
+                TokenKind::RParen => {
+                    args.push(Expr::Omitted { span: self.peek_span() });
+                    self.bump();
+                    return args;
                 }
-                if self.pos == before {
+                TokenKind::Comma => {
+                    args.push(Expr::Omitted { span: self.peek_span() });
                     self.bump();
                 }
-                break;
+                _ => {
+                    let before = self.pos;
+                    args.push(self.parse_expr());
+                    if self.match_kind(TokenKind::Comma) {
+                        continue;
+                    }
+                    if self.pos == before {
+                        self.bump();
+                    }
+                    break;
+                }
             }
         }
         if !self.match_kind(TokenKind::RParen) {
@@ -576,10 +594,15 @@ impl<'a> Parser<'a> {
             TokenKind::KwTry => Some(self.parse_try()),
             TokenKind::KwRaise => {
                 let keyword = self.bump();
-                let value = self.parse_expr();
+                let value = if self.starts_expression() {
+                    Some(self.parse_expr())
+                } else {
+                    None
+                };
                 self.expect_semicolon();
+                let value_span = value.as_ref().map(Expr::span).unwrap_or(keyword.span);
                 Some(Stmt::Raise {
-                    span: keyword.span.merge(value.span()),
+                    span: keyword.span.merge(value_span),
                     value,
                 })
             }
@@ -1088,6 +1111,20 @@ impl<'a> Parser<'a> {
                         token.span,
                         "parse.directive_not_at_top",
                         "Директива режима выполнения допустима только в начале модуля",
+                    );
+                } else {
+                    self.module_directives.push(ModuleDirective {
+                        name: name.clone(),
+                        span: token.span,
+                    });
+                }
+            }
+            "обходимое" | "traversable" => {
+                if !allow_module_directives || self.seen_content {
+                    self.error(
+                        token.span,
+                        "parse.directive_not_at_top",
+                        "Директива #Обходимое допустима только в начале модуля",
                     );
                 } else {
                     self.module_directives.push(ModuleDirective {

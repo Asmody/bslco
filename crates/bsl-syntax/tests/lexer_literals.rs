@@ -28,10 +28,50 @@ fn multiline_string_with_pipe_continuation() {
 }
 
 #[test]
+fn multiline_string_skips_comment_and_blank_lines_between_continuations() {
+    let source = SourceText::new(
+        SourceId(0),
+        "t.os",
+        "Текст = \"Первая\n\t// комментарий\n\n\t|Вторая\";",
+    );
+    let out = lex(&source);
+    assert!(out.diagnostics.is_empty(), "unexpected diagnostics: {:?}", out.diagnostics);
+    let string = out
+        .tokens
+        .iter()
+        .find(|token| token.kind == TokenKind::String)
+        .unwrap();
+    let raw = &source.text[string.span.start..string.span.end];
+    assert!(raw.starts_with('"') && raw.ends_with('"'), "raw: {raw:?}");
+    assert!(raw.contains("Вторая"));
+}
+
+#[test]
 fn date_literal_is_one_token() {
     let items = tokens("Д = '20140101121727'");
     assert_eq!(items[2].0, TokenKind::Date);
     assert_eq!(items[2].1, "'20140101121727'");
+}
+
+#[test]
+fn date_literals_with_separators_and_words_are_valid() {
+    let source = SourceText::new(
+        SourceId(0),
+        "t.os",
+        "А = '2014-01-01 12:17:27';\n\
+         Б = '2014 год 01 месяц 01 число 12 часов 17 минут 27 секунд';\n\
+         В = '2021-06-24';\n\
+         Г = '0001-01-01 00:00';\n",
+    );
+    let out = lex(&source);
+    assert!(out.diagnostics.is_empty(), "unexpected diagnostics: {:?}", out.diagnostics);
+    assert_eq!(
+        out.tokens
+            .iter()
+            .filter(|token| token.kind == TokenKind::Date)
+            .count(),
+        4
+    );
 }
 
 #[test]
