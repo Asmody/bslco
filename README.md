@@ -2,9 +2,10 @@
 
 Независимая (clean-room) реализация исполнителя скриптов BSL и компилятора в нативный код через LLVM на Rust.
 
-- Статус: **M0 — frontend skeleton** (лексер, препроцессор, парсер, `bslc check`).
+- Статус: **M1a — semantics/HIR skeleton** (`bsl-semantics`: `ContextRegistry`, HIR, binder, module graph; M1b AIR/bytecode — следующий план).
 - Дизайн: [docs/superpowers/specs/2026-12-25-bsl-native-design.md](docs/superpowers/specs/2026-12-25-bsl-native-design.md).
 - План M0: [docs/superpowers/plans/2026-12-25-m0-frontend-skeleton.md](docs/superpowers/plans/2026-12-25-m0-frontend-skeleton.md).
+- План M1a: [docs/superpowers/plans/2026-12-25-m1a-semantics-hir.md](docs/superpowers/plans/2026-12-25-m1a-semantics-hir.md).
 - Референс поведения — существующая C#-реализация OneScript и её корпус тестов `tests/*.os` (только внешний оракул, код не заимствуется).
 
 ## Проверка
