@@ -56,6 +56,22 @@ fn conditional_fixture_compiles() {
 }
 
 #[test]
+fn unknown_preprocessor_flag_is_false_without_error() {
+    assert_clean("#Если Клиент Тогда\nА = 1;\n#КонецЕсли\n");
+}
+
+#[test]
+fn directives_with_inline_comments_are_clean() {
+    assert_clean(
+        "#Использовать asserts // комментарий\n\
+         #Использовать \"x\" // комментарий\n\
+         #Область X // комментарий\n\
+         #native // комментарий\n\
+         #КонецОбласти // комментарий\n",
+    );
+}
+
+#[test]
 fn date_literals_with_separators_and_words_parse() {
     assert_clean(
         "А = '20140101121727';\n\

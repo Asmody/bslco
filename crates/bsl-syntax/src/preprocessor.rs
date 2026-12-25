@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::diagnostics::{Diagnostic, DiagnosticBag};
-use crate::parser::split_first_word;
+use crate::parser::{split_first_word, strip_directive_comment};
 use crate::source::{SourceText, Span};
 
 #[derive(Debug, Clone, Default)]
@@ -73,8 +73,7 @@ pub fn preprocess_with_defines(source: &SourceText, defines: &Defines) -> Prepro
         if line[indent..].starts_with('#') {
             let directive_span = Span::new(source.id, line_start + indent, content_end);
             let raw = &line[indent..];
-            let without_comment = raw.find("//").map_or(raw, |index| &raw[..index]);
-            let body = without_comment.trim_end();
+            let body = strip_directive_comment(raw);
             let after_hash = body[1..].trim_start();
             let (name_raw, args_raw) = split_first_word(after_hash);
             let name = name_raw.to_lowercase();
@@ -114,6 +113,13 @@ pub fn preprocess_with_defines(source: &SourceText, defines: &Defines) -> Prepro
                     blank_line(&mut out, line_start, content_end);
                 }
                 "иначе" | "else" => {
+                    if !args_raw.trim().is_empty() {
+                        diagnostics.error(
+                            directive_span,
+                            "preproc.unexpected_arguments",
+                            "Лишние аргументы у директивы #Иначе",
+                        );
+                    }
                     if let Some(frame) = stack.last_mut() {
                         let active = frame.parent_active && !frame.branch_taken;
                         frame.active = active;
@@ -128,6 +134,13 @@ pub fn preprocess_with_defines(source: &SourceText, defines: &Defines) -> Prepro
                     blank_line(&mut out, line_start, content_end);
                 }
                 "конецесли" | "endif" => {
+                    if !args_raw.trim().is_empty() {
+                        diagnostics.error(
+                            directive_span,
+                            "preproc.unexpected_arguments",
+                            "Лишние аргументы у директивы #КонецЕсли",
+                        );
+                    }
                     if stack.pop().is_none() {
                         diagnostics.error(
                             directive_span,
@@ -317,19 +330,12 @@ impl<'a> CondParser<'a> {
         self.pos += 1;
         let lower = word.to_lowercase();
         match lower.as_str() {
+            // Boolean words are an extension beyond the reference preprocessor,
+            // which only knows predefined flags. Undefined flags evaluate to
+            // false without a diagnostic, matching `IsDefined` in the reference.
             "истина" | "true" => true,
             "ложь" | "false" => false,
-            _ => match self.defines.get(&lower) {
-                Some(value) => value,
-                None => {
-                    self.diagnostics.error(
-                        self.span,
-                        "preproc.unknown_flag",
-                        format!("Неизвестный флаг препроцессора: {word}"),
-                    );
-                    false
-                }
-            },
+            _ => self.defines.get(&lower).unwrap_or(false),
         }
     }
 }

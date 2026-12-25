@@ -265,7 +265,13 @@ impl<'a> Lexer<'a> {
             self.pos += 1;
         }
         let content = &self.text[content_start..content_end];
-        if !closed || !is_valid_date_literal(content) {
+        if !closed {
+            self.diagnostics.error(
+                Span::new(self.source_id, start, self.pos),
+                "lex.unterminated_date",
+                "Незавершённый литерал даты",
+            );
+        } else if !is_valid_date_literal(content) {
             self.diagnostics.error(
                 Span::new(self.source_id, start, self.pos),
                 "lex.invalid_date",
@@ -318,69 +324,56 @@ impl<'a> Lexer<'a> {
 }
 
 fn is_valid_date_literal(content: &str) -> bool {
-    // OneScript accepts compact digit dates, ISO-like dates with separators,
-    // and Russian worded dates.
-    if content.is_empty() {
+    // The reference collects only ASCII digits from the literal: separators,
+    // spaces, hyphens and Russian date words are ignored. The digit string
+    // must be 8 (date), 12 (date+time) or 14 (date+time+seconds) digits long.
+    let digits: Vec<u8> = content
+        .bytes()
+        .filter(|byte| byte.is_ascii_digit())
+        .collect();
+    if !matches!(digits.len(), 8 | 12 | 14) {
         return false;
     }
-    if content.bytes().all(|byte| byte.is_ascii_digit()) {
-        return matches!(content.len(), 8 | 12 | 14);
-    }
-    if !content.is_ascii() {
-        return is_valid_worded_date(content);
-    }
-    let bytes = content.as_bytes();
-    let digits = |start: usize, end: usize| {
-        bytes
-            .get(start..end)
-            .is_some_and(|slice| slice.iter().all(|byte| byte.is_ascii_digit()))
-    };
-    // YYYY-MM-DD, optionally followed by HH:MM or HH:MM:SS.
-    if bytes.len() < 10 || bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
-        return false;
-    }
-    if !(digits(0, 4) && digits(5, 7) && digits(8, 10)) {
-        return false;
-    }
-    match bytes.len() {
-        10 => true,
-        16 => {
-            bytes.get(10) == Some(&b' ')
-                && bytes.get(13) == Some(&b':')
-                && digits(11, 13)
-                && digits(14, 16)
-        }
-        19 => {
-            bytes.get(10) == Some(&b' ')
-                && bytes.get(13) == Some(&b':')
-                && bytes.get(16) == Some(&b':')
-                && digits(11, 13)
-                && digits(14, 16)
-                && digits(17, 19)
-        }
-        _ => false,
-    }
-}
-
-fn is_valid_worded_date(content: &str) -> bool {
-    const DATE_WORDS: [&str; 3] = ["год", "месяц", "число"];
-    const TIME_WORDS: [&str; 3] = ["часов", "минут", "секунд"];
-    let tokens: Vec<&str> = content.split_whitespace().collect();
-    if tokens.len() != 6 && tokens.len() != 12 {
-        return false;
-    }
-    let is_number = |token: &str| !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_digit());
-    let date_ok = (0..3).all(|index| {
-        is_number(tokens[index * 2]) && tokens[index * 2 + 1].to_lowercase() == DATE_WORDS[index]
-    });
-    if !date_ok {
-        return false;
-    }
-    if tokens.len() == 6 {
+    // All-zero literals are the empty-date forms and are always valid.
+    if digits.iter().all(|&byte| byte == b'0') {
         return true;
     }
-    (0..3).all(|index| {
-        is_number(tokens[6 + index * 2])
-            && tokens[6 + index * 2 + 1].to_lowercase() == TIME_WORDS[index]
-    })
+    let number = |start: usize, end: usize| -> u32 {
+        digits[start..end]
+            .iter()
+            .fold(0u32, |value, &byte| value * 10 + u32::from(byte - b'0'))
+    };
+    let year = number(0, 4);
+    let month = number(4, 6);
+    let day = number(6, 8);
+    if year == 0 || month == 0 || month > 12 || day == 0 || day > days_in_month(year, month) {
+        return false;
+    }
+    if digits.len() >= 12 {
+        let hour = number(8, 10);
+        let minute = number(10, 12);
+        if hour > 23 || minute > 59 {
+            return false;
+        }
+    }
+    if digits.len() == 14 && number(12, 14) > 59 {
+        return false;
+    }
+    true
+}
+
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
 }

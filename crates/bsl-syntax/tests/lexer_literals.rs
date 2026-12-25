@@ -104,6 +104,100 @@ fn unterminated_string_and_invalid_date_report_diagnostics() {
 }
 
 #[test]
+fn date_literals_follow_reference_digit_and_calendar_rules() {
+    let valid = [
+        "'00010101'",
+        "'000101010000'",
+        "'00010101000000'",
+        "'20140101121727'",
+        "'00000000'",
+        "'000000000000'",
+        "'00000000000000'",
+        "'2014.01.01'",
+        "'2014/01/01'",
+        "'2021-06-21'",
+        "'2020-02-29'",
+        "'2000-02-29'",
+        "'2014 год 01 месяц 01 число 12 часов 17 минут 27 секунд'",
+    ];
+    for literal in valid {
+        let source = SourceText::new(SourceId(0), "t.os", format!("Д = {literal};"));
+        let out = lex(&source);
+        assert!(
+            out.diagnostics.is_empty(),
+            "unexpected diagnostics for {literal}: {:?}",
+            out.diagnostics
+        );
+    }
+
+    let invalid = [
+        "'12'",
+        "'2021-02-29'",
+        "'1900-02-29'",
+        "'2021-02-30'",
+        "'2021-04-31'",
+        "'9999-99-99'",
+        "'2014-01-01 25:00'",
+        "'2021-01-01 24:00'",
+        "'2021-01-01 23:60'",
+        "'2021-01-01 23:59:60'",
+        "'00000101'",
+        "'2014010112172700'",
+        "'0000000000000000'",
+    ];
+    for literal in invalid {
+        let source = SourceText::new(SourceId(0), "t.os", format!("Д = {literal};"));
+        let out = lex(&source);
+        assert_eq!(
+            out.diagnostics.len(),
+            1,
+            "diagnostics for {literal}: {:?}",
+            out.diagnostics
+        );
+        assert_eq!(out.diagnostics[0].code, "lex.invalid_date");
+        assert!(out.diagnostics[0].span.start < out.diagnostics[0].span.end);
+    }
+}
+
+#[test]
+fn invalid_and_unterminated_date_literals_do_not_cascade() {
+    let invalid = SourceText::new(SourceId(0), "t.os", "Д = '2021-02-30'; Б = 1;");
+    let out = lex(&invalid);
+    assert_eq!(
+        out.diagnostics.len(),
+        1,
+        "diagnostics: {:?}",
+        out.diagnostics
+    );
+    assert_eq!(out.diagnostics[0].code, "lex.invalid_date");
+    assert!(out.tokens.iter().any(|token| token.kind == TokenKind::Ident
+        && &invalid.text[token.span.start..token.span.end] == "Б"));
+
+    let unterminated = SourceText::new(SourceId(0), "t.os", "Д = '2014-01-01\nБ = 1;");
+    let out = lex(&unterminated);
+    let date_errors: Vec<_> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.contains("date"))
+        .collect();
+    assert_eq!(date_errors.len(), 1, "diagnostics: {:?}", out.diagnostics);
+    assert_eq!(date_errors[0].code, "lex.unterminated_date");
+    assert!(date_errors[0].span.start < date_errors[0].span.end);
+    assert!(out.tokens.iter().any(|token| token.kind == TokenKind::Ident
+        && &unterminated.text[token.span.start..token.span.end] == "Б"));
+
+    let at_eof = SourceText::new(SourceId(0), "t.os", "Д = '2014-01-01");
+    let out = lex(&at_eof);
+    assert_eq!(
+        out.diagnostics.len(),
+        1,
+        "diagnostics: {:?}",
+        out.diagnostics
+    );
+    assert_eq!(out.diagnostics[0].code, "lex.unterminated_date");
+}
+
+#[test]
 fn label_and_annotation_punctuation_tokens() {
     let kinds: Vec<TokenKind> = tokens("~Метка: &Аннотация")
         .into_iter()

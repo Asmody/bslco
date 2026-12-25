@@ -71,6 +71,85 @@ fn nested_conditionals_are_evaluated_with_parent_state() {
 }
 
 #[test]
+fn unknown_flag_evaluates_to_false_without_error() {
+    let source = SourceText::new(
+        SourceId(0),
+        "t.os",
+        "#Если Клиент Тогда\n\
+         А = 1;\n\
+         #Иначе\n\
+         Б = 2;\n\
+         #КонецЕсли\n",
+    );
+    let pre = preprocess_with_defines(&source, &Defines::new());
+    assert!(pre.diagnostics.is_empty(), "diagnostics: {:?}", pre.diagnostics);
+    assert!(!pre.text.contains("А = 1;"));
+    assert!(pre.text.contains("Б = 2;"));
+
+    let out = parse_module(&source);
+    assert!(out.diagnostics.is_empty(), "diagnostics: {:?}", out.diagnostics);
+    assert_eq!(out.module.body.len(), 1);
+
+    let only_false = SourceText::new(
+        SourceId(0),
+        "t.os",
+        "#Если Клиент Тогда\nА = 1;\n#КонецЕсли\n",
+    );
+    let out = parse_module(&only_false);
+    assert!(out.diagnostics.is_empty(), "diagnostics: {:?}", out.diagnostics);
+    assert!(out.module.body.is_empty());
+}
+
+#[test]
+fn else_and_endif_with_trailing_arguments_are_reported() {
+    let cases = [
+        ("#Если Истина Тогда\n#Иначе лишнее\n#КонецЕсли\n", "#Иначе"),
+        ("#Если Истина Тогда\n#Else лишнее\n#КонецЕсли\n", "#Иначе"),
+        ("#Если Истина Тогда\n#КонецЕсли лишнее\n", "#КонецЕсли"),
+        ("#Если Истина Тогда\n#EndIf лишнее\n", "#КонецЕсли"),
+    ];
+    for (text, expected_name) in cases {
+        let source = SourceText::new(SourceId(0), "t.os", text);
+        let pre = preprocess_with_defines(&source, &Defines::new());
+        let reported: Vec<_> = pre
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "preproc.unexpected_arguments")
+            .collect();
+        assert_eq!(
+            reported.len(),
+            1,
+            "source: {text:?}, diagnostics: {:?}",
+            pre.diagnostics
+        );
+        assert!(
+            reported[0].message.contains(expected_name),
+            "message: {}",
+            reported[0].message
+        );
+        assert!(reported[0].span.start < reported[0].span.end);
+    }
+
+    let clean = SourceText::new(
+        SourceId(0),
+        "t.os",
+        "#Если Истина Тогда // комментарий\n\
+         А = 1;\n\
+         #Else // комментарий\n\
+         Б = 2;\n\
+         #EndIf // комментарий\n",
+    );
+    let pre = preprocess_with_defines(&clean, &Defines::new());
+    assert!(
+        pre.diagnostics.is_empty(),
+        "diagnostics: {:?}",
+        pre.diagnostics
+    );
+    assert!(pre.text.contains("А = 1;"));
+    assert!(!pre.text.contains("Б = 2;"));
+}
+
+#[test]
 fn multiline_directive_is_reported() {
     let source = SourceText::new(
         SourceId(0),

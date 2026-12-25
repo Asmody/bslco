@@ -1063,7 +1063,8 @@ impl<'a> Parser<'a> {
 
     fn handle_directive(&mut self, allow_module_directives: bool) {
         let token = self.bump();
-        let raw = self.source_slice(token.span).trim_start_matches('#');
+        let line = strip_directive_comment(self.source_slice(token.span)).to_string();
+        let raw = line.trim_start_matches('#');
         let (name_raw, args) = split_first_word(raw);
         let name = name_raw.to_lowercase();
         let args = args.trim();
@@ -1076,21 +1077,49 @@ impl<'a> Parser<'a> {
                         "Директива #Использовать допустима только в начале модуля",
                     );
                 } else {
-                    let path = args.trim().trim_matches('"').to_string();
-                    self.module_imports.push(Import {
-                        path,
-                        span: token.span,
-                    });
+                    match parse_import_path(args) {
+                        Ok(path) => self.module_imports.push(Import {
+                            path,
+                            span: token.span,
+                        }),
+                        Err((code, message)) => self.error(token.span, code, message),
+                    }
                 }
             }
             "область" | "region" => {
-                let index = self.regions.len();
-                self.regions.push(Region {
-                    name: args.to_string(),
-                    start: token.span,
-                    end: token.span,
-                });
-                self.region_stack.push(index);
+                let valid = if args.is_empty() {
+                    self.error(
+                        token.span,
+                        "parse.region_empty_name",
+                        "Ожидалось имя области после #Область",
+                    );
+                    false
+                } else if args.split_whitespace().count() > 1 {
+                    self.error(
+                        token.span,
+                        "parse.region_extra_arguments",
+                        "Лишние аргументы у директивы #Область",
+                    );
+                    false
+                } else if !is_valid_region_name(args) {
+                    self.error(
+                        token.span,
+                        "parse.invalid_region_name",
+                        format!("Некорректное имя области '{args}'"),
+                    );
+                    false
+                } else {
+                    true
+                };
+                if valid {
+                    let index = self.regions.len();
+                    self.regions.push(Region {
+                        name: args.to_string(),
+                        start: token.span,
+                        end: token.span,
+                    });
+                    self.region_stack.push(index);
+                }
             }
             "конецобласти" | "endregion" => {
                 if let Some(index) = self.region_stack.pop() {
@@ -1111,6 +1140,22 @@ impl<'a> Parser<'a> {
                         token.span,
                         "parse.directive_not_at_top",
                         "Директива режима выполнения допустима только в начале модуля",
+                    );
+                } else if self
+                    .module_directives
+                    .iter()
+                    .any(|directive| matches!(directive.name.as_str(), "native" | "stack"))
+                {
+                    self.error(
+                        token.span,
+                        "parse.duplicate_directive",
+                        format!("Директива #{name_raw} уже указана в модуле"),
+                    );
+                } else if !args.is_empty() {
+                    self.error(
+                        token.span,
+                        "parse.directive_extra_arguments",
+                        format!("Лишние аргументы у директивы #{name_raw}"),
                     );
                 } else {
                     self.module_directives.push(ModuleDirective {
@@ -1269,6 +1314,93 @@ pub(crate) fn split_first_word(s: &str) -> (&str, &str) {
         Some(index) => (&trimmed[..index], trimmed[index..].trim_start()),
         None => (trimmed, ""),
     }
+}
+
+/// Strips a trailing `//` comment from a directive line without cutting inside
+/// double-quoted segments (`""` is an escaped quote).
+pub(crate) fn strip_directive_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut in_quotes = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'"' => {
+                if in_quotes && bytes.get(index + 1) == Some(&b'"') {
+                    index += 2;
+                    continue;
+                }
+                in_quotes = !in_quotes;
+                index += 1;
+            }
+            b'/' if !in_quotes && bytes.get(index + 1) == Some(&b'/') => {
+                return line[..index].trim_end();
+            }
+            _ => index += 1,
+        }
+    }
+    line.trim_end()
+}
+
+fn parse_import_path(args: &str) -> Result<String, (&'static str, &'static str)> {
+    let args = args.trim();
+    if args.is_empty() {
+        return Err((
+            "parse.import_empty",
+            "Ожидалось имя библиотеки после #Использовать",
+        ));
+    }
+    if let Some(rest) = args.strip_prefix('"') {
+        let bytes = rest.as_bytes();
+        let mut index = 0;
+        let mut path = String::new();
+        while index < bytes.len() {
+            if bytes[index] == b'"' {
+                if bytes.get(index + 1) == Some(&b'"') {
+                    path.push('"');
+                    index += 2;
+                    continue;
+                }
+                if !rest[index + 1..].trim().is_empty() {
+                    return Err((
+                        "parse.import_extra_arguments",
+                        "Лишние аргументы у директивы #Использовать",
+                    ));
+                }
+                if path.is_empty() {
+                    return Err((
+                        "parse.import_empty",
+                        "Ожидалось имя библиотеки после #Использовать",
+                    ));
+                }
+                return Ok(path);
+            }
+            let ch = rest[index..].chars().next().expect("valid UTF-8");
+            path.push(ch);
+            index += ch.len_utf8();
+        }
+        return Err((
+            "parse.import_unterminated_string",
+            "Незавершённая строка в директиве #Использовать",
+        ));
+    }
+    let mut parts = args.split_whitespace();
+    let path = parts.next().unwrap_or_default();
+    if parts.next().is_some() {
+        return Err((
+            "parse.import_extra_arguments",
+            "Лишние аргументы у директивы #Использовать",
+        ));
+    }
+    Ok(path.to_string())
+}
+
+fn is_valid_region_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(ch) if ch == '_' || ch.is_alphabetic() => {}
+        _ => return false,
+    }
+    chars.all(|ch| ch == '_' || ch.is_alphanumeric())
 }
 
 #[derive(Debug, Clone)]

@@ -146,3 +146,166 @@ fn unknown_directive_reports_error() {
         .iter()
         .any(|d| d.code == "parse.unknown_directive"));
 }
+
+#[test]
+fn inline_comments_are_stripped_from_directives() {
+    let out = parse(
+        "#Использовать asserts // комментарий\n\
+         #Использовать \"x\" // комментарий\n\
+         #Использовать \"a b\" // комментарий\n\
+         #Использовать \"a//b\" // комментарий\n\
+         #Область X // комментарий\n\
+         #native // комментарий\n\
+         #КонецОбласти // комментарий\n",
+    );
+    assert!(
+        out.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        out.diagnostics
+    );
+    let paths: Vec<&str> = out
+        .module
+        .imports
+        .iter()
+        .map(|import| import.path.as_str())
+        .collect();
+    assert_eq!(paths, vec!["asserts", "x", "a b", "a//b"]);
+    assert_eq!(out.module.regions.len(), 1);
+    assert_eq!(out.module.regions[0].name, "X");
+    assert_eq!(out.module.module_directives.len(), 1);
+    assert_eq!(out.module.module_directives[0].name, "native");
+}
+
+#[test]
+fn quoted_import_with_spaces_stays_valid() {
+    let out = parse("#Использовать \"a b\"\n");
+    assert!(
+        !out.diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error),
+        "unexpected diagnostics: {:?}",
+        out.diagnostics
+    );
+    assert_eq!(out.module.imports.len(), 1);
+    assert_eq!(out.module.imports[0].path, "a b");
+}
+
+#[test]
+fn malformed_imports_are_reported_without_recording() {
+    let cases = [
+        ("#Использовать\n", "parse.import_empty"),
+        ("#Использовать   // комментарий\n", "parse.import_empty"),
+        ("#Использовать \"\"\n", "parse.import_empty"),
+        ("#Использовать a b\n", "parse.import_extra_arguments"),
+        ("#Использовать \"a\" b\n", "parse.import_extra_arguments"),
+        ("#Использовать \"a\n", "parse.import_unterminated_string"),
+    ];
+    for (source, expected_code) in cases {
+        let out = parse(source);
+        let matching: Vec<_> = out
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == expected_code)
+            .collect();
+        assert_eq!(
+            matching.len(),
+            1,
+            "source {source:?}, diagnostics: {:?}",
+            out.diagnostics
+        );
+        assert!(matching[0].span.start < matching[0].span.end);
+        assert!(
+            !matching[0].message.is_empty(),
+            "empty message for {source:?}"
+        );
+        assert!(
+            out.module.imports.is_empty(),
+            "bogus import stored for {source:?}: {:?}",
+            out.module.imports
+        );
+    }
+}
+
+#[test]
+fn malformed_regions_are_reported_without_recording() {
+    let cases = [
+        ("#Область\n", "parse.region_empty_name"),
+        ("#Область   // комментарий\n", "parse.region_empty_name"),
+        ("#Область 123\n", "parse.invalid_region_name"),
+        ("#Область 1А\n", "parse.invalid_region_name"),
+        ("#Область X Y\n", "parse.region_extra_arguments"),
+    ];
+    for (source, expected_code) in cases {
+        let out = parse(source);
+        let matching: Vec<_> = out
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == expected_code)
+            .collect();
+        assert_eq!(
+            matching.len(),
+            1,
+            "source {source:?}, diagnostics: {:?}",
+            out.diagnostics
+        );
+        assert!(matching[0].span.start < matching[0].span.end);
+        assert!(!matching[0].message.is_empty());
+        assert!(
+            out.module.regions.is_empty(),
+            "bogus region stored for {source:?}: {:?}",
+            out.module.regions
+        );
+    }
+
+    let out = parse("#Область 123\n#КонецОбласти\n");
+    assert!(out
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "parse.invalid_region_name"));
+    assert!(out
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "parse.unmatched_region_end"));
+
+    let valid = parse("#Область _X1\n#КонецОбласти\n");
+    assert!(
+        valid.diagnostics.is_empty(),
+        "diagnostics: {:?}",
+        valid.diagnostics
+    );
+    assert_eq!(valid.module.regions.len(), 1);
+    assert_eq!(valid.module.regions[0].name, "_X1");
+}
+
+#[test]
+fn duplicate_or_conflicting_runtime_directives_are_reported() {
+    for source in [
+        "#native\n#native\n",
+        "#native\n#stack\n",
+        "#stack\n#native\n",
+        "#stack\n#stack\n",
+    ] {
+        let out = parse(source);
+        let duplicates: Vec<_> = out
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "parse.duplicate_directive")
+            .collect();
+        assert_eq!(
+            duplicates.len(),
+            1,
+            "source {source:?}, diagnostics: {:?}",
+            out.diagnostics
+        );
+        assert!(duplicates[0].span.start < duplicates[0].span.end);
+        assert!(!duplicates[0].message.is_empty());
+        assert_eq!(out.module.module_directives.len(), 1);
+    }
+
+    let out = parse("#native extra // комментарий\n");
+    assert!(out
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "parse.directive_extra_arguments"));
+    assert!(out.module.module_directives.is_empty());
+}
