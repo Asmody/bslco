@@ -1,0 +1,335 @@
+use std::collections::BTreeMap;
+
+use crate::diagnostics::{Diagnostic, DiagnosticBag};
+use crate::parser::split_first_word;
+use crate::source::{SourceText, Span};
+
+#[derive(Debug, Clone, Default)]
+pub struct Defines {
+    values: BTreeMap<String, bool>,
+}
+
+impl Defines {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set(&mut self, name: &str, value: bool) {
+        self.values.insert(name.to_lowercase(), value);
+    }
+
+    pub fn get(&self, name: &str) -> Option<bool> {
+        self.values.get(&name.to_lowercase()).copied()
+    }
+
+    pub fn platform_defaults() -> Self {
+        let mut defines = Self::new();
+        defines.set("windows", cfg!(windows));
+        defines.set("linux", cfg!(target_os = "linux"));
+        defines.set("macos", cfg!(target_os = "macos"));
+        defines
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PreprocessedSource {
+    pub text: String,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub fn preprocess(source: &SourceText) -> PreprocessedSource {
+    preprocess_with_defines(source, &Defines::platform_defaults())
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CondFrame {
+    parent_active: bool,
+    branch_taken: bool,
+    active: bool,
+}
+
+pub fn preprocess_with_defines(source: &SourceText, defines: &Defines) -> PreprocessedSource {
+    let text = source.text.as_str();
+    let bytes = text.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut diagnostics = DiagnosticBag::default();
+    let mut stack: Vec<CondFrame> = Vec::new();
+    let mut line_start = 0usize;
+
+    while line_start < text.len() {
+        let line_end = match text[line_start..].find('\n') {
+            Some(index) => line_start + index,
+            None => text.len(),
+        };
+        let content_end = if line_end > line_start && bytes[line_end - 1] == b'\r' {
+            line_end - 1
+        } else {
+            line_end
+        };
+        let line = &text[line_start..content_end];
+        let indent = line.len() - line.trim_start_matches(|c: char| c == ' ' || c == '\t').len();
+        let current_active = stack.last().map_or(true, |f| f.active);
+
+        if line[indent..].starts_with('#') {
+            let directive_span = Span::new(source.id, line_start + indent, content_end);
+            let raw = &line[indent..];
+            let without_comment = raw.find("//").map_or(raw, |index| &raw[..index]);
+            let body = without_comment.trim_end();
+            let after_hash = body[1..].trim_start();
+            let (name_raw, args_raw) = split_first_word(after_hash);
+            let name = name_raw.to_lowercase();
+            match name.as_str() {
+                "если" | "if" => {
+                    let condition =
+                        parse_condition_with_then(args_raw, defines, directive_span, &mut diagnostics);
+                    let active = current_active && condition;
+                    stack.push(CondFrame {
+                        parent_active: current_active,
+                        branch_taken: active,
+                        active,
+                    });
+                    blank_line(&mut out, line_start, content_end);
+                }
+                "иначеесли" | "elsif" | "elseif" => {
+                    if let Some(frame) = stack.last_mut() {
+                        let parent = frame.parent_active;
+                        let taken = frame.branch_taken;
+                        let condition = if parent && !taken {
+                            parse_condition_with_then(args_raw, defines, directive_span, &mut diagnostics)
+                        } else {
+                            false
+                        };
+                        let active = parent && !taken && condition;
+                        frame.active = active;
+                        if active {
+                            frame.branch_taken = true;
+                        }
+                    } else {
+                        diagnostics.error(
+                            directive_span,
+                            "preproc.unexpected_elseif",
+                            "Директива #ИначеЕсли без #Если",
+                        );
+                    }
+                    blank_line(&mut out, line_start, content_end);
+                }
+                "иначе" | "else" => {
+                    if let Some(frame) = stack.last_mut() {
+                        let active = frame.parent_active && !frame.branch_taken;
+                        frame.active = active;
+                        frame.branch_taken = true;
+                    } else {
+                        diagnostics.error(
+                            directive_span,
+                            "preproc.unexpected_else",
+                            "Директива #Иначе без #Если",
+                        );
+                    }
+                    blank_line(&mut out, line_start, content_end);
+                }
+                "конецесли" | "endif" => {
+                    if stack.pop().is_none() {
+                        diagnostics.error(
+                            directive_span,
+                            "preproc.unexpected_endif",
+                            "Директива #КонецЕсли без #Если",
+                        );
+                    }
+                    blank_line(&mut out, line_start, content_end);
+                }
+                _ => {
+                    if !current_active {
+                        blank_line(&mut out, line_start, content_end);
+                    }
+                }
+            }
+        } else if !current_active {
+            blank_line(&mut out, line_start, content_end);
+        }
+
+        if line_end == text.len() {
+            break;
+        }
+        line_start = line_end + 1;
+    }
+
+    if !stack.is_empty() {
+        diagnostics.error(
+            Span::new(source.id, text.len(), text.len()),
+            "preproc.unterminated_conditional",
+            "Не закрыта директива #Если",
+        );
+    }
+
+    PreprocessedSource {
+        text: String::from_utf8(out).expect("replacing bytes with spaces preserves UTF-8"),
+        diagnostics: diagnostics.into_vec(),
+    }
+}
+
+fn blank_line(out: &mut [u8], start: usize, end: usize) {
+    for byte in &mut out[start..end] {
+        *byte = b' ';
+    }
+}
+
+fn parse_condition_with_then(
+    args: &str,
+    defines: &Defines,
+    span: Span,
+    diagnostics: &mut DiagnosticBag,
+) -> bool {
+    let mut tokens = tokenize_condition(args);
+    match tokens.last().map(|word| word.to_lowercase()) {
+        Some(ref word) if word == "тогда" || word == "then" => {
+            tokens.pop();
+        }
+        _ => {
+            diagnostics.error(
+                span,
+                "preproc.multiline_directive",
+                "Условие директивы #Если должно завершаться словом Тогда в той же строке",
+            );
+            return false;
+        }
+    }
+    if tokens.is_empty() {
+        diagnostics.error(span, "preproc.empty_condition", "Пустое условие директивы #Если");
+        return false;
+    }
+    let mut parser = CondParser {
+        tokens: &tokens,
+        pos: 0,
+        defines,
+        diagnostics,
+        span,
+    };
+    let value = parser.parse_or();
+    if parser.pos < parser.tokens.len() {
+        parser.diagnostics.error(
+            span,
+            "preproc.bad_condition",
+            format!("Лишний текст в условии директивы: {}", parser.tokens[parser.pos]),
+        );
+    }
+    value
+}
+
+fn tokenize_condition(s: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+        } else if ch == '(' || ch == ')' {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            tokens.push(ch.to_string());
+        } else {
+            current.push(ch);
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+struct CondParser<'a> {
+    tokens: &'a [String],
+    pos: usize,
+    defines: &'a Defines,
+    diagnostics: &'a mut DiagnosticBag,
+    span: Span,
+}
+
+impl<'a> CondParser<'a> {
+    fn peek_word(&self) -> Option<&str> {
+        self.tokens.get(self.pos).map(String::as_str)
+    }
+
+    fn eat_word(&mut self, names: &[&str]) -> bool {
+        if let Some(word) = self.peek_word() {
+            let lower = word.to_lowercase();
+            if names.iter().any(|name| lower == name.to_lowercase()) {
+                self.pos += 1;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn parse_or(&mut self) -> bool {
+        let mut value = self.parse_and();
+        while self.eat_word(&["или", "or"]) {
+            let right = self.parse_and();
+            value = value || right;
+        }
+        value
+    }
+
+    fn parse_and(&mut self) -> bool {
+        let mut value = self.parse_not();
+        while self.eat_word(&["и", "and"]) {
+            let right = self.parse_not();
+            value = value && right;
+        }
+        value
+    }
+
+    fn parse_not(&mut self) -> bool {
+        if self.eat_word(&["не", "not"]) {
+            !self.parse_not()
+        } else {
+            self.parse_primary()
+        }
+    }
+
+    fn parse_primary(&mut self) -> bool {
+        if self.peek_word() == Some("(") {
+            self.pos += 1;
+            let value = self.parse_or();
+            if self.peek_word() == Some(")") {
+                self.pos += 1;
+            } else {
+                self.diagnostics.error(
+                    self.span,
+                    "preproc.bad_condition",
+                    "Ожидалась ')' в условии директивы",
+                );
+            }
+            return value;
+        }
+        let word = match self.peek_word() {
+            Some(word) => word.to_string(),
+            None => {
+                self.diagnostics.error(
+                    self.span,
+                    "preproc.bad_condition",
+                    "Ожидалось значение в условии директивы",
+                );
+                return false;
+            }
+        };
+        self.pos += 1;
+        let lower = word.to_lowercase();
+        match lower.as_str() {
+            "истина" | "true" => true,
+            "ложь" | "false" => false,
+            _ => match self.defines.get(&lower) {
+                Some(value) => value,
+                None => {
+                    self.diagnostics.error(
+                        self.span,
+                        "preproc.unknown_flag",
+                        format!("Неизвестный флаг препроцессора: {word}"),
+                    );
+                    false
+                }
+            },
+        }
+    }
+}
