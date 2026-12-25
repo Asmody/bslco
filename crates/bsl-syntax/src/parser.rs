@@ -121,7 +121,6 @@ impl<'a> Parser<'a> {
         Some(word)
     }
 
-    #[allow(dead_code)] // used by statement/module parsing
     fn expect_ident(&mut self, code: &'static str, message: &str) -> Ident {
         if self.at(TokenKind::Ident) {
             let token = self.bump();
@@ -136,7 +135,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    #[allow(dead_code)] // used by statement/module parsing
     fn starts_expression(&self) -> bool {
         matches!(
             self.peek(),
@@ -280,6 +278,12 @@ impl<'a> Parser<'a> {
             TokenKind::KwNew => self.parse_new(),
             TokenKind::Question => self.parse_ternary(),
             _ => {
+                // BSL is context-sensitive: words that lex as keywords can still be
+                // used as identifiers where an expression operand is expected
+                // (for example a `Для И = 1 По 10` loop counter).
+                if let Some(word) = self.bump_word() {
+                    return Expr::Ident(word);
+                }
                 let span = self.peek_span();
                 let text = self.source_slice(span).to_string();
                 self.error(
@@ -498,4 +502,359 @@ pub fn parse_expression(source: &SourceText) -> (Option<Expr>, Vec<Diagnostic>) 
         .any(|d| d.severity == Severity::Error);
     let value = if has_errors { None } else { Some(expr) };
     (value, diagnostics.into_vec())
+}
+
+#[derive(Debug, Clone)]
+pub struct StatementsOutput {
+    pub statements: Vec<Stmt>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+fn is_block_boundary(kind: TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::KwEndIf
+            | TokenKind::KwElseIf
+            | TokenKind::KwElse
+            | TokenKind::KwEndDo
+            | TokenKind::KwExcept
+            | TokenKind::KwEndTry
+            | TokenKind::KwEndProcedure
+            | TokenKind::KwEndFunction
+    )
+}
+
+impl<'a> Parser<'a> {
+    fn expect_semicolon(&mut self) {
+        if self.match_kind(TokenKind::Semicolon) {
+            return;
+        }
+        if self.at(TokenKind::Eof) || is_block_boundary(self.peek()) {
+            return;
+        }
+        let span = self.peek_span();
+        self.error(span, "parse.expected_semicolon", "Ожидалась ';'");
+    }
+
+    fn parse_statements_until(&mut self, stop: &[TokenKind]) -> Vec<Stmt> {
+        let mut statements = Vec::new();
+        loop {
+            while self.match_kind(TokenKind::Semicolon) {}
+            if self.at(TokenKind::Eof) || stop.contains(&self.peek()) {
+                break;
+            }
+            let before = self.pos;
+            if let Some(stmt) = self.parse_statement() {
+                statements.push(stmt);
+            }
+            if self.pos == before {
+                let token = self.bump();
+                let text = self.source_slice(token.span).to_string();
+                self.error(
+                    token.span,
+                    "parse.unexpected_token",
+                    format!("Неожиданный токен '{text}'"),
+                );
+            }
+        }
+        statements
+    }
+
+    fn parse_statement(&mut self) -> Option<Stmt> {
+        match self.peek() {
+            TokenKind::KwVar => Some(Stmt::Var(self.parse_var_decl(Vec::new(), false))),
+            TokenKind::KwIf => Some(self.parse_if()),
+            TokenKind::KwWhile => Some(self.parse_while()),
+            TokenKind::KwFor => Some(self.parse_for()),
+            TokenKind::KwTry => Some(self.parse_try()),
+            TokenKind::KwRaise => {
+                let keyword = self.bump();
+                let value = self.parse_expr();
+                self.expect_semicolon();
+                Some(Stmt::Raise {
+                    span: keyword.span.merge(value.span()),
+                    value,
+                })
+            }
+            TokenKind::KwReturn => {
+                let keyword = self.bump();
+                let value = if self.starts_expression() {
+                    Some(self.parse_expr())
+                } else {
+                    None
+                };
+                self.expect_semicolon();
+                Some(Stmt::Return {
+                    value,
+                    span: keyword.span.merge(self.last_span),
+                })
+            }
+            TokenKind::KwContinue => {
+                let keyword = self.bump();
+                self.expect_semicolon();
+                Some(Stmt::Continue { span: keyword.span })
+            }
+            TokenKind::KwBreak => {
+                let keyword = self.bump();
+                self.expect_semicolon();
+                Some(Stmt::Break { span: keyword.span })
+            }
+            TokenKind::KwGoto => {
+                let keyword = self.bump();
+                if !self.match_kind(TokenKind::Tilde) {
+                    self.error(self.peek_span(), "parse.expected_label", "Ожидалась метка '~Имя'");
+                }
+                let label = self.expect_ident("parse.expected_label_name", "Ожидалось имя метки");
+                self.expect_semicolon();
+                Some(Stmt::Goto {
+                    label,
+                    span: keyword.span.merge(self.last_span),
+                })
+            }
+            TokenKind::Tilde => {
+                let tilde = self.bump();
+                let name = self.expect_ident("parse.expected_label_name", "Ожидалось имя метки");
+                if !self.match_kind(TokenKind::Colon) {
+                    self.error(self.peek_span(), "parse.expected_colon", "Ожидалось ':' после метки");
+                }
+                let _ = self.match_kind(TokenKind::Semicolon);
+                Some(Stmt::Label {
+                    name,
+                    span: tilde.span.merge(self.last_span),
+                })
+            }
+            TokenKind::KwExecute => {
+                let keyword = self.bump();
+                let code = self.parse_expr();
+                self.expect_semicolon();
+                Some(Stmt::Execute {
+                    span: keyword.span.merge(self.last_span),
+                    code,
+                })
+            }
+            TokenKind::KwAddHandler | TokenKind::KwRemoveHandler => {
+                let keyword = self.bump();
+                let event = self.parse_expr();
+                if !self.match_kind(TokenKind::Comma) {
+                    self.error(self.peek_span(), "parse.expected_comma", "Ожидалась ','");
+                }
+                let handler = self.parse_expr();
+                self.expect_semicolon();
+                let span = keyword.span.merge(self.last_span);
+                if keyword.kind == TokenKind::KwAddHandler {
+                    Some(Stmt::AddHandler { event, handler, span })
+                } else {
+                    Some(Stmt::RemoveHandler { event, handler, span })
+                }
+            }
+            kind if is_block_boundary(kind) => {
+                let token = self.bump();
+                let text = self.source_slice(token.span).to_string();
+                self.error(
+                    token.span,
+                    "parse.unexpected_keyword",
+                    format!("Неожиданное ключевое слово '{text}'"),
+                );
+                None
+            }
+            _ => Some(self.parse_assign_or_expr_stmt()),
+        }
+    }
+
+    fn parse_assign_or_expr_stmt(&mut self) -> Stmt {
+        let lhs = self.parse_prefix();
+        if self.match_kind(TokenKind::Eq) {
+            let value = self.parse_expr();
+            let span = lhs.span().merge(value.span());
+            self.expect_semicolon();
+            Stmt::Assign {
+                target: lhs,
+                value,
+                span,
+            }
+        } else {
+            let expr = self.continue_infix(lhs, 1);
+            let span = expr.span();
+            self.expect_semicolon();
+            Stmt::Expr { expr, span }
+        }
+    }
+
+    fn parse_if(&mut self) -> Stmt {
+        let keyword = self.bump(); // Если
+        let condition = self.parse_expr();
+        if !self.match_kind(TokenKind::KwThen) {
+            self.error(self.peek_span(), "parse.expected_then", "Ожидалось Тогда");
+        }
+        let body = self.parse_statements_until(&[
+            TokenKind::KwElseIf,
+            TokenKind::KwElse,
+            TokenKind::KwEndIf,
+        ]);
+        let mut branches = vec![(condition, body)];
+        while self.match_kind(TokenKind::KwElseIf) {
+            let condition = self.parse_expr();
+            if !self.match_kind(TokenKind::KwThen) {
+                self.error(self.peek_span(), "parse.expected_then", "Ожидалось Тогда");
+            }
+            let body = self.parse_statements_until(&[
+                TokenKind::KwElseIf,
+                TokenKind::KwElse,
+                TokenKind::KwEndIf,
+            ]);
+            branches.push((condition, body));
+        }
+        let else_branch = if self.match_kind(TokenKind::KwElse) {
+            Some(self.parse_statements_until(&[TokenKind::KwEndIf]))
+        } else {
+            None
+        };
+        if !self.match_kind(TokenKind::KwEndIf) {
+            self.error(self.peek_span(), "parse.expected_endif", "Ожидалось КонецЕсли");
+        }
+        let _ = self.match_kind(TokenKind::Semicolon);
+        Stmt::If {
+            branches,
+            else_branch,
+            span: keyword.span.merge(self.last_span),
+        }
+    }
+
+    fn parse_while(&mut self) -> Stmt {
+        let keyword = self.bump(); // Пока
+        let condition = self.parse_expr();
+        if !self.match_kind(TokenKind::KwDo) {
+            self.error(self.peek_span(), "parse.expected_do", "Ожидалось Цикл");
+        }
+        let body = self.parse_statements_until(&[TokenKind::KwEndDo]);
+        if !self.match_kind(TokenKind::KwEndDo) {
+            self.error(self.peek_span(), "parse.expected_enddo", "Ожидалось КонецЦикла");
+        }
+        let _ = self.match_kind(TokenKind::Semicolon);
+        Stmt::While {
+            condition,
+            body,
+            span: keyword.span.merge(self.last_span),
+        }
+    }
+
+    fn parse_for(&mut self) -> Stmt {
+        let keyword = self.bump(); // Для
+        if self.match_kind(TokenKind::KwEach) {
+            let var = self.expect_ident("parse.expected_loop_var", "Ожидалась переменная цикла");
+            if !self.match_kind(TokenKind::KwIn) {
+                self.error(self.peek_span(), "parse.expected_in", "Ожидалось Из");
+            }
+            let collection = self.parse_expr();
+            if !self.match_kind(TokenKind::KwDo) {
+                self.error(self.peek_span(), "parse.expected_do", "Ожидалось Цикл");
+            }
+            let body = self.parse_statements_until(&[TokenKind::KwEndDo]);
+            if !self.match_kind(TokenKind::KwEndDo) {
+                self.error(self.peek_span(), "parse.expected_enddo", "Ожидалось КонецЦикла");
+            }
+            let _ = self.match_kind(TokenKind::Semicolon);
+            return Stmt::ForEach {
+                var,
+                collection,
+                body,
+                span: keyword.span.merge(self.last_span),
+            };
+        }
+        let counter = self.parse_prefix();
+        if !self.match_kind(TokenKind::Eq) {
+            self.error(self.peek_span(), "parse.expected_eq", "Ожидалось '='");
+        }
+        let from = self.parse_expr();
+        if !self.match_kind(TokenKind::KwTo) {
+            self.error(self.peek_span(), "parse.expected_to", "Ожидалось По");
+        }
+        let to = self.parse_expr();
+        if !self.match_kind(TokenKind::KwDo) {
+            self.error(self.peek_span(), "parse.expected_do", "Ожидалось Цикл");
+        }
+        let body = self.parse_statements_until(&[TokenKind::KwEndDo]);
+        if !self.match_kind(TokenKind::KwEndDo) {
+            self.error(self.peek_span(), "parse.expected_enddo", "Ожидалось КонецЦикла");
+        }
+        let _ = self.match_kind(TokenKind::Semicolon);
+        Stmt::For {
+            counter,
+            from,
+            to,
+            body,
+            span: keyword.span.merge(self.last_span),
+        }
+    }
+
+    fn parse_try(&mut self) -> Stmt {
+        let keyword = self.bump(); // Попытка
+        let body = self.parse_statements_until(&[TokenKind::KwExcept, TokenKind::KwEndTry]);
+        let except_body = if self.match_kind(TokenKind::KwExcept) {
+            self.parse_statements_until(&[TokenKind::KwEndTry])
+        } else {
+            self.error(self.peek_span(), "parse.expected_except", "Ожидалось Исключение");
+            Vec::new()
+        };
+        if !self.match_kind(TokenKind::KwEndTry) {
+            self.error(self.peek_span(), "parse.expected_endtry", "Ожидалось КонецПопытки");
+        }
+        let _ = self.match_kind(TokenKind::Semicolon);
+        Stmt::Try {
+            body,
+            except_body,
+            span: keyword.span.merge(self.last_span),
+        }
+    }
+
+    fn parse_var_decl(&mut self, annotations: Vec<Annotation>, allow_export: bool) -> VarDecl {
+        let keyword = if self.at(TokenKind::KwVar) {
+            self.bump()
+        } else {
+            let span = self.peek_span();
+            self.error(span, "parse.expected_var", "Ожидалось 'Перем'");
+            Token {
+                kind: TokenKind::KwVar,
+                span,
+            }
+        };
+        let mut names = Vec::new();
+        let mut export = false;
+        loop {
+            names.push(self.expect_ident("parse.expected_var_name", "Ожидалось имя переменной"));
+            if self.match_kind(TokenKind::KwExport) {
+                if !allow_export {
+                    self.error(
+                        self.last_span,
+                        "parse.export_local",
+                        "Ключевое слово Экспорт допустимо только для переменных модуля",
+                    );
+                }
+                export = true;
+            }
+            if !self.match_kind(TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect_semicolon();
+        VarDecl {
+            annotations,
+            names,
+            export,
+            span: keyword.span.merge(self.last_span),
+        }
+    }
+}
+
+pub fn parse_code_batch(source: &SourceText) -> StatementsOutput {
+    let lexed = lex(source);
+    let mut parser = Parser::new(source, &lexed.tokens);
+    let statements = parser.parse_statements_until(&[]);
+    let mut diagnostics = DiagnosticBag::default();
+    diagnostics.extend(lexed.diagnostics);
+    diagnostics.extend(std::mem::take(&mut parser.diagnostics).into_vec());
+    StatementsOutput {
+        statements,
+        diagnostics: diagnostics.into_vec(),
+    }
 }
