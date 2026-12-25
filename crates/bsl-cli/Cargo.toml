@@ -1,0 +1,11 @@
+[package]
+name = "bsl-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "bslc"
+path = "src/main.rs"
+
+[dependencies]
+bsl-syntax = { path = "../bsl-syntax" }

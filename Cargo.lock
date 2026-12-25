@@ -3,5 +3,12 @@
 version = 4
 
 [[package]]
+name = "bsl-cli"
+version = "0.1.0"
+dependencies = [
+ "bsl-syntax",
+]
+
+[[package]]
 name = "bsl-syntax"
 version = "0.1.0"
