@@ -173,11 +173,21 @@ fn duplicate_and_ordering_diagnostics() {
     let codes = error_codes(&result);
     assert!(codes.contains(&"sem.duplicate_variable"), "{codes:?}");
     assert!(codes.contains(&"sem.duplicate_param"), "{codes:?}");
-    assert!(codes.contains(&"sem.required_param_after_optional"), "{codes:?}");
     assert!(codes.contains(&"sem.duplicate_method"), "{codes:?}");
 
-    let conflict = bind("Перем Имя;\nПроцедура Имя()\nКонецПроцедуры");
-    assert!(error_codes(&conflict).contains(&"sem.name_conflict"));
+    let shared = bind("Перем Имя;\nПроцедура Имя()\nКонецПроцедуры");
+    assert!(shared.diagnostics.is_empty(), "{:?}", shared.diagnostics);
+    let shared_symbols: Vec<_> = shared
+        .module
+        .symbols
+        .iter()
+        .filter(|s| s.name == "Имя")
+        .map(|s| s.kind)
+        .collect();
+    assert_eq!(
+        shared_symbols,
+        vec![SymbolKind::ModuleVar, SymbolKind::ModuleMethod]
+    );
 }
 
 #[test]

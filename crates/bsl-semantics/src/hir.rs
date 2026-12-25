@@ -22,6 +22,7 @@ pub struct HirImport {
 pub struct HirVar {
     pub symbol: SymbolId,
     pub name: String,
+    pub annotations: Vec<bsl_syntax::Annotation>,
     pub export: bool,
     pub span: Span,
 }
@@ -30,6 +31,7 @@ pub struct HirVar {
 pub struct HirParam {
     pub symbol: SymbolId,
     pub name: String,
+    pub annotations: Vec<bsl_syntax::Annotation>,
     pub by_value: bool,
     pub default: Option<HirExpr>,
     pub span: Span,
@@ -39,6 +41,7 @@ pub struct HirParam {
 pub struct HirMethod {
     pub symbol: SymbolId,
     pub name: String,
+    pub annotations: Vec<bsl_syntax::Annotation>,
     pub kind: MethodKind,
     pub params: Vec<HirParam>,
     pub export: bool,

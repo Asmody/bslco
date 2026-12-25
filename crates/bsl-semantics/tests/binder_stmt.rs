@@ -133,6 +133,34 @@ fn invalid_assignment_targets_are_diagnosed() {
 }
 
 #[test]
+fn foreach_loop_variable_requires_valid_lvalue() {
+    let invalid = bind(
+        "Перем Массив;\n\
+         Процедура П()\n\
+             Для Каждого ЭтотОбъект Из Массив Цикл\n\
+             КонецЦикла;\n\
+         КонецПроцедуры",
+    );
+    let codes: Vec<_> = invalid.diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(codes, vec!["sem.invalid_assignment_target"], "{:?}", invalid.diagnostics);
+
+    let valid = bind(
+        "Перем Массив;\n\
+         Процедура П()\n\
+             Для Каждого Элемент Из Массив Цикл\n\
+             КонецЦикла;\n\
+         КонецПроцедуры",
+    );
+    assert!(valid.diagnostics.is_empty(), "{:?}", valid.diagnostics);
+    match &valid.module.methods[0].body[0] {
+        HirStmt::ForEach { var: HirExpr::Var { symbol, .. }, .. } => {
+            assert_eq!(valid.module.symbols.get(*symbol).kind, SymbolKind::LocalVar);
+        }
+        other => panic!("unexpected stmt: {other:?}"),
+    }
+}
+
+#[test]
 fn module_body_control_flow_binds_with_module_scope() {
     let result = bind(
         "Перем Флаг;\n\

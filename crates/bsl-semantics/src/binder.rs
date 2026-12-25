@@ -111,6 +111,7 @@ impl<'a> Binder<'a> {
                 vars.push(HirVar {
                     symbol: id,
                     name: name.name.clone(),
+                    annotations: decl.annotations.clone(),
                     export: decl.export,
                     span: name.span,
                 });
@@ -124,7 +125,6 @@ impl<'a> Binder<'a> {
         for decl in &ast.methods {
             let mut params = Vec::new();
             let mut seen_params = HashMap::new();
-            let mut seen_optional = false;
             for param in &decl.params {
                 let key = param.name.name.to_lowercase();
                 if seen_params.insert(key, ()).is_some() {
@@ -135,15 +135,6 @@ impl<'a> Binder<'a> {
                     );
                 }
                 let optional = param.default.is_some();
-                if optional {
-                    seen_optional = true;
-                } else if seen_optional {
-                    self.diag(
-                        param.name.span,
-                        "sem.required_param_after_optional",
-                        format!("Обязательный параметр '{}' после необязательного", param.name.name),
-                    );
-                }
                 params.push(ParamInfo {
                     name: param.name.name.clone(),
                     by_value: param.by_value,
@@ -152,13 +143,7 @@ impl<'a> Binder<'a> {
             }
 
             let key = decl.name.name.to_lowercase();
-            if self.module_vars.contains_key(&key) {
-                self.diag(
-                    decl.name.span,
-                    "sem.name_conflict",
-                    format!("Имя '{}' уже используется переменной модуля", decl.name.name),
-                );
-            } else if self.module_methods.contains_key(&key) {
+            if self.module_methods.contains_key(&key) {
                 self.diag(
                     decl.name.span,
                     "sem.duplicate_method",
@@ -172,7 +157,7 @@ impl<'a> Binder<'a> {
                 decl.name.span,
                 Some(params.clone()),
             );
-            if !self.module_vars.contains_key(&key) && !self.module_methods.contains_key(&key) {
+            if !self.module_methods.contains_key(&key) {
                 self.module_methods.insert(key, symbol);
             }
             predecls.push(MethodPredecl { symbol, params });
@@ -209,6 +194,7 @@ impl<'a> Binder<'a> {
             params.push(HirParam {
                 symbol: *symbol,
                 name: param.name.name.clone(),
+                annotations: param.annotations.clone(),
                 by_value: info.by_value,
                 default,
                 span: param.span,
@@ -220,6 +206,7 @@ impl<'a> Binder<'a> {
         HirMethod {
             symbol: predecl.symbol,
             name: decl.name.name.clone(),
+            annotations: decl.annotations.clone(),
             kind: decl.kind,
             params,
             export: decl.export,
@@ -289,7 +276,6 @@ impl<'a> Binder<'a> {
         let key = ident.name.to_lowercase();
         if locals.contains_key(&key)
             || self.module_vars.contains_key(&key)
-            || self.module_methods.contains_key(&key)
             || key == "этотобъект"
         {
             return;
@@ -311,17 +297,28 @@ impl<'a> Binder<'a> {
         if let Some(&symbol) = self.module_vars.get(&key) {
             return Some(NameBinding::Symbol(symbol, SymbolKind::ModuleVar));
         }
-        if let Some(&symbol) = self.module_methods.get(&key) {
-            return Some(NameBinding::Symbol(symbol, SymbolKind::ModuleMethod));
-        }
         if key == "этотобъект" {
             return Some(NameBinding::This);
+        }
+        if let Some(&symbol) = self.module_methods.get(&key) {
+            return Some(NameBinding::Symbol(symbol, SymbolKind::ModuleMethod));
         }
         if let Some(function) = self.registry.find_global_function(name) {
             return Some(NameBinding::GlobalFunction(function.id, function.name.clone()));
         }
         if let Some(property) = self.registry.find_global_property(name) {
             return Some(NameBinding::GlobalProperty(property.id, property.name.clone()));
+        }
+        None
+    }
+
+    fn resolve_callable(&self, name: &str) -> Option<NameBinding> {
+        let key = name.to_lowercase();
+        if let Some(&symbol) = self.module_methods.get(&key) {
+            return Some(NameBinding::Symbol(symbol, SymbolKind::ModuleMethod));
+        }
+        if let Some(function) = self.registry.find_global_function(name) {
+            return Some(NameBinding::GlobalFunction(function.id, function.name.clone()));
         }
         None
     }
@@ -410,7 +407,7 @@ impl<'a> Binder<'a> {
         locals: &HashMap<String, SymbolId>,
     ) -> HirExpr {
         let target = if let Expr::Ident(ident) = callee {
-            match self.resolve_name(&ident.name, locals) {
+            match self.resolve_callable(&ident.name) {
                 Some(NameBinding::Symbol(symbol, SymbolKind::ModuleMethod)) => {
                     let params = self.symbols.get(symbol).params.clone().unwrap_or_default();
                     self.check_arity(span, &ident.name, &params, args.len());
@@ -425,21 +422,9 @@ impl<'a> Binder<'a> {
                     self.check_arity(span, &ident.name, &params, args.len());
                     HirCallTarget::GlobalFunction { id, name }
                 }
-                Some(_) => {
-                    self.diag(
-                        ident.span,
-                        "sem.not_callable",
-                        format!("'{}' не является вызываемой функцией", ident.name),
-                    );
-                    HirCallTarget::Dynamic(Box::new(self.bind_ident(ident, locals)))
-                }
-                None => {
-                    self.diag(
-                        ident.span,
-                        "sem.unknown_identifier",
-                        format!("Неизвестный идентификатор '{}'", ident.name),
-                    );
-                    HirCallTarget::Dynamic(Box::new(HirExpr::Undefined { span: ident.span }))
+                _ => {
+                    let binding = self.resolve_name(&ident.name, locals);
+                    self.bind_non_callable(ident, binding, locals)
                 }
             }
         } else {
@@ -453,8 +438,49 @@ impl<'a> Binder<'a> {
         }
     }
 
+    fn bind_non_callable(
+        &mut self,
+        ident: &Ident,
+        binding: Option<NameBinding>,
+        locals: &HashMap<String, SymbolId>,
+    ) -> HirCallTarget {
+        if binding.is_some() {
+            self.diag(
+                ident.span,
+                "sem.not_callable",
+                format!("'{}' не является вызываемой функцией", ident.name),
+            );
+            HirCallTarget::Dynamic(Box::new(self.bind_ident(ident, locals)))
+        } else {
+            self.diag(
+                ident.span,
+                "sem.unknown_identifier",
+                format!("Неизвестный идентификатор '{}'", ident.name),
+            );
+            HirCallTarget::Dynamic(Box::new(HirExpr::Undefined { span: ident.span }))
+        }
+    }
+
+    fn bind_handler(&mut self, expr: &Expr, locals: &HashMap<String, SymbolId>) -> HirExpr {
+        if let Expr::Ident(ident) = expr {
+            let key = ident.name.to_lowercase();
+            if let Some(&symbol) = self.module_methods.get(&key) {
+                return HirExpr::MethodRef {
+                    symbol,
+                    name: ident.name.clone(),
+                    span: ident.span,
+                };
+            }
+        }
+        self.bind_expr(expr, locals)
+    }
+
     fn check_arity(&mut self, span: Span, name: &str, params: &[ParamInfo], argc: usize) {
-        let min = params.iter().filter(|p| !p.optional).count();
+        let min = params
+            .iter()
+            .rposition(|p| !p.optional)
+            .map(|i| i + 1)
+            .unwrap_or(0);
         let max = params.len();
         if argc < min || argc > max {
             self.diag(
@@ -585,12 +611,12 @@ impl<'a> Binder<'a> {
             }),
             Stmt::AddHandler { event, handler, span } => Some(HirStmt::AddHandler {
                 event: self.bind_expr(event, locals),
-                handler: self.bind_expr(handler, locals),
+                handler: self.bind_handler(handler, locals),
                 span: *span,
             }),
             Stmt::RemoveHandler { event, handler, span } => Some(HirStmt::RemoveHandler {
                 event: self.bind_expr(event, locals),
-                handler: self.bind_expr(handler, locals),
+                handler: self.bind_handler(handler, locals),
                 span: *span,
             }),
             Stmt::If { branches, else_branch, span } => {
@@ -624,12 +650,15 @@ impl<'a> Binder<'a> {
                 body: self.bind_statements(body, locals),
                 span: *span,
             }),
-            Stmt::ForEach { var, collection, body, span } => Some(HirStmt::ForEach {
-                var: self.bind_ident(var, locals),
-                collection: self.bind_expr(collection, locals),
-                body: self.bind_statements(body, locals),
-                span: *span,
-            }),
+            Stmt::ForEach { var, collection, body, span } => {
+                let var_expr = Expr::Ident(var.clone());
+                Some(HirStmt::ForEach {
+                    var: self.bind_lvalue(&var_expr, locals),
+                    collection: self.bind_expr(collection, locals),
+                    body: self.bind_statements(body, locals),
+                    span: *span,
+                })
+            }
             Stmt::Try { body, except_body, span } => Some(HirStmt::Try {
                 body: self.bind_statements(body, locals),
                 except_body: self.bind_statements(except_body, locals),
