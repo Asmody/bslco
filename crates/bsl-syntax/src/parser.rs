@@ -18,6 +18,11 @@ pub struct Parser<'a> {
     pos: usize,
     last_span: Span,
     diagnostics: DiagnosticBag,
+    seen_content: bool,
+    module_directives: Vec<ModuleDirective>,
+    module_imports: Vec<Import>,
+    regions: Vec<Region>,
+    region_stack: Vec<usize>,
 }
 
 impl<'a> Parser<'a> {
@@ -32,6 +37,11 @@ impl<'a> Parser<'a> {
             pos: 0,
             last_span: first_span,
             diagnostics: DiagnosticBag::default(),
+            seen_content: false,
+            module_directives: Vec::new(),
+            module_imports: Vec::new(),
+            regions: Vec::new(),
+            region_stack: Vec::new(),
         }
     }
 
@@ -47,7 +57,6 @@ impl<'a> Parser<'a> {
             .unwrap_or(TokenKind::Eof)
     }
 
-    #[allow(dead_code)] // used by statement/module parsing
     fn peek_at(&self, offset: usize) -> TokenKind {
         self.tokens
             .get(self.pos + offset)
@@ -534,6 +543,10 @@ impl<'a> Parser<'a> {
         let mut statements = Vec::new();
         loop {
             while self.match_kind(TokenKind::Semicolon) {}
+            if self.at(TokenKind::Directive) {
+                self.handle_directive(false);
+                continue;
+            }
             if self.at(TokenKind::Eof) || stop.contains(&self.peek()) {
                 break;
             }
@@ -639,6 +652,20 @@ impl<'a> Parser<'a> {
                     Some(Stmt::AddHandler { event, handler, span })
                 } else {
                     Some(Stmt::RemoveHandler { event, handler, span })
+                }
+            }
+            TokenKind::Amp => {
+                let annotations = self.parse_annotations();
+                if self.at(TokenKind::KwVar) {
+                    Some(Stmt::Var(self.parse_var_decl(annotations, false)))
+                } else {
+                    let span = self.peek_span();
+                    self.error(
+                        span,
+                        "parse.annotation_target",
+                        "Аннотация допустима только перед объявлением",
+                    );
+                    None
                 }
             }
             kind if is_block_boundary(kind) => {
@@ -838,6 +865,384 @@ impl<'a> Parser<'a> {
             span: keyword.span.merge(self.last_span),
         }
     }
+}
+
+impl<'a> Parser<'a> {
+    fn parse_annotations(&mut self) -> Vec<Annotation> {
+        let mut annotations = Vec::new();
+        while self.at(TokenKind::Amp) {
+            annotations.push(self.parse_annotation());
+        }
+        annotations
+    }
+
+    fn parse_annotation(&mut self) -> Annotation {
+        let start = self.bump().span; // '&'
+        let name = match self.bump_word() {
+            Some(name) => name,
+            None => {
+                let span = self.peek_span();
+                self.error(span, "parse.expected_annotation_name", "Ожидалось имя аннотации");
+                Ident { name: String::new(), span }
+            }
+        };
+        let mut params = Vec::new();
+        if self.match_kind(TokenKind::LParen) {
+            if !self.at(TokenKind::RParen) {
+                loop {
+                    let before = self.pos;
+                    params.push(self.parse_annotation_param());
+                    if self.match_kind(TokenKind::Comma) {
+                        if self.at(TokenKind::RParen) {
+                            break;
+                        }
+                        continue;
+                    }
+                    if self.pos == before {
+                        self.bump();
+                    }
+                    break;
+                }
+            }
+            if !self.match_kind(TokenKind::RParen) {
+                self.error(self.peek_span(), "parse.expected_rparen", "Ожидалась ')'");
+            }
+        }
+        Annotation {
+            name,
+            params,
+            span: start.merge(self.last_span),
+        }
+    }
+
+    fn parse_annotation_param(&mut self) -> AnnotationParam {
+        let start = self.peek_span();
+        if self.at(TokenKind::Ident) && self.peek_at(1) == TokenKind::Eq {
+            let name_token = self.bump();
+            let name = self.ident_from(name_token);
+            self.bump(); // '='
+            let value = if self.at(TokenKind::Amp) {
+                AnnotationValue::Annotation(Box::new(self.parse_annotation()))
+            } else {
+                AnnotationValue::Expr(self.parse_expr())
+            };
+            return AnnotationParam {
+                name: Some(name),
+                value: Some(value),
+                span: start.merge(self.last_span),
+            };
+        }
+        if self.at(TokenKind::Amp) {
+            let annotation = self.parse_annotation();
+            return AnnotationParam {
+                name: None,
+                value: Some(AnnotationValue::Annotation(Box::new(annotation))),
+                span: start.merge(self.last_span),
+            };
+        }
+        if self.at(TokenKind::Ident)
+            && matches!(self.peek_at(1), TokenKind::Comma | TokenKind::RParen)
+        {
+            let name_token = self.bump();
+            let name = self.ident_from(name_token);
+            return AnnotationParam {
+                name: Some(name),
+                value: None,
+                span: start.merge(self.last_span),
+            };
+        }
+        let expr = self.parse_expr();
+        AnnotationParam {
+            name: None,
+            value: Some(AnnotationValue::Expr(expr)),
+            span: start.merge(self.last_span),
+        }
+    }
+
+    fn parse_method(&mut self, annotations: Vec<Annotation>) -> MethodDecl {
+        let keyword = self.bump(); // Процедура / Функция
+        let kind = if keyword.kind == TokenKind::KwProcedure {
+            MethodKind::Procedure
+        } else {
+            MethodKind::Function
+        };
+        let name = self.expect_ident("parse.expected_method_name", "Ожидалось имя метода");
+        let mut params = Vec::new();
+        if !self.match_kind(TokenKind::LParen) {
+            self.error(self.peek_span(), "parse.expected_lparen", "Ожидалась '('");
+        } else if !self.at(TokenKind::RParen) {
+            loop {
+                let before = self.pos;
+                params.push(self.parse_param());
+                if self.match_kind(TokenKind::Comma) {
+                    if self.at(TokenKind::RParen) {
+                        break;
+                    }
+                    continue;
+                }
+                if self.pos == before {
+                    self.bump();
+                }
+                break;
+            }
+        }
+        if !self.match_kind(TokenKind::RParen) {
+            self.error(self.peek_span(), "parse.expected_rparen", "Ожидалась ')'");
+        }
+        let export = self.match_kind(TokenKind::KwExport);
+        let end_kind = match kind {
+            MethodKind::Procedure => TokenKind::KwEndProcedure,
+            MethodKind::Function => TokenKind::KwEndFunction,
+        };
+        let body = self.parse_statements_until(&[end_kind]);
+        if !self.match_kind(end_kind) {
+            let expected = if kind == MethodKind::Procedure {
+                "КонецПроцедуры"
+            } else {
+                "КонецФункции"
+            };
+            self.error(
+                self.peek_span(),
+                "parse.expected_end_method",
+                format!("Ожидалось {expected}"),
+            );
+        }
+        let _ = self.match_kind(TokenKind::Semicolon);
+        MethodDecl {
+            annotations,
+            kind,
+            name,
+            params,
+            export,
+            body,
+            span: keyword.span.merge(self.last_span),
+        }
+    }
+
+    fn parse_param(&mut self) -> Param {
+        let start = self.peek_span();
+        let annotations = self.parse_annotations();
+        let by_value = self.match_kind(TokenKind::KwVal);
+        let name = self.expect_ident("parse.expected_param_name", "Ожидалось имя параметра");
+        let default = if self.match_kind(TokenKind::Eq) {
+            Some(self.parse_expr())
+        } else {
+            None
+        };
+        Param {
+            annotations,
+            by_value,
+            name,
+            default,
+            span: start.merge(self.last_span),
+        }
+    }
+
+    fn handle_directive(&mut self, allow_module_directives: bool) {
+        let token = self.bump();
+        let raw = self.source_slice(token.span).trim_start_matches('#');
+        let (name_raw, args) = split_first_word(raw);
+        let name = name_raw.to_lowercase();
+        let args = args.trim();
+        match name.as_str() {
+            "использовать" | "use" => {
+                if !allow_module_directives || self.seen_content {
+                    self.error(
+                        token.span,
+                        "parse.import_not_at_top",
+                        "Директива #Использовать допустима только в начале модуля",
+                    );
+                } else {
+                    let path = args.trim().trim_matches('"').to_string();
+                    self.module_imports.push(Import {
+                        path,
+                        span: token.span,
+                    });
+                }
+            }
+            "область" | "region" => {
+                let index = self.regions.len();
+                self.regions.push(Region {
+                    name: args.to_string(),
+                    start: token.span,
+                    end: token.span,
+                });
+                self.region_stack.push(index);
+            }
+            "конецобласти" | "endregion" => {
+                if let Some(index) = self.region_stack.pop() {
+                    if let Some(region) = self.regions.get_mut(index) {
+                        region.end = token.span;
+                    }
+                } else {
+                    self.error(
+                        token.span,
+                        "parse.unmatched_region_end",
+                        "Директива #КонецОбласти без #Область",
+                    );
+                }
+            }
+            "native" | "stack" => {
+                if !allow_module_directives || self.seen_content {
+                    self.error(
+                        token.span,
+                        "parse.directive_not_at_top",
+                        "Директива режима выполнения допустима только в начале модуля",
+                    );
+                } else {
+                    self.module_directives.push(ModuleDirective {
+                        name: name.clone(),
+                        span: token.span,
+                    });
+                }
+            }
+            _ => {
+                self.error(
+                    token.span,
+                    "parse.unknown_directive",
+                    format!("Неизвестная директива #{}", name_raw),
+                );
+            }
+        }
+    }
+
+    fn parse_module_root(&mut self) -> ParseOutput {
+        let mut vars = Vec::new();
+        let mut methods = Vec::new();
+        let mut body = Vec::new();
+        loop {
+            if self.at(TokenKind::Eof) {
+                break;
+            }
+            if self.at(TokenKind::Directive) {
+                self.handle_directive(true);
+                continue;
+            }
+            if self.match_kind(TokenKind::Semicolon) {
+                continue;
+            }
+            let before = self.pos;
+            if self.at(TokenKind::Amp) {
+                let annotations = self.parse_annotations();
+                match self.peek() {
+                    TokenKind::KwVar => {
+                        if !body.is_empty() {
+                            self.error(
+                                self.peek_span(),
+                                "parse.decl_after_body",
+                                "Объявление переменной после тела модуля",
+                            );
+                        }
+                        self.seen_content = true;
+                        vars.push(self.parse_var_decl(annotations, true));
+                    }
+                    TokenKind::KwProcedure | TokenKind::KwFunction => {
+                        if !body.is_empty() {
+                            self.error(
+                                self.peek_span(),
+                                "parse.decl_after_body",
+                                "Объявление метода после тела модуля",
+                            );
+                        }
+                        self.seen_content = true;
+                        methods.push(self.parse_method(annotations));
+                    }
+                    _ => {
+                        self.error(
+                            self.peek_span(),
+                            "parse.annotation_target",
+                            "Аннотация должна предшествовать объявлению",
+                        );
+                    }
+                }
+                continue;
+            }
+            match self.peek() {
+                TokenKind::KwVar => {
+                    if !body.is_empty() {
+                        self.error(
+                            self.peek_span(),
+                            "parse.decl_after_body",
+                            "Объявление переменной после тела модуля",
+                        );
+                    }
+                    self.seen_content = true;
+                    vars.push(self.parse_var_decl(Vec::new(), true));
+                }
+                TokenKind::KwProcedure | TokenKind::KwFunction => {
+                    if !body.is_empty() {
+                        self.error(
+                            self.peek_span(),
+                            "parse.decl_after_body",
+                            "Объявление метода после тела модуля",
+                        );
+                    }
+                    self.seen_content = true;
+                    methods.push(self.parse_method(Vec::new()));
+                }
+                _ => {
+                    self.seen_content = true;
+                    if let Some(stmt) = self.parse_statement() {
+                        body.push(stmt);
+                    }
+                }
+            }
+            if self.pos == before {
+                let token = self.bump();
+                let text = self.source_slice(token.span).to_string();
+                self.error(
+                    token.span,
+                    "parse.unexpected_token",
+                    format!("Неожиданный токен '{text}'"),
+                );
+            }
+        }
+        let regions = std::mem::take(&mut self.regions);
+        let unterminated: Vec<(String, Span)> = self
+            .region_stack
+            .drain(..)
+            .filter_map(|index| regions.get(index).map(|r| (r.name.clone(), r.start)))
+            .collect();
+        for (name, span) in unterminated {
+            self.error(
+                span,
+                "parse.unterminated_region",
+                format!("Не закрыта область '{name}'"),
+            );
+        }
+        let module = Module {
+            module_directives: std::mem::take(&mut self.module_directives),
+            imports: std::mem::take(&mut self.module_imports),
+            vars,
+            methods,
+            body,
+            regions,
+            span: Span::new(self.source.id, 0, self.source.text.len()),
+        };
+        ParseOutput {
+            module,
+            diagnostics: std::mem::take(&mut self.diagnostics).into_vec(),
+        }
+    }
+}
+
+pub(crate) fn split_first_word(s: &str) -> (&str, &str) {
+    let trimmed = s.trim_start();
+    match trimmed.find(|c: char| c.is_whitespace()) {
+        Some(index) => (&trimmed[..index], trimmed[index..].trim_start()),
+        None => (trimmed, ""),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ParseOutput {
+    pub module: Module,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub fn parse_module_tokens(source: &SourceText, tokens: &[Token]) -> ParseOutput {
+    let mut parser = Parser::new(source, tokens);
+    parser.parse_module_root()
 }
 
 pub fn parse_code_batch(source: &SourceText) -> StatementsOutput {
