@@ -278,12 +278,6 @@ impl<'a> Parser<'a> {
             TokenKind::KwNew => self.parse_new(),
             TokenKind::Question => self.parse_ternary(),
             _ => {
-                // BSL is context-sensitive: words that lex as keywords can still be
-                // used as identifiers where an expression operand is expected
-                // (for example a `Для И = 1 По 10` loop counter).
-                if let Some(word) = self.bump_word() {
-                    return Expr::Ident(word);
-                }
                 let span = self.peek_span();
                 let text = self.source_slice(span).to_string();
                 self.error(
