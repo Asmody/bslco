@@ -29,6 +29,9 @@ fn render_expr(expr: &HirExpr) -> String {
         HirExpr::GlobalFunctionRef { name, .. } => format!("global:{name}"),
         HirExpr::GlobalProperty { name, .. } => format!("global-prop:{name}"),
         HirExpr::Member { object, name, .. } => format!("{}.{name}", render_expr(object)),
+        HirExpr::ModuleRef { name, .. } => format!("module:{name}"),
+        HirExpr::ImportedVar { name, .. } => format!("imported-var:{name}"),
+        HirExpr::ImportedMethodRef { name, .. } => format!("imported-method:{name}"),
         HirExpr::Index { object, index, .. } => {
             format!("{}[{}]", render_expr(object), render_expr(index))
         }
@@ -36,6 +39,7 @@ fn render_expr(expr: &HirExpr) -> String {
             let callee = match target {
                 HirCallTarget::Method { name, .. } => format!("method:{name}"),
                 HirCallTarget::GlobalFunction { name, .. } => format!("global:{name}"),
+                HirCallTarget::ImportedMethod { name, .. } => format!("imported:{name}"),
                 HirCallTarget::Dynamic(callee) => render_expr(callee),
             };
             let args: Vec<_> = args.iter().map(render_expr).collect();

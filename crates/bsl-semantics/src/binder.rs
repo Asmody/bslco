@@ -5,6 +5,8 @@ use bsl_syntax::{
 };
 
 use crate::hir::*;
+use crate::link::{ExportInfo, ExportKind, ModuleExports};
+use crate::module_graph::ModuleId;
 use crate::registry::{ContextRegistry, GlobalFunctionId, GlobalPropertyId};
 use crate::symbols::{ParamInfo, SymbolId, SymbolKind, SymbolTable};
 
@@ -13,8 +15,39 @@ pub struct BindResult {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+#[derive(Debug, Clone)]
+pub struct BindContext<'a> {
+    pub imports: Vec<HirImport>,
+    pub module_objects: HashMap<String, ModuleId>,
+    pub exports: &'a [ModuleExports],
+}
+
 pub fn bind_module(ast: &Module, registry: &ContextRegistry) -> BindResult {
-    let mut binder = Binder::new(ast, registry);
+    bind_module_with_imports(
+        ast,
+        registry,
+        &BindContext {
+            imports: ast
+                .imports
+                .iter()
+                .map(|i| HirImport {
+                    path: i.path.clone(),
+                    target: None,
+                    span: i.span,
+                })
+                .collect(),
+            module_objects: HashMap::new(),
+            exports: &[],
+        },
+    )
+}
+
+pub fn bind_module_with_imports(
+    ast: &Module,
+    registry: &ContextRegistry,
+    context: &BindContext,
+) -> BindResult {
+    let mut binder = Binder::new(ast, registry, context);
     let module = binder.bind();
     BindResult {
         module,
@@ -27,6 +60,7 @@ enum NameBinding {
     This,
     GlobalFunction(GlobalFunctionId, String),
     GlobalProperty(GlobalPropertyId, String),
+    ImportedModule(ModuleId, String),
 }
 
 struct MethodPredecl {
@@ -37,6 +71,7 @@ struct MethodPredecl {
 struct Binder<'a> {
     ast: &'a Module,
     registry: &'a ContextRegistry,
+    context: &'a BindContext<'a>,
     symbols: SymbolTable,
     diagnostics: DiagnosticBag,
     module_vars: HashMap<String, SymbolId>,
@@ -44,10 +79,15 @@ struct Binder<'a> {
 }
 
 impl<'a> Binder<'a> {
-    fn new(ast: &'a Module, registry: &'a ContextRegistry) -> Self {
+    fn new(
+        ast: &'a Module,
+        registry: &'a ContextRegistry,
+        context: &'a BindContext<'a>,
+    ) -> Self {
         Self {
             ast,
             registry,
+            context,
             symbols: SymbolTable::default(),
             diagnostics: DiagnosticBag::default(),
             module_vars: HashMap::new(),
@@ -69,14 +109,7 @@ impl<'a> Binder<'a> {
         }
         let module_scope = HashMap::new();
         let body = self.bind_statements(&ast.body, &module_scope);
-        let imports = ast
-            .imports
-            .iter()
-            .map(|i| HirImport {
-                path: i.path.clone(),
-                span: i.span,
-            })
-            .collect();
+        let imports = self.context.imports.clone();
         HirModule {
             imports,
             vars,
@@ -303,6 +336,9 @@ impl<'a> Binder<'a> {
         if let Some(&symbol) = self.module_methods.get(&key) {
             return Some(NameBinding::Symbol(symbol, SymbolKind::ModuleMethod));
         }
+        if let Some(&module) = self.context.module_objects.get(&key) {
+            return Some(NameBinding::ImportedModule(module, name.to_string()));
+        }
         if let Some(function) = self.registry.find_global_function(name) {
             return Some(NameBinding::GlobalFunction(function.id, function.name.clone()));
         }
@@ -354,7 +390,27 @@ impl<'a> Binder<'a> {
                 name,
                 span: ident.span,
             },
+            NameBinding::ImportedModule(module, name) => HirExpr::ModuleRef {
+                module,
+                name,
+                span: ident.span,
+            },
         }
+    }
+
+    fn find_export(&self, module: ModuleId, name: &str) -> Option<ExportInfo> {
+        self.context
+            .exports
+            .iter()
+            .find(|m| m.module == module)?
+            .exports
+            .iter()
+            .find(|e| e.name.to_lowercase() == name.to_lowercase())
+            .cloned()
+    }
+
+    fn resolve_import_module(&self, ident: &Ident) -> Option<ModuleId> {
+        self.context.module_objects.get(&ident.name.to_lowercase()).copied()
     }
 
     fn bind_expr(&mut self, expr: &Expr, locals: &HashMap<String, SymbolId>) -> HirExpr {
@@ -367,11 +423,38 @@ impl<'a> Binder<'a> {
             Expr::Null { span } => HirExpr::Null { span: *span },
             Expr::Omitted { span } => HirExpr::Omitted { span: *span },
             Expr::Ident(ident) => self.bind_ident(ident, locals),
-            Expr::Member { object, name, span } => HirExpr::Member {
-                object: Box::new(self.bind_expr(object, locals)),
-                name: name.name.clone(),
-                span: *span,
-            },
+            Expr::Member { object, name, span } => {
+                if let Expr::Ident(ident) = object.as_ref() {
+                    if let Some(module) = self.resolve_import_module(ident) {
+                        if let Some(export) = self.find_export(module, &name.name) {
+                            return match export.kind {
+                                ExportKind::Var => HirExpr::ImportedVar {
+                                    module,
+                                    export: export.id,
+                                    name: name.name.clone(),
+                                    span: *span,
+                                },
+                                ExportKind::Method => HirExpr::ImportedMethodRef {
+                                    module,
+                                    export: export.id,
+                                    name: name.name.clone(),
+                                    span: *span,
+                                },
+                            };
+                        }
+                        self.diag(
+                            name.span,
+                            "sem.unknown_module_member",
+                            format!("В модуле нет экспортного члена '{}'", name.name),
+                        );
+                    }
+                }
+                HirExpr::Member {
+                    object: Box::new(self.bind_expr(object, locals)),
+                    name: name.name.clone(),
+                    span: *span,
+                }
+            }
             Expr::Index { object, index, span } => HirExpr::Index {
                 object: Box::new(self.bind_expr(object, locals)),
                 index: Box::new(self.bind_expr(index, locals)),
@@ -406,6 +489,32 @@ impl<'a> Binder<'a> {
         span: Span,
         locals: &HashMap<String, SymbolId>,
     ) -> HirExpr {
+        if let Expr::Member { object, name, .. } = callee {
+            if let Expr::Ident(ident) = object.as_ref() {
+                if let Some(module) = self.resolve_import_module(ident) {
+                    if let Some(export) = self.find_export(module, &name.name) {
+                        if export.kind == ExportKind::Method {
+                            self.check_arity(span, &name.name, &export.params, args.len());
+                            let bound_args = args.iter().map(|a| self.bind_expr(a, locals)).collect();
+                            return HirExpr::Call {
+                                target: HirCallTarget::ImportedMethod {
+                                    module,
+                                    export: export.id,
+                                    name: name.name.clone(),
+                                },
+                                args: bound_args,
+                                span,
+                            };
+                        }
+                        self.diag(
+                            name.span,
+                            "sem.not_callable",
+                            format!("'{}' не является вызываемой функцией", name.name),
+                        );
+                    }
+                }
+            }
+        }
         let target = if let Expr::Ident(ident) = callee {
             match self.resolve_callable(&ident.name) {
                 Some(NameBinding::Symbol(symbol, SymbolKind::ModuleMethod)) => {

@@ -1,0 +1,144 @@
+use std::fs;
+use std::path::PathBuf;
+
+use bsl_semantics::{
+    bind_graph, ContextRegistry, HirCallTarget, HirExpr, HirModule, LinkedProgram,
+};
+use bsl_semantics::module_graph::ModuleLoader;
+
+fn temp_dir(name: &str) -> PathBuf {
+    let mut p = std::env::temp_dir();
+    p.push(format!("bslc_m1b_link_{}_{}", name, std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn write(dir: &PathBuf, name: &str, content: &str) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, content).unwrap();
+    path
+}
+
+fn bind_two(dir: &PathBuf, main_src: &str, lib_src: &str) -> LinkedProgram {
+    let entry = write(dir, "main.os", main_src);
+    write(dir, "lib.os", lib_src);
+    let graph = ModuleLoader::new(Vec::new()).load(&entry).unwrap();
+    bind_graph(&graph, &ContextRegistry::new())
+}
+
+fn error_codes(program: &LinkedProgram) -> Vec<&'static str> {
+    program.diagnostics.iter().map(|d| d.code).collect()
+}
+
+fn main_module(program: &LinkedProgram) -> &HirModule {
+    // The importer is loaded after the dependency in postorder.
+    program.modules.last().expect("main module")
+}
+
+#[test]
+fn import_target_and_exported_vars_and_methods_are_linked() {
+    let dir = temp_dir("imports");
+    let program = bind_two(
+        &dir,
+        "#Использовать lib\n\
+         Процедура П()\n\
+             А = lib.Один();\n\
+             Б = lib.Значение;\n\
+             lib.Скажи(1);\n\
+             lib.Скажи(1, 2);\n\
+         КонецПроцедуры",
+        "Перем Значение Экспорт;\n\
+         Функция Один() Экспорт\n\
+             Возврат 1;\n\
+         КонецФункции\n\
+         Процедура Скажи(А, Б = 2) Экспорт\n\
+         КонецПроцедуры\n\
+         Перем Скрытая;\n\
+         Функция Тайна()\n\
+             Возврат 2;\n\
+         КонецФункции",
+    );
+    assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+    let main = main_module(&program);
+    assert_eq!(main.imports.len(), 1);
+    let lib_id = main.imports[0].target.expect("import target linked");
+    assert_eq!(program.exports[lib_id as usize].name, "lib");
+    let exports: Vec<_> = program.exports[lib_id as usize]
+        .exports
+        .iter()
+        .map(|e| e.name.as_str())
+        .collect();
+    assert_eq!(exports, vec!["Значение", "Один", "Скажи"]);
+
+    let body = &main.methods[0].body;
+    match &body[0] {
+        bsl_semantics::HirStmt::Assign { value: HirExpr::Call { target: HirCallTarget::ImportedMethod { module, export, name }, .. }, .. } => {
+            assert_eq!(*module, lib_id);
+            assert_eq!(name, "Один");
+            assert_eq!(program.exports[lib_id as usize].exports.iter().find(|e| e.id == *export).unwrap().name, "Один");
+        }
+        other => panic!("expected imported call, got {other:?}"),
+    }
+    assert!(matches!(
+        &body[1],
+        bsl_semantics::HirStmt::Assign { value: HirExpr::ImportedVar { module, name, .. }, .. }
+            if *module == lib_id && name == "Значение"
+    ));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn imported_method_arity_and_non_export_members_are_diagnosed() {
+    let dir = temp_dir("errors");
+    let program = bind_two(
+        &dir,
+        "#Использовать lib\n\
+         Процедура П()\n\
+             lib.Скажи();\n\
+             lib.Скрытая = 1;\n\
+             lib.Тайна();\n\
+         КонецПроцедуры",
+        "Перем Значение Экспорт;\n\
+         Процедура Скажи(А, Б = 2) Экспорт\n\
+         КонецПроцедуры\n\
+         Перем Скрытая;\n\
+         Функция Тайна()\n\
+             Возврат 2;\n\
+         КонецФункции",
+    );
+    let codes = error_codes(&program);
+    assert!(codes.contains(&"sem.wrong_arg_count"), "{codes:?}");
+    assert!(codes.contains(&"sem.unknown_module_member"), "{codes:?}");
+    let main = main_module(&program);
+    assert!(matches!(
+        &main.methods[0].body[0],
+        bsl_semantics::HirStmt::Expr { expr: HirExpr::Call { target: HirCallTarget::ImportedMethod { name, .. }, .. }, .. }
+            if name == "Скажи"
+    ));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn local_and_module_variables_win_over_import_module_object_name() {
+    let dir = temp_dir("shadow");
+    let program = bind_two(
+        &dir,
+        "#Использовать lib\n\
+         Перем lib;\n\
+         Процедура П()\n\
+             Возврат lib;\n\
+         КонецПроцедуры",
+        "Функция Один() Экспорт\n\
+             Возврат 1;\n\
+         КонецФункции",
+    );
+    assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+    let main = main_module(&program);
+    assert!(matches!(
+        &main.methods[0].body[0],
+        bsl_semantics::HirStmt::Return { value: Some(HirExpr::Var { name, .. }), .. }
+            if name == "lib"
+    ));
+    let _ = fs::remove_dir_all(dir);
+}

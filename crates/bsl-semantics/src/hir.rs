@@ -1,6 +1,10 @@
+use crate::module_graph::ModuleId;
 use crate::registry::{GlobalFunctionId, GlobalPropertyId, TypeId};
 use crate::symbols::{SymbolId, SymbolTable};
 use bsl_syntax::{BinaryOp, MethodKind, Span, UnaryOp};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ExportId(pub u32);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirModule {
@@ -15,6 +19,7 @@ pub struct HirModule {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirImport {
     pub path: String,
+    pub target: Option<ModuleId>,
     pub span: Span,
 }
 
@@ -113,6 +118,9 @@ pub enum HirExpr {
     GlobalFunctionRef { id: GlobalFunctionId, name: String, span: Span },
     GlobalProperty { id: GlobalPropertyId, name: String, span: Span },
     Member { object: Box<HirExpr>, name: String, span: Span },
+    ModuleRef { module: ModuleId, name: String, span: Span },
+    ImportedVar { module: ModuleId, export: ExportId, name: String, span: Span },
+    ImportedMethodRef { module: ModuleId, export: ExportId, name: String, span: Span },
     Index { object: Box<HirExpr>, index: Box<HirExpr>, span: Span },
     Call { target: HirCallTarget, args: Vec<HirExpr>, span: Span },
     New { type_ref: HirNewType, args: Vec<HirExpr>, span: Span },
@@ -137,6 +145,9 @@ impl HirExpr {
             | HirExpr::GlobalFunctionRef { span, .. }
             | HirExpr::GlobalProperty { span, .. }
             | HirExpr::Member { span, .. }
+            | HirExpr::ModuleRef { span, .. }
+            | HirExpr::ImportedVar { span, .. }
+            | HirExpr::ImportedMethodRef { span, .. }
             | HirExpr::Index { span, .. }
             | HirExpr::Call { span, .. }
             | HirExpr::New { span, .. }
@@ -151,6 +162,7 @@ impl HirExpr {
 pub enum HirCallTarget {
     Method { symbol: SymbolId, name: String },
     GlobalFunction { id: GlobalFunctionId, name: String },
+    ImportedMethod { module: ModuleId, export: ExportId, name: String },
     Dynamic(Box<HirExpr>),
 }
 

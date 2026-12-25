@@ -1,0 +1,143 @@
+use std::collections::HashMap;
+
+use bsl_syntax::{Diagnostic, DiagnosticBag, MethodKind, Module};
+
+use crate::binder::{bind_module_with_imports, BindContext};
+use crate::hir::*;
+use crate::module_graph::{ModuleGraph, ModuleId};
+use crate::registry::ContextRegistry;
+use crate::symbols::ParamInfo;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExportKind {
+    Var,
+    Method,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportInfo {
+    pub id: ExportId,
+    pub module: ModuleId,
+    pub name: String,
+    pub kind: ExportKind,
+    pub params: Vec<ParamInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModuleExports {
+    pub module: ModuleId,
+    pub name: String,
+    pub exports: Vec<ExportInfo>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LinkedProgram {
+    pub modules: Vec<HirModule>,
+    pub exports: Vec<ModuleExports>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub fn bind_graph(graph: &ModuleGraph, registry: &ContextRegistry) -> LinkedProgram {
+    let mut exports = Vec::with_capacity(graph.modules.len());
+    let mut next_export = 0u32;
+    for loaded in &graph.modules {
+        let module_name = loaded
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| format!("module_{}", loaded.id));
+        let mut infos = Vec::new();
+        collect_exports(&loaded.ast, loaded.id, &mut next_export, &mut infos);
+        exports.push(ModuleExports {
+            module: loaded.id,
+            name: module_name,
+            exports: infos,
+        });
+    }
+
+    let mut diagnostics = DiagnosticBag::default();
+    diagnostics.extend(graph.diagnostics.iter().cloned());
+    let exports_by_id: HashMap<ModuleId, &ModuleExports> =
+        exports.iter().map(|e| (e.module, e)).collect();
+    let mut modules = Vec::with_capacity(graph.modules.len());
+    for loaded in &graph.modules {
+        let mut import_objects = HashMap::new();
+        let mut hir_imports = Vec::new();
+        for (index, import) in loaded.ast.imports.iter().enumerate() {
+            let resolved = loaded.imports.get(index);
+            let target = resolved.and_then(|r| r.target);
+            hir_imports.push(HirImport {
+                path: import.path.clone(),
+                target,
+                span: import.span,
+            });
+            if let Some(module_id) = target {
+                if let Some(export_module) = exports_by_id.get(&module_id) {
+                    if export_module.name != "package-loader" {
+                        import_objects.insert(export_module.name.to_lowercase(), module_id);
+                    }
+                }
+            }
+        }
+        let context = BindContext {
+            imports: hir_imports,
+            module_objects: import_objects,
+            exports: &exports,
+        };
+        let result = bind_module_with_imports(&loaded.ast, registry, &context);
+        diagnostics.extend(result.diagnostics);
+        modules.push(result.module);
+    }
+    let mut items = diagnostics.into_vec();
+    items.sort_by_key(|d| (d.span.source.0, d.span.start, d.span.end));
+    LinkedProgram {
+        modules,
+        exports,
+        diagnostics: items,
+    }
+}
+
+fn collect_exports(
+    module: &Module,
+    module_id: ModuleId,
+    next_export: &mut u32,
+    out: &mut Vec<ExportInfo>,
+) {
+    let mut push = |name: &str, kind: ExportKind, params: Vec<ParamInfo>| {
+        let id = ExportId(*next_export);
+        *next_export += 1;
+        out.push(ExportInfo {
+            id,
+            module: module_id,
+            name: name.to_string(),
+            kind,
+            params,
+        });
+    };
+    for var in &module.vars {
+        if !var.export {
+            continue;
+        }
+        for name in &var.names {
+            push(&name.name, ExportKind::Var, Vec::new());
+        }
+    }
+    for method in &module.methods {
+        if !method.export {
+            continue;
+        }
+        let params = method
+            .params
+            .iter()
+            .map(|p| ParamInfo {
+                name: p.name.name.clone(),
+                by_value: p.by_value,
+                optional: p.default.is_some(),
+            })
+            .collect();
+        let kind = match method.kind {
+            MethodKind::Procedure | MethodKind::Function => ExportKind::Method,
+        };
+        push(&method.name.name, kind, params);
+    }
+}
