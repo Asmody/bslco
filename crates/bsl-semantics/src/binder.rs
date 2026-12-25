@@ -330,14 +330,14 @@ impl<'a> Binder<'a> {
         if let Some(&symbol) = self.module_vars.get(&key) {
             return Some(NameBinding::Symbol(symbol, SymbolKind::ModuleVar));
         }
-        if key == "этотобъект" {
-            return Some(NameBinding::This);
-        }
         if let Some(&symbol) = self.module_methods.get(&key) {
             return Some(NameBinding::Symbol(symbol, SymbolKind::ModuleMethod));
         }
         if let Some(&module) = self.context.module_objects.get(&key) {
             return Some(NameBinding::ImportedModule(module, name.to_string()));
+        }
+        if key == "этотобъект" {
+            return Some(NameBinding::This);
         }
         if let Some(function) = self.registry.find_global_function(name) {
             return Some(NameBinding::GlobalFunction(function.id, function.name.clone()));
@@ -409,8 +409,15 @@ impl<'a> Binder<'a> {
             .cloned()
     }
 
-    fn resolve_import_module(&self, ident: &Ident) -> Option<ModuleId> {
-        self.context.module_objects.get(&ident.name.to_lowercase()).copied()
+    fn resolve_import_module(
+        &self,
+        ident: &Ident,
+        locals: &HashMap<String, SymbolId>,
+    ) -> Option<ModuleId> {
+        match self.resolve_name(&ident.name, locals) {
+            Some(NameBinding::ImportedModule(module, _)) => Some(module),
+            _ => None,
+        }
     }
 
     fn bind_expr(&mut self, expr: &Expr, locals: &HashMap<String, SymbolId>) -> HirExpr {
@@ -425,7 +432,7 @@ impl<'a> Binder<'a> {
             Expr::Ident(ident) => self.bind_ident(ident, locals),
             Expr::Member { object, name, span } => {
                 if let Expr::Ident(ident) = object.as_ref() {
-                    if let Some(module) = self.resolve_import_module(ident) {
+                    if let Some(module) = self.resolve_import_module(ident, locals) {
                         if let Some(export) = self.find_export(module, &name.name) {
                             return match export.kind {
                                 ExportKind::Var => HirExpr::ImportedVar {
@@ -491,7 +498,7 @@ impl<'a> Binder<'a> {
     ) -> HirExpr {
         if let Expr::Member { object, name, .. } = callee {
             if let Expr::Ident(ident) = object.as_ref() {
-                if let Some(module) = self.resolve_import_module(ident) {
+                if let Some(module) = self.resolve_import_module(ident, locals) {
                     if let Some(export) = self.find_export(module, &name.name) {
                         if export.kind == ExportKind::Method {
                             self.check_arity(span, &name.name, &export.params, args.len());

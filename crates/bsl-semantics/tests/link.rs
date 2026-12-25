@@ -142,3 +142,96 @@ fn local_and_module_variables_win_over_import_module_object_name() {
     ));
     let _ = fs::remove_dir_all(dir);
 }
+
+fn assert_member_on_var(expr: &HirExpr, member: &str) {
+    match expr {
+        HirExpr::Member { object, name, .. } => {
+            assert_eq!(name, member);
+            assert!(
+                matches!(object.as_ref(), HirExpr::Var { name, .. } if name == "lib"),
+                "expected member on variable 'lib', got {object:?}"
+            );
+        }
+        other => panic!("expected member access on variable, got {other:?}"),
+    }
+}
+
+fn assert_dynamic_member_call(body: &[bsl_semantics::HirStmt], stmt_index: usize, member: &str) {
+    match &body[stmt_index] {
+        bsl_semantics::HirStmt::Expr {
+            expr: HirExpr::Call { target: HirCallTarget::Dynamic(callee), args, .. },
+            ..
+        } => {
+            assert_eq!(args.len(), 1);
+            assert_member_on_var(callee, member);
+        }
+        other => panic!("expected dynamic member call, got {other:?}"),
+    }
+}
+
+fn assert_member_assign(body: &[bsl_semantics::HirStmt], stmt_index: usize, member: &str) {
+    match &body[stmt_index] {
+        bsl_semantics::HirStmt::Assign { value, .. } => assert_member_on_var(value, member),
+        other => panic!("expected member assignment, got {other:?}"),
+    }
+}
+
+#[test]
+fn module_var_shadows_import_in_member_and_call_position() {
+    let dir = temp_dir("shadow_member");
+    let program = bind_two(
+        &dir,
+        "#Использовать lib\n\
+         Перем lib;\n\
+         Процедура П()\n\
+             lib.Скажи(1);\n\
+             А = lib.Значение;\n\
+         КонецПроцедуры",
+        "Перем Значение Экспорт;\n\
+         Процедура Скажи(А, Б = 2) Экспорт\n\
+         КонецПроцедуры",
+    );
+    let codes = error_codes(&program);
+    assert!(!codes.contains(&"sem.wrong_arg_count"), "{codes:?}");
+    assert!(!codes.contains(&"sem.unknown_module_member"), "{codes:?}");
+    assert!(!codes.contains(&"sem.not_callable"), "{codes:?}");
+    let main = main_module(&program);
+    let body = &main.methods[0].body;
+    assert_dynamic_member_call(body, 0, "Скажи");
+    assert_member_assign(body, 1, "Значение");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn param_and_local_shadow_import_in_member_and_call_position() {
+    let dir = temp_dir("shadow_param_local");
+    let program = bind_two(
+        &dir,
+        "#Использовать lib\n\
+         Процедура П(lib)\n\
+             lib.Скажи(1);\n\
+             А = lib.Значение;\n\
+         КонецПроцедуры\n\
+         Процедура П2()\n\
+             Перем lib;\n\
+             lib.Скажи(1);\n\
+             А = lib.Значение;\n\
+         КонецПроцедуры",
+        "Перем Значение Экспорт;\n\
+         Процедура Скажи(А, Б = 2) Экспорт\n\
+         КонецПроцедуры",
+    );
+    let codes = error_codes(&program);
+    assert!(!codes.contains(&"sem.wrong_arg_count"), "{codes:?}");
+    assert!(!codes.contains(&"sem.unknown_module_member"), "{codes:?}");
+    assert!(!codes.contains(&"sem.not_callable"), "{codes:?}");
+    let main = main_module(&program);
+    let param_body = &main.methods[0].body;
+    assert_dynamic_member_call(param_body, 0, "Скажи");
+    assert_member_assign(param_body, 1, "Значение");
+    let local_body = &main.methods[1].body;
+    assert!(matches!(local_body[0], bsl_semantics::HirStmt::VarDecl { .. }));
+    assert_dynamic_member_call(local_body, 1, "Скажи");
+    assert_member_assign(local_body, 2, "Значение");
+    let _ = fs::remove_dir_all(dir);
+}
