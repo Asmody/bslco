@@ -176,7 +176,12 @@ pub enum Expr {
     Member { object: Box<Expr>, name: Ident, span: Span },
     Index { object: Box<Expr>, index: Box<Expr>, span: Span },
     Call { callee: Box<Expr>, args: Vec<Expr>, span: Span },
-    New { type_expr: Box<Expr>, args: Vec<Expr>, span: Span },
+    New {
+        type_expr: Box<Expr>,
+        parenthesized_type: bool,
+        args: Vec<Expr>,
+        span: Span,
+    },
     Ternary { condition: Box<Expr>, when_true: Box<Expr>, when_false: Box<Expr>, span: Span },
     Unary { op: UnaryOp, operand: Box<Expr>, span: Span },
     Binary { op: BinaryOp, left: Box<Expr>, right: Box<Expr>, span: Span },

@@ -2,10 +2,11 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use bsl_ir::{
-    encode_module, lower_program, optimize_module, AirValidationError, BytecodeValidationError,
+    encode_module, lower_module, lower_program, optimize_module, AirValidationError,
+    BytecodeValidationError,
 };
-use bsl_semantics::{bind_graph, ModuleLoader};
-use bsl_syntax::Diagnostic;
+use bsl_semantics::{bind_graph, bind_module, ModuleLoader};
+use bsl_syntax::{parse_module, Diagnostic, SourceId, SourceText};
 use bsl_vm::VmProgram;
 
 use crate::registry::standard_registry;
@@ -96,6 +97,37 @@ pub fn compile_file(path: &Path) -> Result<VmProgram, CompileError> {
         program.set_module_path(module.id, module.path.clone());
     }
     Ok(program)
+}
+
+/// Validates a BSL source string through parsing, binding and lowering without
+/// executing it. Returns the first stage whose diagnostics are present.
+pub fn validate_source(source_text: &str) -> Result<(), CompileError> {
+    let source = SourceText::new(SourceId(0), "snippet", source_text);
+    let parsed = parse_module(&source);
+    if !parsed.diagnostics.is_empty() {
+        return Err(CompileError::Diagnostics {
+            stage: "parse",
+            diagnostics: parsed.diagnostics,
+        });
+    }
+
+    let registry = standard_registry();
+    let bound = bind_module(&parsed.module, &registry);
+    if !bound.diagnostics.is_empty() {
+        return Err(CompileError::Diagnostics {
+            stage: "bind",
+            diagnostics: bound.diagnostics,
+        });
+    }
+
+    let lowered = lower_module(&bound.module, "snippet");
+    if !lowered.diagnostics.is_empty() {
+        return Err(CompileError::Diagnostics {
+            stage: "lower",
+            diagnostics: lowered.diagnostics,
+        });
+    }
+    Ok(())
 }
 
 pub(crate) fn stdlib_path() -> PathBuf {

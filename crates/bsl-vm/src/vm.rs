@@ -957,9 +957,18 @@ impl Vm {
             )),
             BytecodeInstr::IteratorCreate { dest, collection } => {
                 let collection_value = self.frames[frame_index].regs[collection as usize];
-                let value = match self.runtime.alloc_iterator(collection_value) {
-                    Ok(value) => value,
-                    Err(error) => return Err(self.runtime_step_error(error)),
+                let value = if self.is_script_instance(collection_value) {
+                    self.call_instance_method_by_name(
+                        collection_value,
+                        "ПолучитьИтератор",
+                        &[],
+                        false,
+                    )?
+                } else {
+                    match self.runtime.alloc_iterator(collection_value) {
+                        Ok(value) => value,
+                        Err(error) => return Err(self.runtime_step_error(error)),
+                    }
                 };
                 self.frames[frame_index].regs[dest as usize] = value;
                 self.advance(frame_index, pc);
@@ -971,9 +980,33 @@ impl Vm {
                 iterator,
             } => {
                 let iterator_value = self.frames[frame_index].regs[iterator as usize];
-                let (value, done) = match self.runtime.iterator_next(iterator_value) {
-                    Ok(result) => result,
-                    Err(error) => return Err(self.runtime_step_error(error)),
+                let (value, done) = if self.is_script_instance(iterator_value) {
+                    let has_next = self.call_instance_method_by_name(
+                        iterator_value,
+                        "Следующий",
+                        &[],
+                        false,
+                    )?;
+                    let flag = match self.runtime.to_bool(has_next) {
+                        Ok(flag) => flag,
+                        Err(error) => return Err(self.runtime_step_error(error)),
+                    };
+                    if flag {
+                        let value = self.call_instance_method_by_name(
+                            iterator_value,
+                            "ТекущийЭлемент",
+                            &[],
+                            false,
+                        )?;
+                        (value, false)
+                    } else {
+                        (Value::undefined(), true)
+                    }
+                } else {
+                    match self.runtime.iterator_next(iterator_value) {
+                        Ok(result) => result,
+                        Err(error) => return Err(self.runtime_step_error(error)),
+                    }
                 };
                 self.frames[frame_index].regs[value_dest as usize] = value;
                 self.frames[frame_index].regs[done_dest as usize] = Value::bool(done);
@@ -982,8 +1015,10 @@ impl Vm {
             }
             BytecodeInstr::IteratorClose { iterator } => {
                 let iterator_value = self.frames[frame_index].regs[iterator as usize];
-                if let Err(error) = self.runtime.iterator_close(iterator_value) {
-                    return Err(self.runtime_step_error(error));
+                if !self.is_script_instance(iterator_value) {
+                    if let Err(error) = self.runtime.iterator_close(iterator_value) {
+                        return Err(self.runtime_step_error(error));
+                    }
                 }
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)

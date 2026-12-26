@@ -305,3 +305,61 @@ fn standard_registry_covers_m3_matrix() {
         }
     }
 }
+
+#[test]
+fn iterator_directive_missing_next_reports_binder_diagnostic() {
+    let dir = temp_dir("iterator_missing_next");
+    let path = write_script(
+        &dir,
+        "main.os",
+        "#Итератор\nПроцедура Привет()\nКонецПроцедуры\n",
+    );
+    let error = compile_file(&path).expect_err("iterator module without Следующий must fail");
+    let (stage, diagnostics) = diagnostics_for(error);
+    assert_eq!(stage, "bind");
+    let matching: Vec<_> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "sem.iterator_missing_next")
+        .collect();
+    assert_eq!(matching.len(), 1, "diagnostics: {diagnostics:?}");
+    assert_eq!(
+        matching[0].message,
+        "Обязательный метод Следующий отсутствует"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn validate_source_reports_iterator_diagnostic_without_execution() {
+    let error = bsl_conformance::validate_source(
+        "#Итератор\nПроцедура Привет()\nКонецПроцедуры\n",
+    )
+    .expect_err("iterator module without Следующий must be invalid");
+    let (stage, diagnostics) = diagnostics_for(error);
+    assert_eq!(stage, "bind");
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "sem.iterator_missing_next"
+                && diagnostic.message.contains("Обязательный метод Следующий отсутствует")),
+        "diagnostics: {diagnostics:?}"
+    );
+
+    bsl_conformance::validate_source(
+        "#Итератор\nФункция Следующий()\n    Возврат Ложь;\nКонецФункции\n",
+    )
+    .expect("iterator module with Следующий should validate");
+    bsl_conformance::validate_source("#Обходимое\nФункция Количество() Экспорт\nКонецФункции\n")
+        .expect("traversable module should validate");
+    bsl_conformance::validate_source("Процедура Привет() КонецПроцедуры\n")
+        .expect("plain module should validate");
+}
+
+#[test]
+fn validate_source_reports_parse_diagnostics() {
+    let error = bsl_conformance::validate_source("Процедура Сломанная(")
+        .expect_err("broken source must be invalid");
+    let (stage, diagnostics) = diagnostics_for(error);
+    assert_eq!(stage, "parse");
+    assert!(!diagnostics.is_empty());
+}

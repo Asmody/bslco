@@ -110,6 +110,26 @@ impl HostObject for UnitTestHost {
             "подробныеописанияошибок" => {
                 let _ = require_arg(name, args, 0)?;
             }
+            "проверитькодсошибкой" => {
+                let code_value = require_arg(name, args, 0)?;
+                let expected_value = require_arg(name, args, 1)?;
+                let code = decode_string_value(heap, code_value)?;
+                let expected = decode_string_value(heap, expected_value)?;
+                self.bump_checks();
+                match crate::compile::validate_source(&code) {
+                    Ok(()) => self.push_failure(format!(
+                        "Ожидалась ошибка компиляции с текстом '{expected}', но исходный код компилируется без ошибок"
+                    )),
+                    Err(error) => {
+                        let message = error.to_string();
+                        if !message.contains(&expected) {
+                            self.push_failure(format!(
+                                "Ожидалась ошибка компиляции с текстом '{expected}', получено: {message}"
+                            ));
+                        }
+                    }
+                }
+            }
             "проверитьтип" => {
                 let value = require_arg(name, args, 0)?;
                 let expected = require_arg(name, args, 1)?;

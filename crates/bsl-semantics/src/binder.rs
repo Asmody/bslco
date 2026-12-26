@@ -103,6 +103,7 @@ impl<'a> Binder<'a> {
         let ast = self.ast;
         let vars = self.predeclare_vars(ast);
         let predecls = self.predeclare_methods(ast);
+        self.validate_module_directives(ast);
         let mut methods = Vec::new();
         for (decl, predecl) in ast.methods.iter().zip(predecls.iter()) {
             methods.push(self.bind_method(decl, predecl));
@@ -196,6 +197,23 @@ impl<'a> Binder<'a> {
             predecls.push(MethodPredecl { symbol, params });
         }
         predecls
+    }
+
+    fn validate_module_directives(&mut self, ast: &Module) {
+        let iterator_directive = ast.module_directives.iter().find(|directive| {
+            let name = directive.name.to_lowercase();
+            name == "итератор" || name == "iterator"
+        });
+        let Some(directive) = iterator_directive else {
+            return;
+        };
+        if !self.module_methods.contains_key("следующий") {
+            self.diag(
+                directive.span,
+                "sem.iterator_missing_next",
+                "Обязательный метод Следующий отсутствует",
+            );
+        }
     }
 
     fn bind_method(&mut self, decl: &MethodDecl, predecl: &MethodPredecl) -> HirMethod {
@@ -457,7 +475,12 @@ impl<'a> Binder<'a> {
                 span: *span,
             },
             Expr::Call { callee, args, span } => self.bind_call(callee, args, *span, locals),
-            Expr::New { type_expr, args, span } => self.bind_new(type_expr, args, *span, locals),
+            Expr::New {
+                type_expr,
+                parenthesized_type,
+                args,
+                span,
+            } => self.bind_new(type_expr, args, *span, *parenthesized_type, locals),
             Expr::Ternary { condition, when_true, when_false, span } => HirExpr::Ternary {
                 condition: Box::new(self.bind_expr(condition, locals)),
                 when_true: Box::new(self.bind_expr(when_true, locals)),
@@ -666,6 +689,7 @@ impl<'a> Binder<'a> {
         type_expr: &Expr,
         args: &[Expr],
         span: Span,
+        parenthesized_type: bool,
         locals: &HashMap<String, SymbolId>,
     ) -> HirExpr {
         let type_ref = match type_expr {
@@ -674,10 +698,10 @@ impl<'a> Binder<'a> {
                     id: info.id,
                     name: info.name.clone(),
                 },
-                None => {
-                    // `Новый (Имя)` (dynamic type from variable) loses its parens in the
-                    // AST; distinguish it from an unknown static type name by trying to
-                    // resolve the identifier as a value binding.
+                None if parenthesized_type => {
+                    // `Новый (Имя)` evaluates the parenthesized expression as a type
+                    // name; a bare `Новый Имя` is always a class alias, even when a
+                    // local variable with the same name exists.
                     match self.resolve_name(&ident.name, locals) {
                         Some(NameBinding::Symbol(_, _))
                         | Some(NameBinding::This)
@@ -690,6 +714,10 @@ impl<'a> Binder<'a> {
                         },
                     }
                 }
+                None => HirNewType::Unresolved {
+                    name: ident.name.clone(),
+                    span: ident.span,
+                },
             },
             other => HirNewType::Dynamic(Box::new(self.bind_expr(other, locals))),
         };

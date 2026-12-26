@@ -396,7 +396,8 @@ impl<'a> Parser<'a> {
 
     fn parse_new(&mut self) -> Expr {
         let start = self.bump().span; // 'Новый'
-        let (type_expr, args) = if self.match_kind(TokenKind::LParen) {
+        let parenthesized_type = self.match_kind(TokenKind::LParen);
+        let (type_expr, args) = if parenthesized_type {
             let inner = self.parse_expr();
             let mut args = Vec::new();
             if self.match_kind(TokenKind::Comma) && !self.at(TokenKind::RParen) {
@@ -450,6 +451,7 @@ impl<'a> Parser<'a> {
         let span = start.merge(self.last_span);
         Expr::New {
             type_expr: Box::new(type_expr),
+            parenthesized_type,
             args,
             span,
         }
@@ -1170,6 +1172,20 @@ impl<'a> Parser<'a> {
                         token.span,
                         "parse.directive_not_at_top",
                         "Директива #Обходимое допустима только в начале модуля",
+                    );
+                } else {
+                    self.module_directives.push(ModuleDirective {
+                        name: name.clone(),
+                        span: token.span,
+                    });
+                }
+            }
+            "итератор" | "iterator" => {
+                if !allow_module_directives || self.seen_content {
+                    self.error(
+                        token.span,
+                        "parse.directive_not_at_top",
+                        "Директива #Итератор допустима только в начале модуля",
                     );
                 } else {
                     self.module_directives.push(ModuleDirective {

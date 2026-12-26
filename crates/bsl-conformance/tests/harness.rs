@@ -364,3 +364,122 @@ fn test_list_that_is_not_an_array_is_invalid() {
     assert!(!format!("{error}").is_empty());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn check_code_with_error_passes_when_expected_text_matches() {
+    let script = r##"Перем юТест;
+
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    ВсеТесты = Новый Массив;
+    ВсеТесты.Добавить("ТестКодСОшибкой");
+    ВсеТесты.Добавить("ТестКодСОшибкойСинтаксис");
+    Возврат ВсеТесты;
+КонецФункции
+
+Процедура ТестКодСОшибкой() Экспорт
+    Скрипт = "#Итератор
+    |Процедура Привет() КонецПроцедуры";
+    юТест.ПроверитьКодСОшибкой(Скрипт, "Обязательный метод Следующий отсутствует");
+КонецПроцедуры
+
+Процедура ТестКодСОшибкойСинтаксис() Экспорт
+    юТест.ПроверитьКодСОшибкой("Процедура Сломанная(", "Ошибки на этапе 'parse'");
+КонецПроцедуры
+"##;
+    let (report, dir) = run_script("code_with_error_pass", script);
+    assert_eq!(report.total_tests, 2);
+    assert_eq!(report.passed_tests, 2);
+    assert_eq!(report.failed_tests, 0);
+    assert_eq!(report.checks, 2);
+    assert!(report.ok(), "report: {report:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_code_with_error_fails_when_code_compiles_or_error_differs() {
+    let script = r##"Перем юТест;
+
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    ВсеТесты = Новый Массив;
+    ВсеТесты.Добавить("ТестКомпилируется");
+    ВсеТесты.Добавить("ТестДругаяОшибка");
+    Возврат ВсеТесты;
+КонецФункции
+
+Процедура ТестКомпилируется() Экспорт
+    юТест.ПроверитьКодСОшибкой("Процедура Привет() КонецПроцедуры", "Обязательный метод Следующий отсутствует");
+КонецПроцедуры
+
+Процедура ТестДругаяОшибка() Экспорт
+    юТест.ПроверитьКодСОшибкой("#Итератор
+    |Процедура Привет() КонецПроцедуры", "Другой текст ошибки");
+КонецПроцедуры
+"##;
+    let (report, dir) = run_script("code_with_error_fail", script);
+    assert_eq!(report.total_tests, 2);
+    assert_eq!(report.passed_tests, 0);
+    assert_eq!(report.failed_tests, 2);
+    assert_eq!(report.checks, 2);
+    assert!(!report.ok());
+    assert_eq!(report.failures.len(), 2, "failures: {:?}", report.failures);
+    assert_eq!(report.failures[0].test, "ТестКомпилируется");
+    assert!(
+        report.failures[0].message.contains("Обязательный метод Следующий отсутствует"),
+        "message: {}",
+        report.failures[0].message
+    );
+    assert_eq!(report.failures[1].test, "ТестДругаяОшибка");
+    assert!(
+        report.failures[1].message.contains("Другой текст ошибки"),
+        "message: {}",
+        report.failures[1].message
+    );
+    assert!(
+        report.failures[1].message.contains("Обязательный метод Следующий отсутствует"),
+        "message: {}",
+        report.failures[1].message
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_code_with_error_missing_or_non_string_arguments_throw() {
+    let script = r##"Перем юТест;
+
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    ВсеТесты = Новый Массив;
+    ВсеТесты.Добавить("ТестБезАргумента");
+    ВсеТесты.Добавить("ТестНеСтрока");
+    Возврат ВсеТесты;
+КонецФункции
+
+Процедура ТестБезАргумента() Экспорт
+    юТест.ПроверитьКодСОшибкой("Процедура Привет() КонецПроцедуры");
+КонецПроцедуры
+
+Процедура ТестНеСтрока() Экспорт
+    юТест.ПроверитьКодСОшибкой(42, "текст");
+КонецПроцедуры
+"##;
+    let (report, dir) = run_script("code_with_error_args", script);
+    assert_eq!(report.total_tests, 2);
+    assert_eq!(report.passed_tests, 0);
+    assert_eq!(report.failed_tests, 2);
+    assert_eq!(report.checks, 0, "invalid host calls must not count checks");
+    assert!(!report.ok());
+    assert_eq!(report.failures.len(), 2, "failures: {:?}", report.failures);
+    assert!(
+        report.failures[0].message.contains("Недостаточно аргументов"),
+        "message: {}",
+        report.failures[0].message
+    );
+    assert!(
+        report.failures[1].message.contains("Ожидался тип Строка"),
+        "message: {}",
+        report.failures[1].message
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

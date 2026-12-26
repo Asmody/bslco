@@ -309,3 +309,33 @@ fn duplicate_or_conflicting_runtime_directives_are_reported() {
         .any(|d| d.code == "parse.directive_extra_arguments"));
     assert!(out.module.module_directives.is_empty());
 }
+
+#[test]
+fn iterator_module_directive_is_recognized_case_insensitively() {
+    for (source, expected_name) in [
+        ("#Итератор\nФункция Следующий()\nКонецФункции\n", "итератор"),
+        ("#ITERATOR\nПроцедура Привет() КонецПроцедуры\n", "iterator"),
+    ] {
+        let out = parse(source);
+        assert!(
+            out.diagnostics.is_empty(),
+            "unexpected diagnostics for {source:?}: {:?}",
+            out.diagnostics
+        );
+        assert_eq!(out.module.module_directives.len(), 1, "source {source:?}");
+        assert_eq!(
+            out.module.module_directives[0].name, expected_name,
+            "source {source:?}"
+        );
+    }
+}
+
+#[test]
+fn iterator_directive_after_module_content_is_error() {
+    let out = parse("Процедура Привет() КонецПроцедуры\n#Итератор\n");
+    assert!(out
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "parse.directive_not_at_top"));
+    assert!(out.module.module_directives.is_empty());
+}
