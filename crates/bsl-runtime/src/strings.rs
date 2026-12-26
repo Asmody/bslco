@@ -1,0 +1,526 @@
+use crate::error::RuntimeError;
+use crate::heap::{Heap, HeapObject};
+use crate::ops;
+use crate::runtime::Runtime;
+use crate::value::{Value, ValueTag};
+
+const INVALID_PARAMETER: &str = "Недопустимое значение параметра";
+
+pub(crate) fn call_builtin(
+    rt: &mut Runtime,
+    name: &str,
+    args: &[Value],
+) -> Option<Result<Value, RuntimeError>> {
+    let result = match name.to_lowercase().as_str() {
+        "стрначинаетсяс" | "strstartswith" => starts_with(rt, args, name),
+        "стрзаканчиваетсяна" | "strendswith" => ends_with(rt, args, name),
+        "стрразделить" | "strsplit" => split(rt, args, name),
+        "стршаблон" => template(rt, args, name),
+        "стрсоединить" => join(rt, args, name),
+        "стрнайти" | "найти" => find(rt, args, name),
+        "сред" => substring(rt, args, name),
+        "нстр" => localize(rt, args, name),
+        _ => return None,
+    };
+    Some(result)
+}
+
+fn expect_args(
+    name: &str,
+    args: &[Value],
+    minimum: usize,
+    maximum: usize,
+) -> Result<(), RuntimeError> {
+    if args.len() < minimum {
+        return Err(RuntimeError::InsufficientArguments(name.to_string()));
+    }
+    if args.len() > maximum {
+        return Err(RuntimeError::TypeMismatch {
+            expected: "ожидалось другое число аргументов",
+            actual: args.len().to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn integer_arg(heap: &Heap, value: Value, label: &str) -> Result<i64, RuntimeError> {
+    if value.tag() == ValueTag::Int {
+        Ok(value.as_int().unwrap_or(0))
+    } else {
+        Err(RuntimeError::Bsl(format!(
+            "{INVALID_PARAMETER}: {label} должно быть целым числом, получено {}",
+            ops::type_name(heap, value)
+        )))
+    }
+}
+
+/// Reads a string argument as UTF-16 units. Missing values (`Undefined`,
+/// `Omitted` and `Null`) are treated as the empty string.
+fn units_or_empty(heap: &Heap, value: Value) -> Result<Vec<u16>, RuntimeError> {
+    match value.tag() {
+        ValueTag::Str => Ok(ops::string_units(heap, value)?.to_vec()),
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => Ok(Vec::new()),
+        _ => Err(RuntimeError::TypeMismatch {
+            expected: "Строка",
+            actual: ops::type_name(heap, value),
+        }),
+    }
+}
+
+fn optional_integer(
+    heap: &Heap,
+    arg: Option<&Value>,
+    label: &str,
+    default: i64,
+) -> Result<i64, RuntimeError> {
+    match arg {
+        None => Ok(default),
+        Some(value) if matches!(value.tag(), ValueTag::Omitted | ValueTag::Undefined) => {
+            Ok(default)
+        }
+        Some(value) => integer_arg(heap, *value, label),
+    }
+}
+
+fn starts_with(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
+    expect_args(name, args, 2, 2)?;
+    if matches!(args[0].tag(), ValueTag::Undefined | ValueTag::Null) {
+        return Ok(Value::bool(false));
+    }
+    let haystack = units_or_empty(&rt.heap, args[0])?;
+    let needle = units_or_empty(&rt.heap, args[1])?;
+    if needle.is_empty() {
+        return Err(RuntimeError::Bsl(format!(
+            "{INVALID_PARAMETER}: пустая строка поиска"
+        )));
+    }
+    let matches = haystack.len() >= needle.len()
+        && &haystack[..needle.len()] == needle.as_slice();
+    Ok(Value::bool(matches))
+}
+
+fn ends_with(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
+    expect_args(name, args, 2, 2)?;
+    if matches!(args[0].tag(), ValueTag::Undefined | ValueTag::Null) {
+        return Ok(Value::bool(false));
+    }
+    let haystack = units_or_empty(&rt.heap, args[0])?;
+    let needle = units_or_empty(&rt.heap, args[1])?;
+    if needle.is_empty() {
+        return Err(RuntimeError::Bsl(format!(
+            "{INVALID_PARAMETER}: пустая строка поиска"
+        )));
+    }
+    Ok(Value::bool(haystack.as_slice().ends_with(needle.as_slice())))
+}
+
+fn split(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
+    expect_args(name, args, 2, 3)?;
+    let source = units_or_empty(&rt.heap, args[0])?;
+    let separator = units_or_empty(&rt.heap, args[1])?;
+    let include_empty = if args.len() < 3 {
+        true
+    } else {
+        match args[2].tag() {
+            ValueTag::Omitted | ValueTag::Undefined => true,
+            _ => ops::to_bool(&rt.heap, args[2])?,
+        }
+    };
+    let parts = if separator.is_empty() {
+        vec![source]
+    } else {
+        split_units(&source, &separator, include_empty)
+    };
+    let items: Vec<Value> = parts
+        .into_iter()
+        .map(|part| rt.alloc_string_utf16(part))
+        .collect();
+    Ok(rt.alloc_array(items))
+}
+
+fn split_units(source: &[u16], separator: &[u16], include_empty: bool) -> Vec<Vec<u16>> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut index = 0usize;
+    while index + separator.len() <= source.len() {
+        if &source[index..index + separator.len()] == separator {
+            let part = source[start..index].to_vec();
+            if include_empty || !part.is_empty() {
+                parts.push(part);
+            }
+            index += separator.len();
+            start = index;
+        } else {
+            index += 1;
+        }
+    }
+    let tail = source[start..].to_vec();
+    if include_empty || !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+fn template(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
+    expect_args(name, args, 1, usize::MAX)?;
+    let template_units = units_or_empty(&rt.heap, args[0])?;
+    let params = &args[1..];
+    let mut output = Vec::new();
+    let mut highest = 0usize;
+    let mut index = 0usize;
+    while index < template_units.len() {
+        let unit = template_units[index];
+        if unit != b'%' as u16 {
+            output.push(unit);
+            index += 1;
+            continue;
+        }
+        if index + 1 >= template_units.len() {
+            return Err(template_error("одиночный символ %"));
+        }
+        let next = template_units[index + 1];
+        if next == b'%' as u16 {
+            output.push(b'%' as u16);
+            index += 2;
+            continue;
+        }
+        let (number, consumed) = parse_placeholder(&template_units, index)?;
+        if number == 0 || number > 10 {
+            return Err(template_error(format!(
+                "недопустимый номер параметра {number}"
+            )));
+        }
+        highest = highest.max(number);
+        if let Some(param) = params.get(number - 1) {
+            append_parameter(&mut output, rt, *param)?;
+        }
+        index += consumed;
+    }
+    if params.len() > highest {
+        for extra in &params[highest..] {
+            if !matches!(extra.tag(), ValueTag::Omitted | ValueTag::Undefined) {
+                return Err(RuntimeError::Bsl(format!(
+                    "{INVALID_PARAMETER}: лишний параметр шаблона"
+                )));
+            }
+        }
+    }
+    Ok(rt.alloc_string_utf16(output))
+}
+
+fn parse_placeholder(units: &[u16], percent: usize) -> Result<(usize, usize), RuntimeError> {
+    let next = units[percent + 1];
+    if next == b'(' as u16 {
+        let mut cursor = percent + 2;
+        let mut digits = 0usize;
+        let mut number = 0usize;
+        while cursor < units.len() && units[cursor] != b')' as u16 {
+            let digit = digit_value(units[cursor])
+                .ok_or_else(|| template_error("недопустимый номер параметра"))?;
+            number = number
+                .checked_mul(10)
+                .and_then(|value| value.checked_add(digit))
+                .ok_or_else(|| template_error("слишком большой номер параметра"))?;
+            digits += 1;
+            cursor += 1;
+        }
+        if cursor >= units.len() || digits == 0 {
+            return Err(template_error("некорректный номер параметра в скобках"));
+        }
+        Ok((number, cursor + 1 - percent))
+    } else if digit_value(next).is_some() {
+        let mut cursor = percent + 1;
+        let mut number = 0usize;
+        while cursor < units.len() {
+            let Some(digit) = digit_value(units[cursor]) else {
+                break;
+            };
+            number = number
+                .checked_mul(10)
+                .and_then(|value| value.checked_add(digit))
+                .ok_or_else(|| template_error("слишком большой номер параметра"))?;
+            cursor += 1;
+        }
+        Ok((number, cursor - percent))
+    } else {
+        Err(template_error("недопустимый символ после %"))
+    }
+}
+
+fn digit_value(unit: u16) -> Option<usize> {
+    if unit >= b'0' as u16 && unit <= b'9' as u16 {
+        Some((unit - b'0' as u16) as usize)
+    } else {
+        None
+    }
+}
+
+fn template_error(detail: impl std::fmt::Display) -> RuntimeError {
+    RuntimeError::Bsl(format!(
+        "{INVALID_PARAMETER}: недопустимый шаблон строки ({detail})"
+    ))
+}
+
+fn append_parameter(out: &mut Vec<u16>, rt: &Runtime, param: Value) -> Result<(), RuntimeError> {
+    match param.tag() {
+        ValueTag::Str => out.extend_from_slice(ops::string_units(&rt.heap, param)?),
+        ValueTag::Undefined | ValueTag::Omitted => {}
+        _ => {
+            let text = ops::value_to_string(&rt.heap, param)?;
+            out.extend(crate::encode_utf16(&text));
+        }
+    }
+    Ok(())
+}
+
+fn join(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
+    expect_args(name, args, 1, 2)?;
+    let items: Vec<Value> = match args[0].tag() {
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => Vec::new(),
+        ValueTag::Obj => {
+            let id = args[0].as_obj().ok_or(RuntimeError::InvalidHandle)?;
+            match rt.heap.get(id)? {
+                HeapObject::Array(items) | HeapObject::FixedArray(items) => items.clone(),
+                _ => {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "Массив",
+                        actual: ops::type_name(&rt.heap, args[0]),
+                    })
+                }
+            }
+        }
+        _ => {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Массив",
+                actual: ops::type_name(&rt.heap, args[0]),
+            })
+        }
+    };
+    let separator = if args.len() < 2 {
+        Vec::new()
+    } else {
+        units_or_empty(&rt.heap, args[1])?
+    };
+    let mut output = Vec::new();
+    for (position, item) in items.iter().enumerate() {
+        if position > 0 {
+            output.extend_from_slice(&separator);
+        }
+        append_parameter(&mut output, rt, *item)?;
+    }
+    Ok(rt.alloc_string_utf16(output))
+}
+
+fn find(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
+    expect_args(name, args, 2, 5)?;
+    let haystack = units_or_empty(&rt.heap, args[0])?;
+    let needle = units_or_empty(&rt.heap, args[1])?;
+    let direction = optional_integer(&rt.heap, args.get(2), "направление поиска", 0)?;
+    if direction != 0 && direction != 1 {
+        return Err(RuntimeError::Bsl(format!(
+            "{INVALID_PARAMETER}: недопустимое направление поиска {direction}"
+        )));
+    }
+    let default_start = if direction == 0 {
+        1
+    } else {
+        haystack.len().max(1) as i64
+    };
+    let start = optional_integer(
+        &rt.heap,
+        args.get(3),
+        "начальная позиция",
+        default_start,
+    )?;
+    let occurrence = optional_integer(&rt.heap, args.get(4), "номер вхождения", 1)?;
+    if start < 1 || start as u128 > haystack.len() as u128 + 1 {
+        return Err(RuntimeError::Bsl(format!(
+            "{INVALID_PARAMETER}: начальная позиция {start}"
+        )));
+    }
+    if occurrence == 0 {
+        return Err(RuntimeError::Bsl(format!(
+            "{INVALID_PARAMETER}: номер вхождения 0"
+        )));
+    }
+    if occurrence < 0 {
+        return Ok(Value::int(0));
+    }
+    if needle.is_empty() {
+        let position = if direction == 0 {
+            let target = start as i128 + occurrence as i128 - 1;
+            if target <= haystack.len() as i128 + 1 {
+                target
+            } else {
+                0
+            }
+        } else {
+            let target = start as i128 - occurrence as i128 + 1;
+            if target >= 1 {
+                target
+            } else {
+                0
+            }
+        };
+        return Ok(Value::int(position as i64));
+    }
+    if needle.len() > haystack.len() {
+        return Ok(Value::int(0));
+    }
+    let last_match_start = haystack.len() - needle.len() + 1;
+    let mut remaining = occurrence;
+    if direction == 0 {
+        let first = start as usize;
+        if first > last_match_start {
+            return Ok(Value::int(0));
+        }
+        for position in first..=last_match_start {
+            let offset = position - 1;
+            if &haystack[offset..offset + needle.len()] == needle.as_slice() {
+                remaining -= 1;
+                if remaining == 0 {
+                    return Ok(Value::int(position as i64));
+                }
+            }
+        }
+    } else {
+        let mut position = (start as usize).min(last_match_start);
+        while position >= 1 {
+            let offset = position - 1;
+            if &haystack[offset..offset + needle.len()] == needle.as_slice() {
+                remaining -= 1;
+                if remaining == 0 {
+                    return Ok(Value::int(position as i64));
+                }
+            }
+            position -= 1;
+        }
+    }
+    Ok(Value::int(0))
+}
+
+fn substring(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
+    expect_args(name, args, 3, 3)?;
+    let source = units_or_empty(&rt.heap, args[0])?;
+    let position = integer_arg(&rt.heap, args[1], "начальная позиция")?;
+    let requested_length = integer_arg(&rt.heap, args[2], "длина")?;
+    if position < 1 || position as u128 > source.len() as u128 {
+        return Err(RuntimeError::Bsl(format!(
+            "{INVALID_PARAMETER}: начальная позиция {position}"
+        )));
+    }
+    let start = (position - 1) as usize;
+    let available = source.len() - start;
+    let take = if requested_length <= 0 {
+        0
+    } else {
+        usize::try_from(requested_length)
+            .unwrap_or(usize::MAX)
+            .min(available)
+    };
+    Ok(rt.alloc_string_utf16(source[start..start + take].to_vec()))
+}
+
+fn localize(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
+    expect_args(name, args, 1, 2)?;
+    let entries = match args[0].tag() {
+        ValueTag::Str => {
+            let template = ops::decode_string(&rt.heap, args[0])?;
+            parse_localized(&template)?
+        }
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => Vec::new(),
+        _ => {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Строка",
+                actual: ops::type_name(&rt.heap, args[0]),
+            })
+        }
+    };
+    let requested = if args.len() < 2 {
+        None
+    } else {
+        match args[1].tag() {
+            ValueTag::Str => Some(ops::decode_string(&rt.heap, args[1])?),
+            ValueTag::Undefined | ValueTag::Omitted => None,
+            ValueTag::Null => Some(String::new()),
+            _ => {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "Строка",
+                    actual: ops::type_name(&rt.heap, args[1]),
+                })
+            }
+        }
+    };
+    let value = match requested {
+        None => entries
+            .first()
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default(),
+        Some(language) => {
+            let key = language.trim().to_lowercase();
+            entries
+                .iter()
+                .find(|(entry_language, _)| entry_language.to_lowercase() == key)
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default()
+        }
+    };
+    Ok(rt.alloc_string(&value))
+}
+
+fn parse_localized(template: &str) -> Result<Vec<(String, String)>, RuntimeError> {
+    let mut entries = Vec::new();
+    let mut rest = template.trim();
+    while !rest.is_empty() {
+        if let Some(stripped) = rest.strip_prefix(';') {
+            rest = stripped.trim_start();
+            continue;
+        }
+        let Some(equal) = rest.find('=') else {
+            return Err(localized_error());
+        };
+        let language = rest[..equal].trim();
+        if language.is_empty() {
+            return Err(localized_error());
+        }
+        rest = rest[equal + 1..].trim_start();
+        let Some(after_quote) = rest.strip_prefix('\'') else {
+            return Err(localized_error());
+        };
+        let mut value = String::new();
+        let mut chars = after_quote.char_indices().peekable();
+        let mut end = None;
+        while let Some((index, ch)) = chars.next() {
+            if ch == '\'' {
+                if matches!(chars.peek(), Some((_, '\''))) {
+                    chars.next();
+                    value.push('\'');
+                } else {
+                    end = Some(index + ch.len_utf8());
+                    break;
+                }
+            } else {
+                value.push(ch);
+            }
+        }
+        let Some(end) = end else {
+            return Err(localized_error());
+        };
+        entries.push((language.to_string(), value));
+        rest = after_quote[end..].trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        let Some(stripped) = rest.strip_prefix(';') else {
+            return Err(localized_error());
+        };
+        rest = stripped.trim_start();
+    }
+    Ok(entries)
+}
+
+fn localized_error() -> RuntimeError {
+    RuntimeError::Bsl(format!(
+        "{INVALID_PARAMETER}: недопустимый формат локализованной строки"
+    ))
+}

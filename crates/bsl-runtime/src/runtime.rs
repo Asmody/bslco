@@ -452,6 +452,12 @@ impl Runtime {
 
     pub fn call_builtin(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
         let args = self.deref_args(args)?;
+        if let Some(result) = crate::bitwise::call_builtin(self, name, &args) {
+            return result;
+        }
+        if let Some(result) = crate::strings::call_builtin(self, name, &args) {
+            return result;
+        }
         match name.to_lowercase().as_str() {
             "тип" => {
                 let arg = single_builtin_arg(name, &args)?;
