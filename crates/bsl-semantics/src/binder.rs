@@ -111,8 +111,10 @@ impl<'a> Binder<'a> {
         let module_scope = HashMap::new();
         let body = self.bind_statements(&ast.body, &module_scope);
         let imports = self.context.imports.clone();
+        let module_objects = self.context.module_objects.clone();
         HirModule {
             imports,
+            module_objects,
             vars,
             methods,
             body,

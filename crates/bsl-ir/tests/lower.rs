@@ -287,6 +287,7 @@ fn lower_invalid_assignment_target_skips_rhs() {
     let span = Span::new(SourceId(0), 0, 1);
     let hir = HirModule {
         imports: vec![],
+        module_objects: std::collections::HashMap::new(),
         vars: vec![],
         methods: vec![],
         body: vec![HirStmt::Assign {

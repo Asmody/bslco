@@ -132,6 +132,7 @@ pub(crate) fn compile_source_unit(
         exports,
         symbol_functions,
         global_symbols,
+        module_objects: std::collections::HashMap::new(),
     };
     Ok(CompiledUnit {
         modules: vec![module],

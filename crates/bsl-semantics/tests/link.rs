@@ -384,6 +384,81 @@ fn imported_method_arg_modes_follow_param_by_value() {
 }
 
 #[test]
+fn directory_import_exposes_each_module_stem_to_importer() {
+    let dir = temp_dir("directory_objects");
+    let entry = dir.join("pkg/src/Тесты/Тест.os");
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    fs::write(
+        &entry,
+        "#Использовать \"..\"\n\
+         Процедура Проверка()\n\
+             Модуль.Тест();\n\
+         КонецПроцедуры",
+    )
+    .unwrap();
+    let module_path = dir.join("pkg/src/Модули/Модуль.os");
+    fs::create_dir_all(module_path.parent().unwrap()).unwrap();
+    fs::write(
+        &module_path,
+        "Функция Тест() Экспорт\n\
+             Возврат 1;\n\
+         КонецФункции",
+    )
+    .unwrap();
+    let other_path = dir.join("pkg/src/Модули/Другой.os");
+    fs::write(
+        &other_path,
+        "Функция Другой() Экспорт\n\
+             Возврат 2;\n\
+         КонецФункции",
+    )
+    .unwrap();
+    let graph = ModuleLoader::new(Vec::new()).load(&entry).unwrap();
+    assert!(graph.diagnostics.is_empty(), "{:?}", graph.diagnostics);
+    let program = bind_graph(&graph, &ContextRegistry::new());
+    assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+    let importer_loaded = graph
+        .modules
+        .iter()
+        .find(|m| m.path == entry.canonicalize().unwrap())
+        .unwrap();
+    let importer = &program.modules[importer_loaded.id as usize];
+    let module_id = graph
+        .modules
+        .iter()
+        .find(|m| m.path.file_stem().is_some_and(|stem| stem == "Модуль"))
+        .unwrap()
+        .id;
+    let other_id = graph
+        .modules
+        .iter()
+        .find(|m| m.path.file_stem().is_some_and(|stem| stem == "Другой"))
+        .unwrap()
+        .id;
+    assert_eq!(importer.module_objects.get("модуль"), Some(&module_id));
+    assert_eq!(importer.module_objects.get("другой"), Some(&other_id));
+    let method = importer
+        .methods
+        .iter()
+        .find(|m| m.name == "Проверка")
+        .expect("method Проверка");
+    match &method.body[0] {
+        bsl_semantics::HirStmt::Expr {
+            expr: HirExpr::Call {
+                target: HirCallTarget::ImportedMethod { module, name, .. },
+                ..
+            },
+            ..
+        } => {
+            assert_eq!(*module, module_id);
+            assert_eq!(name, "Тест");
+        }
+        other => panic!("expected imported method call, got {other:?}"),
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn imported_var_argument_is_by_value() {
     let dir = temp_dir("byref_imported_var");
     let program = bind_two(

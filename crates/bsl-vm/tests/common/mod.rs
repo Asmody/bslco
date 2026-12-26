@@ -76,6 +76,9 @@ pub fn temp_dir(name: &str) -> PathBuf {
 
 pub fn write_file(dir: &Path, name: &str, content: &str) -> PathBuf {
     let path = dir.join(name);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
     fs::write(&path, content).unwrap();
     path
 }
@@ -120,7 +123,9 @@ fn build_vm_internal(files: &[(&str, &str)], keep_dir: bool) -> (Vm, PathBuf) {
     for module in &graph.modules {
         program.set_module_path(module.id, module.path.clone());
     }
-    let mut vm = Vm::new(program, Runtime::new());
+    let mut runtime = Runtime::new();
+    runtime.install_standard_globals();
+    let mut vm = Vm::new(program, runtime);
     vm.set_registry(registry);
     if !keep_dir {
         let _ = fs::remove_dir_all(&dir);

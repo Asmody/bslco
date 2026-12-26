@@ -28,6 +28,7 @@ pub struct VmModule {
     pub exports: Vec<VmExport>,
     pub symbol_functions: HashMap<SymbolId, FuncId>,
     pub global_symbols: HashMap<SymbolId, GlobalId>,
+    pub module_objects: HashMap<String, ModuleId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -138,6 +139,11 @@ impl VmProgram {
                 exports,
                 symbol_functions,
                 global_symbols,
+                module_objects: program
+                    .modules
+                    .get(index)
+                    .map(|module| module.module_objects.clone())
+                    .unwrap_or_default(),
             });
         }
         let module_paths = vec![None; modules.len()];

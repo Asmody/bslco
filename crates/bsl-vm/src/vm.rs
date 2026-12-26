@@ -2255,6 +2255,9 @@ impl Vm {
                 )));
             }
             remap_bytecode_module_ids(&mut module.bytecode, base);
+            for module_id in module.module_objects.values_mut() {
+                *module_id += base;
+            }
             let global_count = module.bytecode.globals.len();
             let new_id = self.program.push_dynamic_module(module);
             self.globals.push(vec![

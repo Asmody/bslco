@@ -89,10 +89,16 @@ pub fn bind_graph(graph: &ModuleGraph, registry: &ContextRegistry) -> LinkedProg
                 target,
                 span: import.span,
             });
-            if let Some(module_id) = target {
-                if let Some(export_module) = exports_by_id.get(&module_id) {
-                    if !export_module.name.eq_ignore_ascii_case("package-loader") {
-                        import_objects.insert(export_module.name.to_lowercase(), module_id);
+            if let Some(resolved) = resolved {
+                let module_ids = resolved
+                    .target
+                    .into_iter()
+                    .chain(resolved.extra_targets.iter().copied());
+                for module_id in module_ids {
+                    if let Some(export_module) = exports_by_id.get(&module_id) {
+                        if !export_module.name.eq_ignore_ascii_case("package-loader") {
+                            import_objects.insert(export_module.name.to_lowercase(), module_id);
+                        }
                     }
                 }
             }

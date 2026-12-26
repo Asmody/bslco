@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::module_graph::ModuleId;
 use crate::registry::{GlobalFunctionId, GlobalPropertyId, TypeId};
 use crate::symbols::{SymbolId, SymbolTable};
@@ -9,6 +11,7 @@ pub struct ExportId(pub u32);
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirModule {
     pub imports: Vec<HirImport>,
+    pub module_objects: HashMap<String, ModuleId>,
     pub vars: Vec<HirVar>,
     pub methods: Vec<HirMethod>,
     pub body: Vec<HirStmt>,

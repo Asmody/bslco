@@ -124,3 +124,158 @@ fn parse_diagnostics_from_imported_modules_are_aggregated_with_source_ids() {
     assert!(graph.modules.iter().any(|m| m.source.text.contains("Если А Тогда")));
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn directory_import_loads_all_os_files_recursively_sorted_and_skips_importer() {
+    let dir = temp_dir("dir_import");
+    let entry = write(
+        &dir,
+        "pkg/src/Тесты/Тест.os",
+        "#Использовать \"..\"\n\
+         Функция Тест() Экспорт\n\
+             Возврат 1;\n\
+         КонецФункции",
+    );
+    write(
+        &dir,
+        "pkg/src/Модули/Модуль.os",
+        "Функция Тест() Экспорт\n\
+             Возврат 1;\n\
+         КонецФункции",
+    );
+    write(
+        &dir,
+        "pkg/src/Модули/Вложенный/Ещё.os",
+        "Функция Ещё() Экспорт\n\
+             Возврат 2;\n\
+         КонецФункции",
+    );
+    let graph = ModuleLoader::new(Vec::new()).load(&entry).unwrap();
+    assert_eq!(graph.modules.len(), 3);
+    assert!(graph.diagnostics.is_empty(), "{:?}", graph.diagnostics);
+    let importer = graph
+        .modules
+        .iter()
+        .find(|m| m.path == entry.canonicalize().unwrap())
+        .unwrap();
+    assert_eq!(importer.imports.len(), 1);
+    let resolved = &importer.imports[0];
+    assert_eq!(resolved.path, "..");
+    let mut targets = Vec::new();
+    if let Some(target) = resolved.target {
+        targets.push(target);
+    }
+    targets.extend(resolved.extra_targets.iter().copied());
+    assert_eq!(targets.len(), 2);
+    assert!(!targets.contains(&importer.id));
+    let mut expected: Vec<_> = graph
+        .modules
+        .iter()
+        .filter(|m| m.id != importer.id)
+        .map(|m| (m.path.clone(), m.id))
+        .collect();
+    expected.sort_by(|a, b| a.0.cmp(&b.0));
+    let expected_ids: Vec<_> = expected.into_iter().map(|(_, id)| id).collect();
+    assert_eq!(targets, expected_ids);
+    assert_eq!(graph.order.len(), 3);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn directory_import_includes_already_loaded_modules_without_duplicate_diagnostics() {
+    let dir = temp_dir("dir_import_loaded");
+    let entry = write(
+        &dir,
+        "pkg/src/Тесты/Тест.os",
+        "#Использовать \"../Модули/Модуль\"\n\
+         #Использовать \"..\"",
+    );
+    write(
+        &dir,
+        "pkg/src/Модули/Модуль.os",
+        "Функция Тест() Экспорт\n\
+             Возврат 1;\n\
+         КонецФункции",
+    );
+    write(
+        &dir,
+        "pkg/src/Модули/Другой.os",
+        "Функция Другой() Экспорт\n\
+             Возврат 2;\n\
+         КонецФункции",
+    );
+    let graph = ModuleLoader::new(Vec::new()).load(&entry).unwrap();
+    assert_eq!(graph.modules.len(), 3);
+    assert!(graph.diagnostics.is_empty(), "{:?}", graph.diagnostics);
+    let importer = graph
+        .modules
+        .iter()
+        .find(|m| m.path == entry.canonicalize().unwrap())
+        .unwrap();
+    let loaded_by_file = importer.imports[0].target.expect("file import target");
+    let resolved = &importer.imports[1];
+    let mut targets = Vec::new();
+    if let Some(target) = resolved.target {
+        targets.push(target);
+    }
+    targets.extend(resolved.extra_targets.iter().copied());
+    assert_eq!(targets.len(), 2);
+    assert!(targets.contains(&loaded_by_file), "{targets:?}");
+    let unique: std::collections::HashSet<_> = targets.iter().copied().collect();
+    assert_eq!(unique.len(), targets.len());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn nested_directory_import_does_not_recurse_or_report_cycle() {
+    let dir = temp_dir("dir_import_nested");
+    let entry = write(&dir, "pkg/src/Тесты/Тест.os", "#Использовать \"..\"");
+    write(
+        &dir,
+        "pkg/src/Модули/Модуль.os",
+        "#Использовать \"..\"\n\
+         Функция Тест() Экспорт\n\
+             Возврат 1;\n\
+         КонецФункции",
+    );
+    write(
+        &dir,
+        "pkg/src/Модули/Другой.os",
+        "Функция Другой() Экспорт\n\
+             Возврат 2;\n\
+         КонецФункции",
+    );
+    let graph = ModuleLoader::new(Vec::new()).load(&entry).unwrap();
+    assert_eq!(graph.modules.len(), 3);
+    assert!(errors(&graph).is_empty(), "{:?}", graph.diagnostics);
+    assert_eq!(graph.order.len(), 3);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn package_loader_directory_still_loads_package_loader_file() {
+    let dir = temp_dir("pkg_loader");
+    let entry = write(&dir, "main.os", "#Использовать mylib");
+    write(&dir, "mylib/package-loader.os", "Перем Модуль Экспорт;");
+    write(&dir, "mylib/extra.os", "Перем Лишний Экспорт;");
+    let graph = ModuleLoader::new(Vec::new()).load(&entry).unwrap();
+    assert!(graph.diagnostics.is_empty(), "{:?}", graph.diagnostics);
+    assert_eq!(graph.modules.len(), 2);
+    let main = graph
+        .modules
+        .iter()
+        .find(|m| m.path.file_name().unwrap() == "main.os")
+        .unwrap();
+    let loader = graph
+        .modules
+        .iter()
+        .find(|m| {
+            m.path
+                .ends_with(std::path::Path::new("mylib").join("package-loader.os"))
+        })
+        .unwrap();
+    assert_eq!(main.imports[0].target, Some(loader.id));
+    assert!(main.imports[0].extra_targets.is_empty());
+    assert!(!graph.modules.iter().any(|m| m.path.file_name().unwrap() == "extra.os"));
+    let _ = fs::remove_dir_all(dir);
+}
