@@ -186,8 +186,11 @@ pub fn type_name(heap: &Heap, value: Value) -> String {
             };
             match heap.get(id) {
                 Ok(HeapObject::Array(_)) => "Массив".to_string(),
+                Ok(HeapObject::FixedArray(_)) => "ФиксированныйМассив".to_string(),
                 Ok(HeapObject::Structure(_)) => "Структура".to_string(),
+                Ok(HeapObject::FixedStructure(_)) => "ФиксированнаяСтруктура".to_string(),
                 Ok(HeapObject::Map(_)) => "Соответствие".to_string(),
+                Ok(HeapObject::FixedMap(_)) => "ФиксированноеСоответствие".to_string(),
                 Ok(HeapObject::Host { type_name, .. }) => type_name.clone(),
                 Ok(HeapObject::Type { .. }) => "Тип".to_string(),
                 Ok(HeapObject::Script { .. }) => "Сценарий".to_string(),
@@ -228,8 +231,13 @@ pub fn value_to_string(heap: &Heap, value: Value) -> Result<String, RuntimeError
             let id = value.as_obj().ok_or(RuntimeError::InvalidHandle)?;
             match heap.get(id)? {
                 HeapObject::Array(_) => Ok("Массив".to_string()),
+                HeapObject::FixedArray(_) => Ok("ФиксированныйМассив".to_string()),
                 HeapObject::Structure(_) => Ok("Структура".to_string()),
+                HeapObject::FixedStructure(_) => {
+                    Ok("ФиксированнаяСтруктура".to_string())
+                }
                 HeapObject::Map(_) => Ok("Соответствие".to_string()),
+                HeapObject::FixedMap(_) => Ok("ФиксированноеСоответствие".to_string()),
                 HeapObject::Host { type_name, .. } => Ok(type_name.clone()),
                 HeapObject::Type { name } => Ok(canonical_type_name(name)),
                 HeapObject::Script { .. } => Ok("Сценарий".to_string()),

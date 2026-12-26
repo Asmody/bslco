@@ -208,29 +208,22 @@ impl Runtime {
                 })
             }
         };
-        enum MemberKind {
-            Array,
-            Structure,
-            Map,
-            Host(HostId),
-            Other,
-        }
-        let kind = match self.heap.get(object_id)? {
-            HeapObject::Array(_) => MemberKind::Array,
-            HeapObject::Structure(_) => MemberKind::Structure,
-            HeapObject::Map(_) => MemberKind::Map,
-            HeapObject::Host { id, .. } => MemberKind::Host(*id),
-            _ => MemberKind::Other,
-        };
-        match kind {
-            MemberKind::Array => {
+        match classify_object(&self.heap, object_id)? {
+            ObjectKind::Array => {
                 if collections::is_array_method(name) {
                     Ok(self.make_bound_method(object, name))
                 } else {
                     Err(RuntimeError::UnknownMember(name.to_string()))
                 }
             }
-            MemberKind::Structure => {
+            ObjectKind::FixedArray => {
+                if collections::is_fixed_array_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::Structure => {
                 if let Some(value) = collections::structure_get_field(&self.heap, object_id, name)? {
                     return Ok(value);
                 }
@@ -240,14 +233,33 @@ impl Runtime {
                     Err(RuntimeError::UnknownMember(name.to_string()))
                 }
             }
-            MemberKind::Map => {
+            ObjectKind::FixedStructure => {
+                if let Some(value) =
+                    collections::fixed_structure_get_field(&self.heap, object_id, name)?
+                {
+                    return Ok(value);
+                }
+                if collections::is_fixed_structure_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::Map => {
                 if collections::is_map_method(name) {
                     Ok(self.make_bound_method(object, name))
                 } else {
                     Err(RuntimeError::UnknownMember(name.to_string()))
                 }
             }
-            MemberKind::Host(host_id) => {
+            ObjectKind::FixedMap => {
+                if collections::is_fixed_map_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::Host(host_id) => {
                 let found = {
                     let Runtime { heap, hosts, .. } = self;
                     let host = hosts.get_mut(host_id as usize).ok_or_else(|| {
@@ -261,7 +273,7 @@ impl Runtime {
                     Ok(self.make_bound_method(object, name))
                 }
             }
-            MemberKind::Other => Err(RuntimeError::UnknownMember(name.to_string())),
+            ObjectKind::Other => Err(RuntimeError::UnknownMember(name.to_string())),
         }
     }
 
@@ -280,28 +292,23 @@ impl Runtime {
                 })
             }
         };
-        enum SetKind {
-            Structure,
-            Host(HostId),
-            Other,
-        }
-        let kind = match self.heap.get(object_id)? {
-            HeapObject::Structure(_) => SetKind::Structure,
-            HeapObject::Host { id, .. } => SetKind::Host(*id),
-            _ => SetKind::Other,
-        };
-        match kind {
-            SetKind::Structure => {
+        match classify_object(&self.heap, object_id)? {
+            ObjectKind::Structure => {
                 collections::structure_set_field(&mut self.heap, object_id, name, value)
             }
-            SetKind::Host(host_id) => {
+            ObjectKind::FixedStructure => Err(collections::read_only_error()),
+            ObjectKind::Host(host_id) => {
                 let Runtime { heap, hosts, .. } = self;
                 let host = hosts.get_mut(host_id as usize).ok_or_else(|| {
                     RuntimeError::Host(format!("Внешний объект {host_id} не найден"))
                 })?;
                 host.set_member(heap, name, value)
             }
-            SetKind::Other => Err(RuntimeError::TypeMismatch {
+            ObjectKind::Array
+            | ObjectKind::FixedArray
+            | ObjectKind::Map
+            | ObjectKind::FixedMap
+            | ObjectKind::Other => Err(RuntimeError::TypeMismatch {
                 expected: "Структура",
                 actual: ops::type_name(&self.heap, object),
             }),
@@ -321,30 +328,28 @@ impl Runtime {
             }
             ValueTag::Obj => {
                 let object_id = object.as_obj().ok_or(RuntimeError::InvalidHandle)?;
-                enum IndexKind {
-                    Array,
-                    Structure,
-                    Map,
-                    Other,
-                }
-                let kind = match self.heap.get(object_id)? {
-                    HeapObject::Array(_) => IndexKind::Array,
-                    HeapObject::Structure(_) => IndexKind::Structure,
-                    HeapObject::Map(_) => IndexKind::Map,
-                    _ => IndexKind::Other,
-                };
-                match kind {
-                    IndexKind::Array => {
+                match classify_object(&self.heap, object_id)? {
+                    ObjectKind::Array | ObjectKind::FixedArray => {
                         collections::array_index_get(&self.heap, object_id, index)
                     }
-                    IndexKind::Structure => {
+                    ObjectKind::Structure => {
                         let key = ops::decode_string(&self.heap, index)?;
                         Ok(collections::structure_get_field(&self.heap, object_id, &key)?
                             .unwrap_or(Value::undefined()))
                     }
-                    IndexKind::Map => Ok(collections::map_find(&self.heap, object_id, index)?
+                    ObjectKind::FixedStructure => {
+                        let key = ops::decode_string(&self.heap, index)?;
+                        Ok(
+                            collections::fixed_structure_get_field(&self.heap, object_id, &key)?
+                                .unwrap_or(Value::undefined()),
+                        )
+                    }
+                    ObjectKind::Map => Ok(collections::map_find(&self.heap, object_id, index)?
                         .unwrap_or(Value::undefined())),
-                    IndexKind::Other => Err(RuntimeError::TypeMismatch {
+                    ObjectKind::FixedMap => {
+                        collections::fixed_map_index_get(&self.heap, object_id, index)
+                    }
+                    ObjectKind::Host(_) | ObjectKind::Other => Err(RuntimeError::TypeMismatch {
                         expected: "Массив, Структура или Соответствие",
                         actual: ops::type_name(&self.heap, object),
                     }),
@@ -369,28 +374,19 @@ impl Runtime {
             )),
             ValueTag::Obj => {
                 let object_id = object.as_obj().ok_or(RuntimeError::InvalidHandle)?;
-                enum IndexKind {
-                    Array,
-                    Structure,
-                    Map,
-                    Other,
-                }
-                let kind = match self.heap.get(object_id)? {
-                    HeapObject::Array(_) => IndexKind::Array,
-                    HeapObject::Structure(_) => IndexKind::Structure,
-                    HeapObject::Map(_) => IndexKind::Map,
-                    _ => IndexKind::Other,
-                };
-                match kind {
-                    IndexKind::Array => {
+                match classify_object(&self.heap, object_id)? {
+                    ObjectKind::Array | ObjectKind::FixedArray => {
                         collections::array_index_set(&mut self.heap, object_id, index, value)
                     }
-                    IndexKind::Structure => {
+                    ObjectKind::Structure => {
                         let key = ops::decode_string(&self.heap, index)?;
                         collections::structure_set_field(&mut self.heap, object_id, &key, value)
                     }
-                    IndexKind::Map => collections::map_set(&mut self.heap, object_id, index, value),
-                    IndexKind::Other => Err(RuntimeError::TypeMismatch {
+                    ObjectKind::FixedStructure => Err(collections::read_only_error()),
+                    ObjectKind::Map | ObjectKind::FixedMap => {
+                        collections::map_set(&mut self.heap, object_id, index, value)
+                    }
+                    ObjectKind::Host(_) | ObjectKind::Other => Err(RuntimeError::TypeMismatch {
                         expected: "Массив, Структура или Соответствие",
                         actual: ops::type_name(&self.heap, object),
                     }),
@@ -418,25 +414,22 @@ impl Runtime {
                 })
             }
         };
-        enum CallKind {
-            Array,
-            Structure,
-            Map,
-            Host(HostId),
-            Other,
-        }
-        let kind = match self.heap.get(object_id)? {
-            HeapObject::Array(_) => CallKind::Array,
-            HeapObject::Structure(_) => CallKind::Structure,
-            HeapObject::Map(_) => CallKind::Map,
-            HeapObject::Host { id, .. } => CallKind::Host(*id),
-            _ => CallKind::Other,
-        };
-        match kind {
-            CallKind::Array => collections::call_array_method(self, object_id, name, args),
-            CallKind::Structure => collections::call_structure_method(self, object_id, name, args),
-            CallKind::Map => collections::call_map_method(self, object_id, name, args),
-            CallKind::Host(host_id) => {
+        match classify_object(&self.heap, object_id)? {
+            ObjectKind::Array => collections::call_array_method(self, object_id, name, args),
+            ObjectKind::FixedArray => {
+                collections::call_fixed_array_method(self, object_id, name, args)
+            }
+            ObjectKind::Structure => {
+                collections::call_structure_method(self, object_id, name, args)
+            }
+            ObjectKind::FixedStructure => {
+                collections::call_fixed_structure_method(self, object_id, name, args)
+            }
+            ObjectKind::Map => collections::call_map_method(self, object_id, name, args),
+            ObjectKind::FixedMap => {
+                collections::call_fixed_map_method(self, object_id, name, args)
+            }
+            ObjectKind::Host(host_id) => {
                 let deref_args = self.deref_args(args)?;
                 let (result, spawned) = {
                     let Runtime { heap, hosts, .. } = self;
@@ -453,7 +446,7 @@ impl Runtime {
                     Ok(result)
                 }
             }
-            CallKind::Other => Err(RuntimeError::UnknownMethod(name.to_string())),
+            ObjectKind::Other => Err(RuntimeError::UnknownMethod(name.to_string())),
         }
     }
 
@@ -521,6 +514,19 @@ impl Runtime {
                 }
                 Ok(self.alloc_error_info(""))
             }
+            "заполнитьзначениясвойств" => {
+                if args.len() < 2 {
+                    return Err(RuntimeError::InsufficientArguments(name.to_string()));
+                }
+                if args.len() > 2 {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "2 аргумента",
+                        actual: args.len().to_string(),
+                    });
+                }
+                collections::fill_properties(&mut self.heap, args[0], args[1])?;
+                Ok(Value::undefined())
+            }
             _ => Err(RuntimeError::UnknownMethod(name.to_string())),
         }
     }
@@ -561,16 +567,30 @@ impl Runtime {
             RefTarget::Member { object, name } => match object.tag() {
                 ValueTag::Obj => {
                     let object_id = object.as_obj().ok_or(RuntimeError::InvalidHandle)?;
-                    match self.heap.get(object_id)? {
-                        HeapObject::Structure(_) => {
+                    match classify_object(&self.heap, object_id)? {
+                        ObjectKind::Structure => {
                             collections::structure_get_field(&self.heap, object_id, &name)?
                                 .ok_or_else(|| RuntimeError::UnknownMember(name.clone()))
                         }
-                        HeapObject::Host { .. } => Err(RuntimeError::Unsupported(
+                        ObjectKind::FixedStructure => {
+                            collections::fixed_structure_get_field(
+                                &self.heap,
+                                object_id,
+                                &name,
+                            )?
+                            .ok_or_else(|| RuntimeError::UnknownMember(name.clone()))
+                        }
+                        ObjectKind::Host(_) => Err(RuntimeError::Unsupported(
                             "Чтение свойства внешнего объекта по ссылке не поддерживается"
                                 .to_string(),
                         )),
-                        _ => Err(RuntimeError::UnknownMember(name.clone())),
+                        ObjectKind::Array
+                        | ObjectKind::FixedArray
+                        | ObjectKind::Map
+                        | ObjectKind::FixedMap
+                        | ObjectKind::Other => {
+                            Err(RuntimeError::UnknownMember(name.clone()))
+                        }
                     }
                 }
                 _ => Err(RuntimeError::TypeMismatch {
@@ -581,25 +601,39 @@ impl Runtime {
             RefTarget::Index { object, index } => match object.tag() {
                 ValueTag::Obj => {
                     let object_id = object.as_obj().ok_or(RuntimeError::InvalidHandle)?;
-                    match self.heap.get(object_id)? {
-                        HeapObject::Array(_) => {
+                    match classify_object(&self.heap, object_id)? {
+                        ObjectKind::Array | ObjectKind::FixedArray => {
                             collections::array_index_get(&self.heap, object_id, index)
                         }
-                        HeapObject::Structure(_) => {
+                        ObjectKind::Structure => {
                             let key = ops::decode_string(&self.heap, index)?;
                             Ok(
                                 collections::structure_get_field(&self.heap, object_id, &key)?
                                     .unwrap_or(Value::undefined()),
                             )
                         }
-                        HeapObject::Map(_) => {
+                        ObjectKind::FixedStructure => {
+                            let key = ops::decode_string(&self.heap, index)?;
+                            Ok(collections::fixed_structure_get_field(
+                                &self.heap,
+                                object_id,
+                                &key,
+                            )?
+                            .unwrap_or(Value::undefined()))
+                        }
+                        ObjectKind::Map => {
                             Ok(collections::map_find(&self.heap, object_id, index)?
                                 .unwrap_or(Value::undefined()))
                         }
-                        _ => Err(RuntimeError::TypeMismatch {
-                            expected: "Массив, Структура или Соответствие",
-                            actual: ops::type_name(&self.heap, object),
-                        }),
+                        ObjectKind::FixedMap => {
+                            collections::fixed_map_index_get(&self.heap, object_id, index)
+                        }
+                        ObjectKind::Host(_) | ObjectKind::Other => {
+                            Err(RuntimeError::TypeMismatch {
+                                expected: "Массив, Структура или Соответствие",
+                                actual: ops::type_name(&self.heap, object),
+                            })
+                        }
                     }
                 }
                 ValueTag::Str => Err(RuntimeError::Unsupported(
@@ -653,12 +687,74 @@ impl Runtime {
     }
 
     pub fn new_object(&mut self, type_name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+        let args = self.deref_args(args)?;
         match type_name.to_lowercase().as_str() {
-            "массив" | "array" => self.new_array_object(args),
-            "структура" | "structure" => Ok(self.alloc_structure()),
-            "соответствие" | "map" => Ok(self.alloc_map()),
+            "массив" | "array" => self.new_array_object(&args),
+            "фиксированныймассив" | "fixedarray" => self.new_fixed_array_object(&args),
+            "структура" | "structure" => {
+                let fields = self.structure_fields_from_args(&args, false)?;
+                let id = self.heap.alloc(HeapObject::Structure(fields));
+                Ok(Value::obj(id))
+            }
+            "фиксированнаяструктура" | "fixedstructure" => {
+                let fields = self.structure_fields_from_args(&args, true)?;
+                let id = self.heap.alloc(HeapObject::FixedStructure(fields));
+                Ok(Value::obj(id))
+            }
+            "соответствие" | "map" => self.new_map_object(&args),
+            "фиксированноесоответствие" | "fixedmap" => self.new_fixed_map_object(&args),
             "уникальныйидентификатор" | "uuid" => Ok(self.new_uuid()),
             _ => Err(RuntimeError::UnknownType(type_name.to_string())),
+        }
+    }
+
+    fn structure_fields_from_args(
+        &self,
+        args: &[Value],
+        fixed: bool,
+    ) -> Result<Vec<(String, Value)>, RuntimeError> {
+        if args.is_empty() {
+            return Ok(Vec::new());
+        }
+        let first = args[0];
+        let label = if fixed {
+            "ФиксированнойСтруктуры"
+        } else {
+            "Структуры"
+        };
+        match first.tag() {
+            ValueTag::Str => {
+                let text = ops::decode_string(&self.heap, first)?;
+                let keys = collections::parse_structure_keys(&text)?;
+                let provided = &args[1..];
+                let mut fields = Vec::with_capacity(keys.len());
+                for (position, key) in keys.into_iter().enumerate() {
+                    let value = provided
+                        .get(position)
+                        .copied()
+                        .unwrap_or(Value::undefined());
+                    let value = if value.tag() == ValueTag::Omitted {
+                        Value::undefined()
+                    } else {
+                        value
+                    };
+                    fields.push((key, value));
+                }
+                Ok(fields)
+            }
+            ValueTag::Obj => {
+                let id = first.as_obj().ok_or(RuntimeError::InvalidHandle)?;
+                let snapshot = match self.heap.get(id)? {
+                    HeapObject::Structure(fields) if fixed => Some(fields.clone()),
+                    HeapObject::FixedStructure(fields) if !fixed => Some(fields.clone()),
+                    _ => None,
+                };
+                match snapshot {
+                    Some(fields) => Ok(fields),
+                    None => Err(constructor_type_error(&self.heap, label, first)),
+                }
+            }
+            _ => Err(constructor_type_error(&self.heap, label, first)),
         }
     }
 
@@ -680,6 +776,79 @@ impl Runtime {
         Ok(self.alloc_array_dimensions(&dimensions))
     }
 
+    fn new_fixed_array_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            let id = self.heap.alloc(HeapObject::FixedArray(Vec::new()));
+            return Ok(Value::obj(id));
+        }
+        if args.len() > 1 {
+            return Err(RuntimeError::Bsl(
+                "Недопустимое количество аргументов конструктора ФиксированногоМассива"
+                    .to_string(),
+            ));
+        }
+        let items = match self.array_snapshot(args[0])? {
+            Some(items) => items,
+            None => {
+                return Err(constructor_type_error(
+                    &self.heap,
+                    "ФиксированногоМассива",
+                    args[0],
+                ))
+            }
+        };
+        let id = self.heap.alloc(HeapObject::FixedArray(items));
+        Ok(Value::obj(id))
+    }
+
+    fn new_map_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Ok(self.alloc_map());
+        }
+        if args.len() > 1 {
+            return Err(RuntimeError::Bsl(
+                "Недопустимое количество аргументов конструктора Соответствия".to_string(),
+            ));
+        }
+        let entries = match self.map_snapshot(args[0])? {
+            Some(entries) => entries,
+            None => {
+                return Err(constructor_type_error(
+                    &self.heap,
+                    "Соответствия",
+                    args[0],
+                ))
+            }
+        };
+        let id = self.heap.alloc(HeapObject::Map(entries));
+        Ok(Value::obj(id))
+    }
+
+    fn new_fixed_map_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            let id = self.heap.alloc(HeapObject::FixedMap(Vec::new()));
+            return Ok(Value::obj(id));
+        }
+        if args.len() > 1 {
+            return Err(RuntimeError::Bsl(
+                "Недопустимое количество аргументов конструктора ФиксированногоСоответствия"
+                    .to_string(),
+            ));
+        }
+        let entries = match self.map_snapshot(args[0])? {
+            Some(entries) => entries,
+            None => {
+                return Err(constructor_type_error(
+                    &self.heap,
+                    "ФиксированногоСоответствия",
+                    args[0],
+                ))
+            }
+        };
+        let id = self.heap.alloc(HeapObject::FixedMap(entries));
+        Ok(Value::obj(id))
+    }
+
     fn array_snapshot(&self, value: Value) -> Result<Option<Vec<Value>>, RuntimeError> {
         if value.tag() != ValueTag::Obj {
             return Ok(None);
@@ -688,7 +857,24 @@ impl Runtime {
             return Ok(None);
         };
         match self.heap.get(id)? {
-            HeapObject::Array(items) => Ok(Some(items.clone())),
+            HeapObject::Array(items) | HeapObject::FixedArray(items) => {
+                Ok(Some(items.clone()))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn map_snapshot(&self, value: Value) -> Result<Option<Vec<(Value, Value)>>, RuntimeError> {
+        if value.tag() != ValueTag::Obj {
+            return Ok(None);
+        }
+        let Some(id) = value.as_obj() else {
+            return Ok(None);
+        };
+        match self.heap.get(id)? {
+            HeapObject::Map(entries) | HeapObject::FixedMap(entries) => {
+                Ok(Some(entries.clone()))
+            }
             _ => Ok(None),
         }
     }
@@ -711,8 +897,22 @@ impl Runtime {
             ValueTag::Obj => {
                 let object_id = collection.as_obj().ok_or(RuntimeError::InvalidHandle)?;
                 match self.heap.get(object_id)? {
-                    HeapObject::Array(items) => items.clone(),
-                    _ => {
+                    HeapObject::Array(items) | HeapObject::FixedArray(items) => items.clone(),
+                    HeapObject::Decimal(_)
+                    | HeapObject::String(_)
+                    | HeapObject::Structure(_)
+                    | HeapObject::FixedStructure(_)
+                    | HeapObject::Map(_)
+                    | HeapObject::FixedMap(_)
+                    | HeapObject::Ref(_)
+                    | HeapObject::BoundMethod { .. }
+                    | HeapObject::Callable(_)
+                    | HeapObject::Iterator(_)
+                    | HeapObject::ModuleRef(_)
+                    | HeapObject::Host { .. }
+                    | HeapObject::Type { .. }
+                    | HeapObject::Script { .. }
+                    | HeapObject::Uuid { .. } => {
                         return Err(RuntimeError::Unsupported(format!(
                             "Итератор не поддерживается для типа {}",
                             ops::type_name(&self.heap, collection)
@@ -812,6 +1012,47 @@ impl Runtime {
             }),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum ObjectKind {
+    Array,
+    FixedArray,
+    Structure,
+    FixedStructure,
+    Map,
+    FixedMap,
+    Host(HostId),
+    Other,
+}
+
+fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
+    Ok(match heap.get(id)? {
+        HeapObject::Array(_) => ObjectKind::Array,
+        HeapObject::FixedArray(_) => ObjectKind::FixedArray,
+        HeapObject::Structure(_) => ObjectKind::Structure,
+        HeapObject::FixedStructure(_) => ObjectKind::FixedStructure,
+        HeapObject::Map(_) => ObjectKind::Map,
+        HeapObject::FixedMap(_) => ObjectKind::FixedMap,
+        HeapObject::Host { id, .. } => ObjectKind::Host(*id),
+        HeapObject::Decimal(_)
+        | HeapObject::String(_)
+        | HeapObject::Ref(_)
+        | HeapObject::BoundMethod { .. }
+        | HeapObject::Callable(_)
+        | HeapObject::Iterator(_)
+        | HeapObject::ModuleRef(_)
+        | HeapObject::Type { .. }
+        | HeapObject::Script { .. }
+        | HeapObject::Uuid { .. } => ObjectKind::Other,
+    })
+}
+
+fn constructor_type_error(heap: &Heap, label: &str, value: Value) -> RuntimeError {
+    RuntimeError::Bsl(format!(
+        "Недопустимый тип параметра конструктора {label}: {}",
+        ops::type_name(heap, value)
+    ))
 }
 
 fn single_builtin_arg(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {

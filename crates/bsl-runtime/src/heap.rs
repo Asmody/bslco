@@ -29,8 +29,11 @@ pub enum HeapObject {
     Decimal(Decimal),
     String(Vec<u16>),
     Array(Vec<Value>),
+    FixedArray(Vec<Value>),
     Structure(Vec<(String, Value)>),
+    FixedStructure(Vec<(String, Value)>),
     Map(Vec<(Value, Value)>),
+    FixedMap(Vec<(Value, Value)>),
     Ref(RefTarget),
     BoundMethod { receiver: Value, name: String },
     Callable(CallableValue),
@@ -195,12 +198,28 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
                 push_value(*item);
             }
         }
+        HeapObject::FixedArray(items) => {
+            for item in items {
+                push_value(*item);
+            }
+        }
         HeapObject::Structure(fields) => {
             for (_, value) in fields {
                 push_value(*value);
             }
         }
+        HeapObject::FixedStructure(fields) => {
+            for (_, value) in fields {
+                push_value(*value);
+            }
+        }
         HeapObject::Map(entries) => {
+            for (key, value) in entries {
+                push_value(*key);
+                push_value(*value);
+            }
+        }
+        HeapObject::FixedMap(entries) => {
             for (key, value) in entries {
                 push_value(*key);
                 push_value(*value);
