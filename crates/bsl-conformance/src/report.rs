@@ -131,10 +131,12 @@ fn run_test_file_inner(path: &Path, gc_stress: bool) -> Result<TestReport, RunEr
                 test_failed = true;
             }
             Err(other) => {
+                crate::harness::cleanup_temp_files(&state);
                 state.borrow_mut().current_test = None;
                 return Err(RunError::Vm(other));
             }
         }
+        crate::harness::cleanup_temp_files(&state);
         state.borrow_mut().current_test = None;
         if test_failed {
             failed_tests += 1;

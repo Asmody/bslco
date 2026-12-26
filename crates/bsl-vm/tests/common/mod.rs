@@ -22,6 +22,8 @@ pub fn test_registry() -> ContextRegistry {
     registry.register_type("ДеревоЗначений", &[], true);
     registry.register_type("Рефлектор", &["Reflector"], true);
     registry.register_type("ЗаписьТекста", &["TextWriter"], true);
+    registry.register_type("ЧтениеТекста", &["TextReader"], true);
+    registry.register_type("СистемнаяИнформация", &["SystemInfo"], true);
     for name in [
         "ТипЗнч",
         "Тип",
@@ -131,6 +133,7 @@ pub fn test_registry() -> ContextRegistry {
     registry.register_global_property("Символы", &["Chars"]);
     registry.register_global_property("ДопустимыйЗнак", &[]);
     registry.register_global_property("ПростоПеречисление", &[]);
+    registry.register_global_property("КодировкаТекста", &[]);
     registry.register_global_function(
         "ПолучитьИмяВременногоФайла",
         &[],
@@ -142,6 +145,26 @@ pub fn test_registry() -> ContextRegistry {
             name,
             &[],
             vec![ParamInfo::required("Аргумент").by_value()],
+            true,
+        );
+    }
+    registry.register_global_function("КаталогВременныхФайлов", &[], Vec::new(), true);
+    for name in ["СоздатьКаталог", "Символ", "ЗначениеЗаполнено", "Приостановить"] {
+        registry.register_global_function(
+            name,
+            &[],
+            vec![ParamInfo::required("Аргумент1").by_value()],
+            true,
+        );
+    }
+    for name in ["НайтиФайлы", "Прав"] {
+        registry.register_global_function(
+            name,
+            &[],
+            vec![
+                ParamInfo::required("Аргумент1").by_value(),
+                ParamInfo::required("Аргумент2").by_value(),
+            ],
             true,
         );
     }

@@ -2,6 +2,7 @@ pub mod bitwise;
 pub mod collections;
 pub mod decimal;
 pub mod error;
+pub mod filesystem;
 pub mod heap;
 pub mod json;
 pub mod ops;

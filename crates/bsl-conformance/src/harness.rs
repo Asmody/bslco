@@ -1,5 +1,7 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use bsl_runtime::{
@@ -12,6 +14,7 @@ pub struct UnitTestState {
     pub checks: usize,
     pub failures: Vec<String>,
     pub current_test: Option<String>,
+    pub temp_files: Vec<PathBuf>,
 }
 
 pub struct UnitTestHost {
@@ -129,6 +132,103 @@ impl HostObject for UnitTestHost {
                         }
                     }
                 }
+            }
+            "проверитьбольше"
+            | "проверитьменьше"
+            | "проверитьбольшеилиравно"
+            | "проверитьменьшеилиравно" => {
+                let left = require_arg(name, args, 0)?;
+                let right = require_arg(name, args, 1)?;
+                let ordering = numeric_cmp(heap, left, right)?;
+                let ok = match lower.as_str() {
+                    "проверитьбольше" => matches!(ordering, Some(Ordering::Greater)),
+                    "проверитьменьше" => matches!(ordering, Some(Ordering::Less)),
+                    "проверитьбольшеилиравно" => {
+                        matches!(ordering, Some(Ordering::Greater | Ordering::Equal))
+                    }
+                    "проверитьменьшеилиравно" => {
+                        matches!(ordering, Some(Ordering::Less | Ordering::Equal))
+                    }
+                    _ => false,
+                };
+                self.bump_checks();
+                if !ok {
+                    let comment = match args.get(2).copied() {
+                        Some(value) => value_to_string(heap, value).unwrap_or_default(),
+                        None => String::new(),
+                    };
+                    let label = match comment.is_empty() {
+                        true => match lower.as_str() {
+                            "проверитьбольше" => "Проверка больше",
+                            "проверитьменьше" => "Проверка меньше",
+                            "проверитьбольшеилиравно" => "Проверка больше или равно",
+                            _ => "Проверка меньше или равно",
+                        },
+                        false => comment.as_str(),
+                    };
+                    let relation = match lower.as_str() {
+                        "проверитьбольше" => "больше",
+                        "проверитьменьше" => "меньше",
+                        "проверитьбольшеилиравно" => "больше или равно",
+                        _ => "меньше или равно",
+                    };
+                    let left_text = value_to_string(heap, left).unwrap_or_default();
+                    let right_text = value_to_string(heap, right).unwrap_or_default();
+                    self.push_failure(format!(
+                        "{label}: ожидалось значение {relation} '{right_text}', получено '{left_text}'"
+                    ));
+                }
+            }
+            "имявременногофайла" => {
+                if args.len() > 1 {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "от 0 до 1 аргументов",
+                        actual: args.len().to_string(),
+                    });
+                }
+                let extension = match args.first().copied() {
+                    None => None,
+                    Some(value)
+                        if matches!(
+                            value.tag(),
+                            ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+                        ) =>
+                    {
+                        None
+                    }
+                    Some(value) if value.tag() == ValueTag::Str => {
+                        let raw = decode_string_value(heap, value)?;
+                        let trimmed = raw.trim();
+                        if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed.to_string())
+                        }
+                    }
+                    Some(value) => {
+                        return Err(RuntimeError::TypeMismatch {
+                            expected: "Строка",
+                            actual: type_name(heap, value),
+                        })
+                    }
+                };
+                let name = bsl_runtime::filesystem::temp_file_name(extension.as_deref());
+                self.state
+                    .borrow_mut()
+                    .temp_files
+                    .push(PathBuf::from(&name));
+                let units = name.encode_utf16().collect();
+                let id = heap.alloc(HeapObject::String(units));
+                return Ok(Value::string(id));
+            }
+            "удалитьвременныефайлы" => {
+                if !args.is_empty() {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "0 аргументов",
+                        actual: args.len().to_string(),
+                    });
+                }
+                cleanup_temp_files(&self.state);
             }
             "проверитьтип" => {
                 let value = require_arg(name, args, 0)?;
@@ -462,6 +562,10 @@ fn canonical_type_label(name: &str) -> String {
             "УникальныйИдентификатор".to_string()
         }
         "jsonreader" | "чтениеjson" => "ЧтениеJSON".to_string(),
+        "textwriter" | "записьтекста" => "ЗаписьТекста".to_string(),
+        "textreader" | "чтениетекста" => "ЧтениеТекста".to_string(),
+        "file" | "файл" => "Файл".to_string(),
+        "systeminfo" | "системнаяинформация" => "СистемнаяИнформация".to_string(),
         "object" | "объект" => "Объект".to_string(),
         "ref" | "ссылка" => "Ссылка".to_string(),
         _ => name.to_string(),
@@ -538,6 +642,12 @@ fn decimal_value(heap: &Heap, value: Value) -> Result<Option<Decimal>, RuntimeEr
 }
 
 fn numeric_cmp(heap: &Heap, left: Value, right: Value) -> Result<Option<Ordering>, RuntimeError> {
+    if left.tag() == ValueTag::Date && right.tag() == ValueTag::Date {
+        return Ok(match (left.as_date(), right.as_date()) {
+            (Some(left), Some(right)) => Some(left.cmp(&right)),
+            _ => None,
+        });
+    }
     if let (Some(left_int), Some(right_int)) = (left.as_int(), right.as_int()) {
         return Ok(Some(left_int.cmp(&right_int)));
     }
@@ -547,4 +657,26 @@ fn numeric_cmp(heap: &Heap, left: Value, right: Value) -> Result<Option<Ordering
         return Ok(None);
     };
     Ok(Some(left_decimal.cmp(&right_decimal)))
+}
+
+fn remove_temp_path(path: &Path) {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => {
+            let _ = fs::remove_dir_all(path);
+        }
+        Ok(_) => {
+            let _ = fs::remove_file(path);
+        }
+        Err(_) => {}
+    }
+}
+
+pub(crate) fn cleanup_temp_files(state: &Rc<RefCell<UnitTestState>>) {
+    let paths: Vec<PathBuf> = {
+        let mut state = state.borrow_mut();
+        std::mem::take(&mut state.temp_files)
+    };
+    for path in paths {
+        remove_temp_path(&path);
+    }
 }

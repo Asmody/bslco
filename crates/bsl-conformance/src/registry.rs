@@ -28,6 +28,8 @@ pub fn standard_registry() -> ContextRegistry {
         ("ДеревоЗначений", &[][..]),
         ("Рефлектор", &["Reflector"][..]),
         ("ЗаписьТекста", &["TextWriter"][..]),
+        ("ЧтениеТекста", &["TextReader"][..]),
+        ("СистемнаяИнформация", &["SystemInfo"][..]),
     ] {
         registry.register_type(name, aliases, true);
     }
@@ -39,6 +41,7 @@ pub fn standard_registry() -> ContextRegistry {
         "ЧастиДаты",
         "ДопустимыйЗнак",
         "ПростоПеречисление",
+        "КодировкаТекста",
     ] {
         registry.register_global_property(name, &[]);
     }
@@ -104,6 +107,13 @@ pub fn standard_registry() -> ContextRegistry {
     register("ПустаяСтрока", &[], 1, 0);
     register("ПолучитьИмяВременногоФайла", &[], 0, 1);
     register("УдалитьФайлы", &[], 1, 0);
+    register("КаталогВременныхФайлов", &[], 0, 0);
+    register("СоздатьКаталог", &[], 1, 0);
+    register("НайтиФайлы", &[], 2, 0);
+    register("Символ", &["Char"], 1, 0);
+    register("Прав", &["Right"], 2, 0);
+    register("ЗначениеЗаполнено", &[], 1, 0);
+    register("Приостановить", &[], 1, 0);
     register("ПодключитьВнешнююКомпоненту", &[], 1, 0);
 
     registry

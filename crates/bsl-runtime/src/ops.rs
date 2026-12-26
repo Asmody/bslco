@@ -160,6 +160,10 @@ pub(crate) fn canonical_type_name(name: &str) -> String {
         "datequalifiers" | "квалификаторыдаты" => "КвалификаторыДаты".to_string(),
         "xmlwriter" | "записьxml" => "ЗаписьXML".to_string(),
         "textwriter" | "записьтекста" => "ЗаписьТекста".to_string(),
+        "textreader" | "чтениетекста" => "ЧтениеТекста".to_string(),
+        "file" | "файл" => "Файл".to_string(),
+        "systeminfo" | "системнаяинформация" => "СистемнаяИнформация".to_string(),
+        "кодировкатекста" => "КодировкаТекста".to_string(),
         "reflector" | "рефлектор" => "Рефлектор".to_string(),
         "valuetable" | "таблицазначений" => "ТаблицаЗначений".to_string(),
         "tablecolumns" | "колонкитаблицызначений" => {
@@ -247,6 +251,8 @@ pub fn type_name(heap: &Heap, value: Value) -> String {
                 Ok(HeapObject::EnumValue { enum_name, .. }) => enum_name.clone(),
                 Ok(HeapObject::Reflector) => "Рефлектор".to_string(),
                 Ok(HeapObject::TextWriter(_)) => "ЗаписьТекста".to_string(),
+                Ok(HeapObject::TextReader(_)) => "ЧтениеТекста".to_string(),
+                Ok(HeapObject::File(_)) => "Файл".to_string(),
                 Ok(HeapObject::Decimal(_))
                 | Ok(HeapObject::String(_))
                 | Ok(HeapObject::Ref(_))
@@ -331,6 +337,8 @@ fn value_to_string_at(
                 HeapObject::EnumValue { value_name, .. } => Ok(value_name.clone()),
                 HeapObject::Reflector => Ok("Рефлектор".to_string()),
                 HeapObject::TextWriter(_) => Ok("ЗаписьТекста".to_string()),
+                HeapObject::TextReader(_) => Ok("ЧтениеТекста".to_string()),
+                HeapObject::File(_) => Ok("Файл".to_string()),
                 HeapObject::Decimal(_)
                 | HeapObject::String(_)
                 | HeapObject::Ref(_)

@@ -63,8 +63,26 @@ pub struct DateQualifiersState {
     pub mode: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextEncoding {
+    Utf8NoBom,
+    Ansi,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextWriterState {
+    pub path: PathBuf,
+    pub closed: bool,
+    pub encoding: TextEncoding,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileState {
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextReaderState {
     pub path: PathBuf,
     pub closed: bool,
 }
@@ -203,6 +221,8 @@ pub enum HeapObject {
     EnumValue { enum_name: String, value_name: String },
     Reflector,
     TextWriter(TextWriterState),
+    TextReader(TextReaderState),
+    File(FileState),
 }
 
 struct Slot {
@@ -531,6 +551,8 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::EnumValue { .. }
         | HeapObject::Reflector
         | HeapObject::TextWriter(_)
+        | HeapObject::TextReader(_)
+        | HeapObject::File(_)
         | HeapObject::ScriptInstance { fields: None, .. } => {}
     }
 }

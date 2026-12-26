@@ -90,19 +90,25 @@ fn file_constructor_returns_structure_with_path_parts() {
     let full_text = full_path.to_string_lossy().to_string();
     let path_value = rt.alloc_string(&full_text);
     let file = rt.new_object("Файл", &[path_value]).unwrap();
-    assert_eq!(type_name(&rt.heap, file), "Структура");
+    assert_eq!(type_name(&rt.heap, file), "Файл");
+    assert_eq!(text(&rt, file), "Файл");
 
     let expected_parent = full_path
         .parent()
         .unwrap()
         .to_string_lossy()
         .to_string();
+    let mut expected_parent_trailing = expected_parent.clone();
+    if !expected_parent_trailing.ends_with(['\\', '/']) {
+        expected_parent_trailing.push(std::path::MAIN_SEPARATOR);
+    }
     let field = |rt: &mut Runtime, name: &str| {
         let value = rt.member_get(file, name).unwrap();
         text(rt, value)
     };
     assert_eq!(field(&mut rt, "Источник"), full_text);
-    assert_eq!(field(&mut rt, "Путь"), expected_parent);
+    assert_eq!(field(&mut rt, "ПолноеИмя"), full_text);
+    assert_eq!(field(&mut rt, "Путь"), expected_parent_trailing);
     assert_eq!(field(&mut rt, "Каталог"), expected_parent);
     assert_eq!(field(&mut rt, "Имя"), "sample.os");
     assert_eq!(field(&mut rt, "ИмяБезРасширения"), "sample");

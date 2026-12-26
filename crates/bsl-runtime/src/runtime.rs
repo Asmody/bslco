@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -7,8 +7,10 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::collections;
 use crate::decimal::Decimal;
 use crate::error::RuntimeError;
+use crate::filesystem;
 use crate::heap::{
-    CallableValue, Heap, HeapObject, HostId, IteratorState, RefTarget, TextWriterState,
+    CallableValue, FileState, Heap, HeapObject, HostId, IteratorState, RefTarget, TextEncoding,
+    TextReaderState, TextWriterState,
 };
 use crate::ops;
 use crate::table;
@@ -272,6 +274,8 @@ impl Runtime {
         let simple_enum =
             self.alloc_enum_type("ПростоПеречисление", &["Элемент1", "Элемент2"]);
         self.set_named_global("простоперечисление", simple_enum);
+        let text_encoding = self.alloc_enum_type("КодировкаТекста", &["ANSI", "UTF8NoBOM"]);
+        self.set_named_global("КодировкаТекста", text_encoding);
     }
 
     pub fn host_roots(&self) -> Vec<Value> {
@@ -590,6 +594,14 @@ impl Runtime {
                     Err(RuntimeError::UnknownMember(name.to_string()))
                 }
             }
+            ObjectKind::TextReader => {
+                if is_text_reader_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::File => file_member_get(self, object_id, name),
             ObjectKind::Host(host_id) => {
                 let found = {
                     let Runtime { heap, hosts, .. } = self;
@@ -672,6 +684,8 @@ impl Runtime {
             | ObjectKind::EnumValue
             | ObjectKind::Reflector
             | ObjectKind::TextWriter
+            | ObjectKind::TextReader
+            | ObjectKind::File
             | ObjectKind::Array
             | ObjectKind::FixedArray
             | ObjectKind::Map
@@ -757,6 +771,8 @@ impl Runtime {
                     | ObjectKind::EnumValue
                     | ObjectKind::Reflector
                     | ObjectKind::TextWriter
+                    | ObjectKind::TextReader
+                    | ObjectKind::File
                     | ObjectKind::JsonReader
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
@@ -837,6 +853,8 @@ impl Runtime {
                     | ObjectKind::EnumValue
                     | ObjectKind::Reflector
                     | ObjectKind::TextWriter
+                    | ObjectKind::TextReader
+                    | ObjectKind::File
                     | ObjectKind::JsonReader
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
@@ -923,6 +941,10 @@ impl Runtime {
             ObjectKind::TextWriter => {
                 call_text_writer_method(self, object_id, name, args)
             }
+            ObjectKind::TextReader => {
+                call_text_reader_method(self, object_id, name, args)
+            }
+            ObjectKind::File => call_file_method(self, object_id, name, args),
             ObjectKind::Host(host_id) => {
                 let deref_args = self.deref_args(args)?;
                 let (result, spawned) = {
@@ -1059,7 +1081,7 @@ impl Runtime {
                         actual: args.len().to_string(),
                     });
                 }
-                let mut path = PathBuf::new();
+                let mut parts = Vec::with_capacity(args.len());
                 for arg in &args {
                     if arg.tag() != ValueTag::Str {
                         return Err(RuntimeError::TypeMismatch {
@@ -1067,10 +1089,9 @@ impl Runtime {
                             actual: ops::type_name(&self.heap, *arg),
                         });
                     }
-                    let text = ops::decode_string(&self.heap, *arg)?;
-                    path.push(text);
+                    parts.push(ops::decode_string(&self.heap, *arg)?);
                 }
-                Ok(self.alloc_string(&path.to_string_lossy()))
+                Ok(self.alloc_string(&filesystem::join_paths(&parts)))
             }
             "подробноепредставлениеошибки" => {
                 let arg = single_builtin_arg(name, &args)?;
@@ -1196,6 +1217,22 @@ impl Runtime {
             }
             "получитьимявременногофайла" => self.builtin_temp_file_name(name, &args),
             "удалитьфайлы" => self.builtin_delete_files(name, &args),
+            "каталогвременныхфайлов" => {
+                if !args.is_empty() {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "0 аргументов",
+                        actual: args.len().to_string(),
+                    });
+                }
+                Ok(self.alloc_string(&filesystem::temp_directory()))
+            }
+            "создатькаталог" => self.builtin_create_directory(name, &args),
+            "найтифайлы" => self.builtin_find_files(name, &args),
+            "значениезаполнено" => {
+                let arg = single_builtin_arg(name, &args)?;
+                Ok(Value::bool(self.value_is_filled(arg)?))
+            }
+            "приостановить" => self.builtin_pause(name, &args),
             "подключитьвнешнююкомпоненту" => {
                 self.builtin_connect_component(name, &args)
             }
@@ -1215,24 +1252,23 @@ impl Runtime {
             });
         }
         let extension = match args.first().copied() {
-            None => String::new(),
+            None => None,
             Some(value)
                 if matches!(
                     value.tag(),
                     ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
                 ) =>
             {
-                String::new()
+                None
             }
             Some(value) if value.tag() == ValueTag::Str => {
                 let raw = ops::decode_string(&self.heap, value)?;
-                let trimmed = raw.trim();
+                let cleaned = filesystem::sanitize_path(&raw);
+                let trimmed = cleaned.trim();
                 if trimmed.is_empty() {
-                    String::new()
-                } else if trimmed.starts_with('.') {
-                    trimmed.to_string()
+                    None
                 } else {
-                    format!(".{trimmed}")
+                    Some(trimmed.to_string())
                 }
             }
             Some(value) => {
@@ -1242,11 +1278,7 @@ impl Runtime {
                 })
             }
         };
-        static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(1);
-        let sequence = NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed);
-        let file_name = format!("bslc_{}_{}{}", std::process::id(), sequence, extension);
-        let path = std::env::temp_dir().join(file_name);
-        Ok(self.alloc_string(&path.to_string_lossy()))
+        Ok(self.alloc_string(&filesystem::temp_file_name(extension.as_deref())))
     }
 
     fn builtin_delete_files(
@@ -1271,23 +1303,120 @@ impl Runtime {
             });
         }
         let text = ops::decode_string(&self.heap, arg)?;
-        let path = Path::new(&text);
-        let removal = match std::fs::symlink_metadata(path) {
-            Ok(metadata) => {
-                if metadata.is_dir() {
-                    std::fs::remove_dir_all(path)
-                } else {
-                    std::fs::remove_file(path)
+        filesystem::delete_path(&text)?;
+        Ok(Value::undefined())
+    }
+
+    fn builtin_create_directory(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 1 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "1 аргумент",
+                actual: args.len().to_string(),
+            });
+        }
+        let arg = args[0];
+        if arg.tag() != ValueTag::Str {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Строка",
+                actual: ops::type_name(&self.heap, arg),
+            });
+        }
+        let text = ops::decode_string(&self.heap, arg)?;
+        filesystem::create_directory(&text)?;
+        Ok(Value::undefined())
+    }
+
+    fn builtin_find_files(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if args.len() < 2 {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 2 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "2 аргумента",
+                actual: args.len().to_string(),
+            });
+        }
+        for arg in args {
+            if arg.tag() != ValueTag::Str {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "Строка",
+                    actual: ops::type_name(&self.heap, *arg),
+                });
+            }
+        }
+        let directory = ops::decode_string(&self.heap, args[0])?;
+        let mask = ops::decode_string(&self.heap, args[1])?;
+        let paths = filesystem::search_files(&directory, &mask)?;
+        let mut items = Vec::with_capacity(paths.len());
+        for path in paths {
+            let id = self.heap.alloc(HeapObject::File(FileState { source: path }));
+            items.push(Value::obj(id));
+        }
+        Ok(self.alloc_array(items))
+    }
+
+    fn builtin_pause(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 1 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "1 аргумент",
+                actual: args.len().to_string(),
+            });
+        }
+        let milliseconds = ops::index_to_i64(&self.heap, args[0])?;
+        if milliseconds > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(milliseconds as u64));
+        }
+        Ok(Value::undefined())
+    }
+
+    fn value_is_filled(&self, value: Value) -> Result<bool, RuntimeError> {
+        match value.tag() {
+            ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null | ValueTag::EmptyDate => {
+                Ok(false)
+            }
+            ValueTag::Bool => Ok(true),
+            ValueTag::Int => Ok(value.as_int().unwrap_or(0) != 0),
+            ValueTag::Decimal => {
+                let decimal = ops::decimal_from_value(&self.heap, value)?;
+                Ok(!decimal.is_zero())
+            }
+            ValueTag::Str => {
+                let text = ops::decode_string(&self.heap, value)?;
+                Ok(!text.trim().is_empty())
+            }
+            ValueTag::Date | ValueTag::Ref => Ok(true),
+            ValueTag::Obj => {
+                let id = value.as_obj().ok_or(RuntimeError::InvalidHandle)?;
+                match self.heap.get(id)? {
+                    HeapObject::Array(items) | HeapObject::FixedArray(items) => {
+                        Ok(!items.is_empty())
+                    }
+                    HeapObject::Structure(fields) | HeapObject::FixedStructure(fields) => {
+                        Ok(!fields.is_empty())
+                    }
+                    HeapObject::Map(entries) | HeapObject::FixedMap(entries) => {
+                        Ok(!entries.is_empty())
+                    }
+                    HeapObject::ValueList(state) => Ok(!state.items.is_empty()),
+                    HeapObject::ValueTable(state) => Ok(!state.rows.is_empty()),
+                    HeapObject::ValueTree(state) => Ok(!state.rows.is_empty()),
+                    _ => Ok(true),
                 }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error),
-        };
-        match removal {
-            Ok(()) => Ok(Value::undefined()),
-            Err(error) => Err(RuntimeError::Bsl(format!(
-                "Ошибка удаления файла '{text}': {error}"
-            ))),
         }
     }
 
@@ -1321,17 +1450,77 @@ impl Runtime {
                 actual: ops::type_name(&self.heap, arg),
             });
         }
-        let source = ops::decode_string(&self.heap, arg)?;
+        let raw_source = ops::decode_string(&self.heap, arg)?;
+        let source = filesystem::sanitize_path(&raw_source);
         let path = PathBuf::from(&source);
-        if let Err(error) = std::fs::File::create(&path) {
-            return Err(RuntimeError::Bsl(format!(
-                "Ошибка создания файла '{source}': {error}"
-            )));
-        }
+        filesystem::create_text_file(&source)?;
+        let encoding = self.text_encoding_from_arg(args.get(1).copied());
         let id = self.heap.alloc(HeapObject::TextWriter(TextWriterState {
             path,
             closed: false,
+            encoding,
         }));
+        Ok(Value::obj(id))
+    }
+
+    fn text_encoding_from_arg(&self, arg: Option<Value>) -> TextEncoding {
+        let Some(value) = arg else {
+            return TextEncoding::Utf8NoBom;
+        };
+        let Some(id) = value.as_obj() else {
+            return TextEncoding::Utf8NoBom;
+        };
+        match self.heap.get(id) {
+            Ok(HeapObject::EnumValue { value_name, .. })
+                if value_name.eq_ignore_ascii_case("ANSI") =>
+            {
+                TextEncoding::Ansi
+            }
+            _ => TextEncoding::Utf8NoBom,
+        }
+    }
+
+    fn new_text_reader_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::Bsl(
+                "Недостаточно фактических параметров: не указан путь файла".to_string(),
+            ));
+        }
+        let arg = args[0];
+        if arg.tag() != ValueTag::Str {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Строка",
+                actual: ops::type_name(&self.heap, arg),
+            });
+        }
+        let raw_source = ops::decode_string(&self.heap, arg)?;
+        let source = filesystem::sanitize_path(&raw_source);
+        let path = PathBuf::from(source);
+        let id = self.heap.alloc(HeapObject::TextReader(TextReaderState {
+            path,
+            closed: false,
+        }));
+        Ok(Value::obj(id))
+    }
+
+    fn new_system_info_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
+        if !args.is_empty() {
+            return Err(RuntimeError::Bsl(
+                "Слишком много фактических параметров для конструктора СистемнаяИнформация"
+                    .to_string(),
+            ));
+        }
+        let os_name = match std::env::consts::OS {
+            "windows" => "Windows",
+            "linux" => "Linux",
+            other => other,
+        };
+        let version = self.alloc_string(os_name);
+        let disks = self.alloc_array(Vec::new());
+        let id = self.heap.alloc(HeapObject::Structure(vec![
+            ("ВерсияОС".to_string(), version),
+            ("ИменаЛогическихДисков".to_string(), disks),
+        ]));
         Ok(Value::obj(id))
     }
 
@@ -1521,7 +1710,9 @@ impl Runtime {
                         ObjectKind::EnumType
                         | ObjectKind::EnumValue
                         | ObjectKind::Reflector
-                        | ObjectKind::TextWriter => self.member_get(object, &name),
+                        | ObjectKind::TextWriter
+                        | ObjectKind::TextReader
+                        | ObjectKind::File => self.member_get(object, &name),
                         ObjectKind::Array
                         | ObjectKind::FixedArray
                         | ObjectKind::Map
@@ -1606,6 +1797,8 @@ impl Runtime {
                         | ObjectKind::EnumValue
                         | ObjectKind::Reflector
                         | ObjectKind::TextWriter
+                        | ObjectKind::TextReader
+                        | ObjectKind::File
                         | ObjectKind::JsonReader
                         | ObjectKind::Host(_)
                         | ObjectKind::Other => {
@@ -1712,9 +1905,11 @@ impl Runtime {
                 Ok(Value::obj(id))
             }
             "записьтекста" | "textwriter" => self.new_text_writer_object(&args),
+            "чтениетекста" | "textreader" => self.new_text_reader_object(&args),
             "таблицазначений" | "valuetable" => Ok(table::new_value_table(self)),
             "деревозначений" | "valuetree" => Ok(tree::new_value_tree(self)),
             "файл" | "file" => self.new_file_object(&args),
+            "системнаяинформация" | "systeminfo" => self.new_system_info_object(&args),
             _ => Err(RuntimeError::UnknownType(type_name.to_string())),
         }
     }
@@ -1737,38 +1932,10 @@ impl Runtime {
                 actual: ops::type_name(&self.heap, arg),
             });
         }
-        let source = ops::decode_string(&self.heap, arg)?;
-        let path = Path::new(&source);
-        let parent = path
-            .parent()
-            .map(|value| value.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let name = path
-            .file_name()
-            .map(|value| value.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let stem = path
-            .file_stem()
-            .map(|value| value.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let extension = path
-            .extension()
-            .map(|value| format!(".{}", value.to_string_lossy()))
-            .unwrap_or_default();
-        let source_value = self.alloc_string(&source);
-        let parent_value = self.alloc_string(&parent);
-        let catalog_value = self.alloc_string(&parent);
-        let name_value = self.alloc_string(&name);
-        let stem_value = self.alloc_string(&stem);
-        let extension_value = self.alloc_string(&extension);
-        Ok(self.alloc_structure_with(vec![
-            ("Источник".to_string(), source_value),
-            ("Путь".to_string(), parent_value),
-            ("Каталог".to_string(), catalog_value),
-            ("Имя".to_string(), name_value),
-            ("ИмяБезРасширения".to_string(), stem_value),
-            ("Расширение".to_string(), extension_value),
-        ]))
+        let raw_source = ops::decode_string(&self.heap, arg)?;
+        let source = filesystem::sanitize_path(&raw_source);
+        let id = self.heap.alloc(HeapObject::File(FileState { source }));
+        Ok(Value::obj(id))
     }
 
     fn structure_fields_from_args(
@@ -2041,6 +2208,8 @@ impl Runtime {
                     | HeapObject::EnumValue { .. }
                     | HeapObject::Reflector
                     | HeapObject::TextWriter(_)
+                    | HeapObject::TextReader(_)
+                    | HeapObject::File(_)
                     | HeapObject::ScriptInstance { .. } => {
                         return Err(RuntimeError::Unsupported(format!(
                             "Итератор не поддерживается для типа {}",
@@ -2160,7 +2329,8 @@ fn is_reflector_method(name: &str) -> bool {
 fn is_text_writer_method(name: &str) -> bool {
     matches!(
         name.to_lowercase().as_str(),
-        "записать" | "write" | "закрыть" | "close"
+        "записать" | "write" | "записатьстроку" | "writeline" | "открыть" | "open"
+            | "закрыть" | "close"
     )
 }
 
@@ -2171,6 +2341,14 @@ fn call_text_writer_method(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let args = runtime.deref_args(args)?;
+    let (path, closed, _encoding) = match runtime.heap.get(id)? {
+        HeapObject::TextWriter(state) => (state.path.clone(), state.closed, state.encoding),
+        _ => {
+            return Err(RuntimeError::InvalidOperand(
+                "Ожидался объект ЗаписьТекста".to_string(),
+            ))
+        }
+    };
     match name.to_lowercase().as_str() {
         "записать" | "write" => {
             if args.is_empty() {
@@ -2182,36 +2360,63 @@ fn call_text_writer_method(
                     actual: args.len().to_string(),
                 });
             }
-            let (path, closed) = match runtime.heap.get(id)? {
-                HeapObject::TextWriter(state) => (state.path.clone(), state.closed),
-                _ => {
-                    return Err(RuntimeError::InvalidOperand(
-                        "Ожидался объект ЗаписьТекста".to_string(),
-                    ))
-                }
-            };
             if closed {
                 return Err(RuntimeError::Bsl(
                     "Запись в файл невозможна: файл закрыт".to_string(),
                 ));
             }
             let text = ops::value_to_string(&runtime.heap, args[0])?;
-            let mut file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-                .map_err(|error| {
-                    RuntimeError::Bsl(format!(
-                        "Ошибка открытия файла '{}': {error}",
-                        path.display()
+            filesystem::write_text_append(&path.to_string_lossy(), &text)?;
+            Ok(Value::undefined())
+        }
+        "записатьстроку" | "writeline" => {
+            if args.is_empty() {
+                return Err(RuntimeError::InsufficientArguments(name.to_string()));
+            }
+            if args.len() > 1 {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "1 аргумент",
+                    actual: args.len().to_string(),
+                });
+            }
+            if closed {
+                return Err(RuntimeError::Bsl(
+                    "Запись в файл невозможна: файл закрыт".to_string(),
+                ));
+            }
+            let text = ops::value_to_string(&runtime.heap, args[0])?;
+            let line = format!("{text}\n");
+            filesystem::write_text_append(&path.to_string_lossy(), &line)?;
+            Ok(Value::undefined())
+        }
+        "открыть" | "open" => {
+            let (target, encoding) = if let Some(value) = args.first().copied() {
+                if value.tag() != ValueTag::Str {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "Строка",
+                        actual: ops::type_name(&runtime.heap, value),
+                    });
+                }
+                let raw = ops::decode_string(&runtime.heap, value)?;
+                let source = filesystem::sanitize_path(&raw);
+                let encoding = runtime.text_encoding_from_arg(args.get(1).copied());
+                (source, encoding)
+            } else {
+                (path.to_string_lossy().to_string(), _encoding)
+            };
+            filesystem::open_text_file(&target)?;
+            match runtime.heap.get_mut(id)? {
+                HeapObject::TextWriter(state) => {
+                    state.path = PathBuf::from(target);
+                    state.closed = false;
+                    state.encoding = encoding;
+                }
+                _ => {
+                    return Err(RuntimeError::InvalidOperand(
+                        "Ожидался объект ЗаписьТекста".to_string(),
                     ))
-                })?;
-            std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|error| {
-                RuntimeError::Bsl(format!(
-                    "Ошибка записи в файл '{}': {error}",
-                    path.display()
-                ))
-            })?;
+                }
+            }
             Ok(Value::undefined())
         }
         "закрыть" | "close" => {
@@ -2230,6 +2435,156 @@ fn call_text_writer_method(
                 }
             }
             Ok(Value::undefined())
+        }
+        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
+    }
+}
+
+fn is_text_reader_method(name: &str) -> bool {
+    matches!(
+        name.to_lowercase().as_str(),
+        "прочитать" | "read" | "закрыть" | "close"
+    )
+}
+
+fn call_text_reader_method(
+    runtime: &mut Runtime,
+    id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let args = runtime.deref_args(args)?;
+    match name.to_lowercase().as_str() {
+        "прочитать" | "read" => {
+            if !args.is_empty() {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "0 аргументов",
+                    actual: args.len().to_string(),
+                });
+            }
+            let (path, closed) = match runtime.heap.get(id)? {
+                HeapObject::TextReader(state) => (state.path.clone(), state.closed),
+                _ => {
+                    return Err(RuntimeError::InvalidOperand(
+                        "Ожидался объект ЧтениеТекста".to_string(),
+                    ))
+                }
+            };
+            if closed {
+                return Err(RuntimeError::Bsl(
+                    "Чтение файла невозможно: файл закрыт".to_string(),
+                ));
+            }
+            let text = filesystem::read_text_file(&path.to_string_lossy())?;
+            Ok(runtime.alloc_string(&text))
+        }
+        "закрыть" | "close" => {
+            if !args.is_empty() {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "0 аргументов",
+                    actual: args.len().to_string(),
+                });
+            }
+            match runtime.heap.get_mut(id)? {
+                HeapObject::TextReader(state) => state.closed = true,
+                _ => {
+                    return Err(RuntimeError::InvalidOperand(
+                        "Ожидался объект ЧтениеТекста".to_string(),
+                    ))
+                }
+            }
+            Ok(Value::undefined())
+        }
+        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
+    }
+}
+
+fn is_file_method(name: &str) -> bool {
+    matches!(
+        name.to_lowercase().as_str(),
+        "существует"
+            | "exists"
+            | "размер"
+            | "size"
+            | "этофайл"
+            | "isfile"
+            | "этокаталог"
+            | "isdir"
+            | "получитьвремясоздания"
+            | "getcreationtime"
+            | "получитьвремяизменения"
+            | "getlastwritetime"
+    )
+}
+
+fn file_source(runtime: &Runtime, id: ObjId) -> Result<String, RuntimeError> {
+    match runtime.heap.get(id)? {
+        HeapObject::File(state) => Ok(state.source.clone()),
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидался объект Файл".to_string(),
+        )),
+    }
+}
+
+fn file_member_get(
+    runtime: &mut Runtime,
+    id: ObjId,
+    name: &str,
+) -> Result<Value, RuntimeError> {
+    if is_file_method(name) {
+        return Ok(runtime.make_bound_method(Value::obj(id), name));
+    }
+    let source = file_source(runtime, id)?;
+    let parts = filesystem::path_parts(&source);
+    let value = match name.to_lowercase().as_str() {
+        "источник" => source,
+        "полноеимя" => source.clone(),
+        "путь" => parts.parent_trailing,
+        "каталог" => parts.parent_plain,
+        "имя" => parts.name,
+        "имябезрасширения" => parts.stem,
+        "расширение" => parts.extension,
+        _ => return Err(RuntimeError::UnknownMember(name.to_string())),
+    };
+    Ok(runtime.alloc_string(&value))
+}
+
+fn call_file_method(
+    runtime: &mut Runtime,
+    id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let args = runtime.deref_args(args)?;
+    if !args.is_empty() {
+        return Err(RuntimeError::TypeMismatch {
+            expected: "0 аргументов",
+            actual: args.len().to_string(),
+        });
+    }
+    let source = file_source(runtime, id)?;
+    match name.to_lowercase().as_str() {
+        "существует" | "exists" => Ok(Value::bool(filesystem::exists(&source))),
+        "размер" | "size" => Ok(Value::int(filesystem::file_size(&source))),
+        "этофайл" | "isfile" => {
+            let metadata = filesystem::metadata_kind(&source)?;
+            Ok(Value::bool(metadata.is_file()))
+        }
+        "этокаталог" | "isdir" => {
+            let metadata = filesystem::metadata_kind(&source)?;
+            Ok(Value::bool(metadata.is_dir()))
+        }
+        "получитьвремясоздания" | "getcreationtime" => {
+            match filesystem::created_time(&source) {
+                Some(seconds) => Ok(Value::date(seconds)),
+                None => Ok(Value::undefined()),
+            }
+        }
+        "получитьвремяизменения" | "getlastwritetime" => {
+            match filesystem::modified_time(&source) {
+                Some(seconds) => Ok(Value::date(seconds)),
+                None => Ok(Value::undefined()),
+            }
         }
         _ => Err(RuntimeError::UnknownMethod(name.to_string())),
     }
@@ -2265,6 +2620,8 @@ enum ObjectKind {
     EnumValue,
     Reflector,
     TextWriter,
+    TextReader,
+    File,
     Host(HostId),
     Other,
 }
@@ -2299,6 +2656,8 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::EnumValue { .. } => ObjectKind::EnumValue,
         HeapObject::Reflector => ObjectKind::Reflector,
         HeapObject::TextWriter(_) => ObjectKind::TextWriter,
+        HeapObject::TextReader(_) => ObjectKind::TextReader,
+        HeapObject::File(_) => ObjectKind::File,
         HeapObject::Host { id, .. } => ObjectKind::Host(*id),
         HeapObject::Decimal(_)
         | HeapObject::String(_)

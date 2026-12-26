@@ -20,6 +20,8 @@ pub(crate) fn call_builtin(
         "стрнайти" | "найти" => find(rt, args, name),
         "сред" => substring(rt, args, name),
         "лев" | "left" => left(rt, args, name),
+        "прав" | "right" => right(rt, args, name),
+        "символ" | "char" => symbol(rt, args, name),
         "стрзаменить" => replace_all(rt, args, name),
         "нстр" => localize(rt, args, name),
         _ => return None,
@@ -437,6 +439,58 @@ fn left(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeEr
         .unwrap_or(usize::MAX)
         .min(source.len());
     Ok(rt.alloc_string_utf16(source[..take].to_vec()))
+}
+
+fn right(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
+    expect_args(name, args, 2, 2)?;
+    let source = units_or_empty(&rt.heap, args[0])?;
+    let requested_length = match args[1].tag() {
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => 0,
+        _ => integer_arg(&rt.heap, args[1], "длина")?,
+    };
+    if requested_length <= 0 {
+        return Ok(rt.alloc_string_utf16(Vec::new()));
+    }
+    let take = usize::try_from(requested_length)
+        .unwrap_or(usize::MAX)
+        .min(source.len());
+    Ok(rt.alloc_string_utf16(source[source.len() - take..].to_vec()))
+}
+
+fn symbol(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
+    expect_args(name, args, 1, 1)?;
+    let code = match args[0].tag() {
+        ValueTag::Int => args[0].as_int().unwrap_or(0),
+        ValueTag::Decimal => ops::decimal_from_value(&rt.heap, args[0])?
+            .to_i64_exact()
+            .ok_or_else(|| {
+                RuntimeError::Bsl(format!(
+                    "{INVALID_PARAMETER}: код символа должен быть целым числом"
+                ))
+            })?,
+        _ => {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Число",
+                actual: ops::type_name(&rt.heap, args[0]),
+            })
+        }
+    };
+    if code < 0 || code > 0x10FFFF {
+        return Err(RuntimeError::Bsl(format!(
+            "{INVALID_PARAMETER}: недопустимый код символа {code}"
+        )));
+    }
+    let units = if code <= 0xFFFF {
+        vec![code as u16]
+    } else {
+        let character = char::from_u32(code as u32).ok_or_else(|| {
+            RuntimeError::Bsl(format!(
+                "{INVALID_PARAMETER}: недопустимый код символа {code}"
+            ))
+        })?;
+        character.encode_utf16(&mut [0u16; 2]).to_vec()
+    };
+    Ok(rt.alloc_string_utf16(units))
 }
 
 fn replace_all(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
