@@ -1,0 +1,286 @@
+use crate::error::RuntimeError;
+use std::cmp::Ordering;
+
+const MAX_SCALE: u8 = 28;
+const DIV_SCALE: u8 = 12;
+
+/// Minimal fixed-point decimal: `mantissa / 10^scale`, always stored in
+/// normalized form (no trailing fractional zeros, zero has scale 0).
+#[derive(Debug, Clone, Copy)]
+pub struct Decimal {
+    mantissa: i128,
+    scale: u8,
+}
+
+impl PartialEq for Decimal {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+fn overflow() -> RuntimeError {
+    RuntimeError::InvalidOperand("Переполнение десятичного числа".to_string())
+}
+
+fn invalid(message: impl Into<String>) -> RuntimeError {
+    RuntimeError::InvalidOperand(message.into())
+}
+
+fn pow10(exp: u32) -> Option<i128> {
+    let mut value: i128 = 1;
+    for _ in 0..exp {
+        value = value.checked_mul(10)?;
+    }
+    Some(value)
+}
+
+fn rescale(mantissa: i128, shift: u8) -> Result<i128, RuntimeError> {
+    if shift == 0 {
+        return Ok(mantissa);
+    }
+    let factor = pow10(shift as u32).ok_or_else(overflow)?;
+    mantissa.checked_mul(factor).ok_or_else(overflow)
+}
+
+impl Decimal {
+    pub const fn from_i64(value: i64) -> Decimal {
+        Decimal { mantissa: value as i128, scale: 0 }
+    }
+
+    pub fn from_parts(mantissa: i128, scale: u8) -> Result<Decimal, RuntimeError> {
+        if scale > MAX_SCALE {
+            return Err(invalid(format!(
+                "Масштаб {scale} превышает максимальный ({MAX_SCALE})"
+            )));
+        }
+        let mut mantissa = mantissa;
+        let mut scale = scale;
+        while scale > 0 && mantissa % 10 == 0 {
+            mantissa /= 10;
+            scale -= 1;
+        }
+        Ok(Decimal { mantissa, scale })
+    }
+
+    /// Parses an optional sign, decimal digits, and an optional fractional part
+    /// (`digits` or `digits.digits`). Scale must not exceed 28.
+    pub fn parse(text: &str) -> Result<Decimal, RuntimeError> {
+        let bytes = text.as_bytes();
+        if bytes.is_empty() {
+            return Err(invalid("пустая строка числа"));
+        }
+        let mut pos = 0usize;
+        let mut negative = false;
+        match bytes[0] {
+            b'+' => pos += 1,
+            b'-' => {
+                negative = true;
+                pos += 1;
+            }
+            _ => {}
+        }
+        let int_start = pos;
+        let mut mantissa: i128 = 0;
+        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+            let digit = (bytes[pos] - b'0') as i128;
+            mantissa = mantissa
+                .checked_mul(10)
+                .and_then(|value| value.checked_add(digit))
+                .ok_or_else(overflow)?;
+            pos += 1;
+        }
+        if pos == int_start {
+            return Err(invalid(format!("ожидались цифры в числе {text:?}")));
+        }
+        let mut scale = 0u8;
+        if pos < bytes.len() {
+            if bytes[pos] != b'.' {
+                return Err(invalid(format!("недопустимый символ в числе {text:?}")));
+            }
+            pos += 1;
+            let frac_start = pos;
+            while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+                if scale == MAX_SCALE {
+                    return Err(invalid(format!(
+                        "Масштаб числа {text:?} превышает максимальный ({MAX_SCALE})"
+                    )));
+                }
+                let digit = (bytes[pos] - b'0') as i128;
+                mantissa = mantissa
+                    .checked_mul(10)
+                    .and_then(|value| value.checked_add(digit))
+                    .ok_or_else(overflow)?;
+                pos += 1;
+                scale += 1;
+            }
+            if pos == frac_start {
+                return Err(invalid(format!("пустая дробная часть в числе {text:?}")));
+            }
+        }
+        if pos != bytes.len() {
+            return Err(invalid(format!("недопустимый символ в числе {text:?}")));
+        }
+        if negative {
+            mantissa = mantissa.checked_neg().ok_or_else(overflow)?;
+        }
+        Decimal::from_parts(mantissa, scale)
+    }
+
+    /// Canonical formatting: no trailing fractional zeros, no leading zero
+    /// suppression for values below one.
+    pub fn to_string(&self) -> String {
+        let magnitude = self.mantissa.unsigned_abs();
+        let scale = self.scale as u32;
+        let divisor = 10u128.pow(scale);
+        let int_part = magnitude / divisor;
+        let frac_part = magnitude % divisor;
+        let mut out = String::new();
+        if self.mantissa < 0 && magnitude != 0 {
+            out.push('-');
+        }
+        out.push_str(&int_part.to_string());
+        if frac_part != 0 && scale > 0 {
+            let mut fraction = format!("{:0width$}", frac_part, width = scale as usize);
+            while fraction.ends_with('0') {
+                fraction.pop();
+            }
+            if !fraction.is_empty() {
+                out.push('.');
+                out.push_str(&fraction);
+            }
+        }
+        out
+    }
+
+    pub fn add(&self, other: &Decimal) -> Result<Decimal, RuntimeError> {
+        let scale = self.scale.max(other.scale);
+        let left = rescale(self.mantissa, scale - self.scale)?;
+        let right = rescale(other.mantissa, scale - other.scale)?;
+        let sum = left.checked_add(right).ok_or_else(overflow)?;
+        Decimal::from_parts(sum, scale)
+    }
+
+    pub fn sub(&self, other: &Decimal) -> Result<Decimal, RuntimeError> {
+        let scale = self.scale.max(other.scale);
+        let left = rescale(self.mantissa, scale - self.scale)?;
+        let right = rescale(other.mantissa, scale - other.scale)?;
+        let difference = left.checked_sub(right).ok_or_else(overflow)?;
+        Decimal::from_parts(difference, scale)
+    }
+
+    pub fn mul(&self, other: &Decimal) -> Result<Decimal, RuntimeError> {
+        let product = self.mantissa.checked_mul(other.mantissa).ok_or_else(overflow)?;
+        let mut mantissa = product;
+        let mut scale = self.scale as u32 + other.scale as u32;
+        while scale > MAX_SCALE as u32 && mantissa % 10 == 0 {
+            mantissa /= 10;
+            scale -= 1;
+        }
+        if scale > MAX_SCALE as u32 {
+            return Err(invalid(format!(
+                "Масштаб произведения {scale} превышает максимальный ({MAX_SCALE})"
+            )));
+        }
+        Decimal::from_parts(mantissa, scale as u8)
+    }
+
+    /// Division with a target scale of 12 fractional digits, truncating toward zero.
+    pub fn div(&self, other: &Decimal) -> Result<Decimal, RuntimeError> {
+        if other.mantissa == 0 {
+            return Err(RuntimeError::DivisionByZero);
+        }
+        let target = DIV_SCALE;
+        let shift = target as i32 + other.scale as i32 - self.scale as i32;
+        let (numerator, denominator) = if shift >= 0 {
+            let factor = pow10(shift as u32).ok_or_else(overflow)?;
+            let numerator = self.mantissa.checked_mul(factor).ok_or_else(overflow)?;
+            (numerator, other.mantissa)
+        } else {
+            let factor = pow10((-shift) as u32).ok_or_else(overflow)?;
+            let denominator = other.mantissa.checked_mul(factor).ok_or_else(overflow)?;
+            (self.mantissa, denominator)
+        };
+        let quotient = numerator / denominator;
+        Decimal::from_parts(quotient, target)
+    }
+
+    pub fn neg(&self) -> Result<Decimal, RuntimeError> {
+        let mantissa = self.mantissa.checked_neg().ok_or_else(overflow)?;
+        Decimal::from_parts(mantissa, self.scale)
+    }
+
+    pub fn cmp(&self, other: &Decimal) -> Ordering {
+        let left_sign = self.mantissa.signum();
+        let right_sign = other.mantissa.signum();
+        if left_sign != right_sign {
+            return left_sign.cmp(&right_sign);
+        }
+        if left_sign == 0 {
+            return Ordering::Equal;
+        }
+        let magnitude = self.cmp_magnitude(other);
+        if left_sign < 0 {
+            magnitude.reverse()
+        } else {
+            magnitude
+        }
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.mantissa == 0
+    }
+
+    pub fn to_i64_exact(&self) -> Option<i64> {
+        if self.scale != 0 {
+            return None;
+        }
+        i64::try_from(self.mantissa).ok()
+    }
+
+    pub fn mantissa(&self) -> i128 {
+        self.mantissa
+    }
+
+    pub fn scale(&self) -> u8 {
+        self.scale
+    }
+
+    fn cmp_magnitude(&self, other: &Decimal) -> Ordering {
+        let (left_int, left_frac) = magnitude_parts(self);
+        let (right_int, right_frac) = magnitude_parts(other);
+        let integer_order = left_int
+            .len()
+            .cmp(&right_int.len())
+            .then_with(|| left_int.cmp(&right_int));
+        if integer_order != Ordering::Equal {
+            return integer_order;
+        }
+        let max_fraction = left_frac.len().max(right_frac.len());
+        let left_bytes = left_frac.as_bytes();
+        let right_bytes = right_frac.as_bytes();
+        for index in 0..max_fraction {
+            let left = left_bytes.get(index).copied().unwrap_or(b'0');
+            let right = right_bytes.get(index).copied().unwrap_or(b'0');
+            let order = left.cmp(&right);
+            if order != Ordering::Equal {
+                return order;
+            }
+        }
+        Ordering::Equal
+    }
+}
+
+fn magnitude_parts(value: &Decimal) -> (String, String) {
+    let magnitude = value.mantissa.unsigned_abs();
+    let scale = value.scale as u32;
+    let divisor = 10u128.pow(scale);
+    let integer = magnitude / divisor;
+    let fraction = magnitude % divisor;
+    let integer_text = integer.to_string();
+    let fraction_text = if scale == 0 {
+        String::new()
+    } else {
+        format!("{:0width$}", fraction, width = scale as usize)
+    };
+    (integer_text, fraction_text)
+}

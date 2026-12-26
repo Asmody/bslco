@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/bsl-syntax", "crates/bsl-cli", "crates/bsl-semantics", "crates/bsl-ir"]
+members = [
+    "crates/bsl-syntax",
+    "crates/bsl-cli",
+    "crates/bsl-semantics",
+    "crates/bsl-ir",
+    "crates/bsl-runtime",
+]
 
 [workspace.package]
 version = "0.1.0"

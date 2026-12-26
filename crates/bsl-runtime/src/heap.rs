@@ -1,0 +1,225 @@
+use crate::decimal::Decimal;
+use crate::error::RuntimeError;
+use crate::value::{ObjId, Value};
+
+pub type HostId = u32;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallableValue {
+    ModuleMethod { module: u32, symbol: u32, name: String },
+    ExportMethod { module: u32, export: u32, name: String },
+    Builtin { id: u32, name: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RefTarget {
+    Cell(Value),
+    Member { object: Value, name: String },
+    Index { object: Value, index: Value },
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct IteratorState {
+    pub items: Vec<Value>,
+    pub index: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum HeapObject {
+    Decimal(Decimal),
+    String(Vec<u16>),
+    Array(Vec<Value>),
+    Structure(Vec<(String, Value)>),
+    Map(Vec<(Value, Value)>),
+    Ref(RefTarget),
+    BoundMethod { receiver: Value, name: String },
+    Callable(CallableValue),
+    Iterator(IteratorState),
+    ModuleRef(u32),
+    Host { id: HostId, type_name: String },
+}
+
+struct Slot {
+    generation: u32,
+    object: Option<HeapObject>,
+    marked: bool,
+}
+
+/// Arena of heap objects with generation-checked handles and a mark-sweep
+/// collector. Host objects are GC leaves and must not store heap `Value`s.
+pub struct Heap {
+    slots: Vec<Slot>,
+    free: Vec<u32>,
+    gc_stress: bool,
+    collections: u64,
+}
+
+impl Default for Heap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Heap {
+    pub fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            free: Vec::new(),
+            gc_stress: false,
+            collections: 0,
+        }
+    }
+
+    pub fn alloc(&mut self, object: HeapObject) -> ObjId {
+        if let Some(index) = self.free.pop() {
+            let slot = &mut self.slots[index as usize];
+            debug_assert!(slot.object.is_none());
+            slot.generation = slot.generation.wrapping_add(1);
+            slot.object = Some(object);
+            slot.marked = false;
+            return ObjId {
+                index,
+                generation: slot.generation,
+            };
+        }
+        let index = self.slots.len() as u32;
+        self.slots.push(Slot {
+            generation: 0,
+            object: Some(object),
+            marked: false,
+        });
+        ObjId {
+            index,
+            generation: 0,
+        }
+    }
+
+    pub fn get(&self, id: ObjId) -> Result<&HeapObject, RuntimeError> {
+        let slot = self
+            .slots
+            .get(id.index as usize)
+            .ok_or(RuntimeError::InvalidHandle)?;
+        if slot.generation != id.generation {
+            return Err(RuntimeError::InvalidHandle);
+        }
+        slot.object.as_ref().ok_or(RuntimeError::InvalidHandle)
+    }
+
+    pub fn get_mut(&mut self, id: ObjId) -> Result<&mut HeapObject, RuntimeError> {
+        let slot = self
+            .slots
+            .get_mut(id.index as usize)
+            .ok_or(RuntimeError::InvalidHandle)?;
+        if slot.generation != id.generation {
+            return Err(RuntimeError::InvalidHandle);
+        }
+        slot.object.as_mut().ok_or(RuntimeError::InvalidHandle)
+    }
+
+    /// Marks everything reachable from `roots`, sweeps unreachable entries,
+    /// and returns how many objects were freed.
+    pub fn collect(&mut self, roots: &[Value]) -> usize {
+        self.collections = self.collections.wrapping_add(1);
+        for slot in &mut self.slots {
+            slot.marked = false;
+        }
+        let mut worklist: Vec<ObjId> = Vec::new();
+        for value in roots {
+            if let Some(id) = value.heap_obj() {
+                self.mark(id, &mut worklist);
+            }
+        }
+        while let Some(id) = worklist.pop() {
+            let mut children = Vec::new();
+            if let Ok(object) = self.get(id) {
+                collect_children(object, &mut children);
+            }
+            for child in children {
+                self.mark(child, &mut worklist);
+            }
+        }
+        let mut freed = 0usize;
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            if slot.object.is_some() && !slot.marked {
+                slot.object = None;
+                slot.generation = slot.generation.wrapping_add(1);
+                slot.marked = false;
+                self.free.push(index as u32);
+                freed += 1;
+            } else {
+                slot.marked = false;
+            }
+        }
+        freed
+    }
+
+    pub fn live_count(&self) -> usize {
+        self.slots.iter().filter(|slot| slot.object.is_some()).count()
+    }
+
+    pub fn set_gc_stress(&mut self, enabled: bool) {
+        self.gc_stress = enabled;
+    }
+
+    pub fn gc_stress(&self) -> bool {
+        self.gc_stress
+    }
+
+    pub fn collections(&self) -> u64 {
+        self.collections
+    }
+
+    fn mark(&mut self, id: ObjId, worklist: &mut Vec<ObjId>) {
+        if let Some(slot) = self.slots.get_mut(id.index as usize) {
+            if slot.generation == id.generation && slot.object.is_some() && !slot.marked {
+                slot.marked = true;
+                worklist.push(id);
+            }
+        }
+    }
+}
+
+fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
+    let mut push_value = |value: Value| {
+        if let Some(id) = value.heap_obj() {
+            out.push(id);
+        }
+    };
+    match object {
+        HeapObject::Array(items) => {
+            for item in items {
+                push_value(*item);
+            }
+        }
+        HeapObject::Structure(fields) => {
+            for (_, value) in fields {
+                push_value(*value);
+            }
+        }
+        HeapObject::Map(entries) => {
+            for (key, value) in entries {
+                push_value(*key);
+                push_value(*value);
+            }
+        }
+        HeapObject::Ref(target) => match target {
+            RefTarget::Cell(value) => push_value(*value),
+            RefTarget::Member { object, .. } => push_value(*object),
+            RefTarget::Index { object, index } => {
+                push_value(*object);
+                push_value(*index);
+            }
+        },
+        HeapObject::BoundMethod { receiver, .. } => push_value(*receiver),
+        HeapObject::Iterator(state) => {
+            for item in &state.items {
+                push_value(*item);
+            }
+        }
+        HeapObject::Decimal(_)
+        | HeapObject::String(_)
+        | HeapObject::Callable(_)
+        | HeapObject::ModuleRef(_)
+        | HeapObject::Host { .. } => {}
+    }
+}
