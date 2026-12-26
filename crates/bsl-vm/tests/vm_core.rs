@@ -355,3 +355,43 @@ fn handler_range_catches_runtime_errors_and_raises() {
     let raised = run_export(&files, "main", "ЧерезВызов", vec![]).unwrap();
     assert_eq!(raised.as_int(), Some(99));
 }
+
+#[test]
+fn call_export_arguments_are_rooted_across_module_initialization() {
+    let source = "Перем Г;\n\
+                  Функция Вернуть(Знач Х) Экспорт\n\
+                      Возврат Х;\n\
+                  КонецФункции\n\
+                  Функция Первый(Знач Х) Экспорт\n\
+                      Возврат Х[1];\n\
+                  КонецФункции\n\
+                  Г = 1;";
+    let files = [("main.os", source)];
+
+    // Default safepoint path: a fresh VM collects at the first $entry instruction
+    // because instructions_executed == 0, while the call argument lives only in
+    // Rust locals.
+    let mut vm = build_vm(&files);
+    let text = vm.runtime_mut().alloc_string("аргумент");
+    let returned = vm.call_export("main", "Вернуть", vec![text]).unwrap();
+    assert_eq!(
+        value_to_string(&vm.runtime().heap, returned).expect("argument string survives"),
+        "аргумент"
+    );
+    assert!(
+        vm.runtime().heap.collections() >= 1,
+        "expected at least one collection during module initialization"
+    );
+
+    // GC stress path: every instruction boundary collects while initializing
+    // and executing; heap objects reachable through the argument must survive.
+    let mut stressed = build_vm(&files);
+    stressed.runtime_mut().heap.set_gc_stress(true);
+    let array = stressed.runtime_mut().alloc_array(vec![Value::int(7)]);
+    let first = stressed.call_export("main", "Первый", vec![array]).unwrap();
+    assert_eq!(first.as_int(), Some(7));
+    assert!(
+        stressed.runtime().heap.collections() >= 1,
+        "expected GC stress collections"
+    );
+}

@@ -60,6 +60,9 @@ pub struct Vm {
     frames: Vec<Frame>,
     globals: Vec<Vec<SlotStorage>>,
     module_states: Vec<ModuleState>,
+    /// Values that must survive a safepoint while they only live in Rust
+    /// locals (for example `call_export` arguments during module init).
+    transient_roots: Vec<Value>,
     instructions_executed: u64,
 }
 
@@ -79,6 +82,7 @@ impl Vm {
             frames: Vec::new(),
             globals,
             module_states,
+            transient_roots: Vec::new(),
             instructions_executed: 0,
         }
     }
@@ -116,13 +120,18 @@ impl Vm {
                 module: module_name.to_string(),
                 export: function_name.to_string(),
             })?;
-        if let Err(error) = self.ensure_initialized() {
-            return Err(self.step_error_to_vm_error(error));
-        }
-        match self.call_function(module_id, func_id, args) {
+        let root_start = self.transient_roots.len();
+        self.transient_roots.extend_from_slice(&args);
+        let result = match self.ensure_initialized() {
+            Ok(()) => self.call_function(module_id, func_id, args),
+            Err(error) => Err(error),
+        };
+        let result = match result {
             Ok(value) => Ok(value),
             Err(error) => Err(self.step_error_to_vm_error(error)),
-        }
+        };
+        self.transient_roots.truncate(root_start);
+        result
     }
 
     pub fn runtime(&self) -> &Runtime {
@@ -1054,6 +1063,9 @@ impl Vm {
             for slot in module_globals {
                 push_slot_root(&mut roots, slot);
             }
+        }
+        for value in &self.transient_roots {
+            roots.push(*value);
         }
         roots
     }
