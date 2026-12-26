@@ -7,7 +7,7 @@ use bsl_runtime::{decode_utf16, type_name, Heap, HeapObject, Runtime, Value, Val
 use bsl_vm::{TraceFrame, Vm, VmError};
 
 use crate::compile::{compile_file, CompileError};
-use crate::harness::{UnitTestHost, UnitTestState};
+use crate::harness::{AssertRootHost, UnitTestHost, UnitTestState};
 
 /// A single assertion failure or uncaught BSL exception.
 ///
@@ -58,6 +58,18 @@ impl fmt::Display for RunError {
 impl std::error::Error for RunError {}
 
 pub fn run_test_file(path: &Path) -> Result<TestReport, RunError> {
+    run_test_file_inner(path, false)
+}
+
+/// Runs a test file with GC stress enabled on every VM safepoint.
+///
+/// Used by conformance tests to verify that host objects root the values they
+/// retain.
+pub fn run_test_file_with_gc_stress(path: &Path) -> Result<TestReport, RunError> {
+    run_test_file_inner(path, true)
+}
+
+fn run_test_file_inner(path: &Path, gc_stress: bool) -> Result<TestReport, RunError> {
     let module_name = path
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -66,10 +78,16 @@ pub fn run_test_file(path: &Path) -> Result<TestReport, RunError> {
     let program = compile_file(path).map_err(RunError::Compile)?;
 
     let mut runtime = Runtime::new();
+    if gc_stress {
+        runtime.heap.set_gc_stress(true);
+    }
+    runtime.install_standard_globals();
     let state = Rc::new(RefCell::new(UnitTestState::default()));
     let host_value = runtime.add_host(Box::new(UnitTestHost {
         state: state.clone(),
     }));
+    let assert_value = runtime.add_host(Box::new(AssertRootHost::new(state.clone())));
+    runtime.set_named_global("Ожидаем", assert_value);
     let mut vm = Vm::new(program, runtime);
 
     let names_value = vm

@@ -6,4 +6,6 @@ pub mod report;
 pub use compile::{compile_file, CompileError};
 pub use harness::{UnitTestHost, UnitTestState};
 pub use registry::standard_registry;
-pub use report::{run_test_file, run_test_files, RunError, TestFailure, TestReport};
+pub use report::{
+    run_test_file, run_test_file_with_gc_stress, run_test_files, RunError, TestFailure, TestReport,
+};

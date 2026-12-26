@@ -1,8 +1,10 @@
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::rc::Rc;
 
 use bsl_runtime::{
-    to_bool, value_to_string, values_equal, Heap, HostObject, RuntimeError, Value,
+    decode_utf16, to_bool, type_name, value_to_string, values_equal, Decimal, Heap, HeapObject,
+    HostObject, RuntimeError, Value, ValueTag,
 };
 
 #[derive(Debug, Default, Clone)]
@@ -98,9 +100,258 @@ impl HostObject for UnitTestHost {
                     ));
                 }
             }
+            "тестпройден" => {}
+            "тестпровален" => {
+                let message = require_arg(name, args, 0)?;
+                let text = value_to_string(heap, message)?;
+                self.bump_checks();
+                self.push_failure(text);
+            }
+            "подробныеописанияошибок" => {
+                let _ = require_arg(name, args, 0)?;
+            }
+            "проверитьтип" => {
+                let value = require_arg(name, args, 0)?;
+                let expected = require_arg(name, args, 1)?;
+                let actual = type_name(heap, value);
+                let expected_name = expected_type_name(heap, expected)?;
+                let canonical = canonical_type_label(&expected_name);
+                let ok = actual.to_lowercase() == canonical.to_lowercase();
+                self.bump_checks();
+                if !ok {
+                    let comment = match args.get(2).copied() {
+                        Some(value) => value_to_string(heap, value).unwrap_or_default(),
+                        None => String::new(),
+                    };
+                    let prefix = if comment.is_empty() {
+                        "Проверка типа".to_string()
+                    } else {
+                        comment
+                    };
+                    self.push_failure(format!(
+                        "{prefix}: ожидался '{canonical}', получен '{actual}'"
+                    ));
+                }
+            }
             _ => return Err(RuntimeError::UnknownMethod(name.to_string())),
         }
         Ok(Value::undefined())
+    }
+}
+
+/// Root host object installed as the named global `Ожидаем`.
+///
+/// `Ожидаем.Что(значение[, сообщение])` spawns an [`AssertionHost`] which
+/// keeps the checked value rooted for the lifetime of the fluent assertion.
+pub struct AssertRootHost {
+    pub state: Rc<RefCell<UnitTestState>>,
+    spawned: Option<Box<dyn HostObject>>,
+}
+
+impl AssertRootHost {
+    pub fn new(state: Rc<RefCell<UnitTestState>>) -> Self {
+        Self {
+            state,
+            spawned: None,
+        }
+    }
+}
+
+impl HostObject for AssertRootHost {
+    fn type_name(&self) -> &str {
+        "Ожидаем"
+    }
+
+    fn get_member(&mut self, _heap: &mut Heap, _name: &str) -> Option<Value> {
+        None
+    }
+
+    fn set_member(
+        &mut self,
+        _heap: &mut Heap,
+        name: &str,
+        _value: Value,
+    ) -> Result<(), RuntimeError> {
+        Err(RuntimeError::UnknownMember(name.to_string()))
+    }
+
+    fn call_method(
+        &mut self,
+        heap: &mut Heap,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        match name.to_lowercase().as_str() {
+            "что" => {
+                let value = require_arg(name, args, 0)?;
+                let message = match args.get(1).copied() {
+                    Some(argument)
+                        if !matches!(argument.tag(), ValueTag::Undefined | ValueTag::Omitted) =>
+                    {
+                        Some(value_to_string(heap, argument)?)
+                    }
+                    _ => None,
+                };
+                self.spawned = Some(Box::new(AssertionHost {
+                    state: self.state.clone(),
+                    value,
+                    message,
+                }));
+                Ok(Value::undefined())
+            }
+            _ => Err(RuntimeError::UnknownMethod(name.to_string())),
+        }
+    }
+
+    fn take_spawned_host(&mut self) -> Option<Box<dyn HostObject>> {
+        self.spawned.take()
+    }
+}
+
+/// Fluent assertion host returned by `Ожидаем.Что(...)`.
+pub struct AssertionHost {
+    pub state: Rc<RefCell<UnitTestState>>,
+    value: Value,
+    message: Option<String>,
+}
+
+impl AssertionHost {
+    fn bump_checks(&self) {
+        let mut state = self.state.borrow_mut();
+        state.checks += 1;
+    }
+
+    fn push_failure(&self, message: String) {
+        let mut state = self.state.borrow_mut();
+        state.failures.push(message);
+    }
+
+    fn format_failure(&self, detail: &str) -> String {
+        match &self.message {
+            Some(message) if !message.is_empty() => format!("{message}: {detail}"),
+            _ => detail.to_string(),
+        }
+    }
+}
+
+impl HostObject for AssertionHost {
+    fn type_name(&self) -> &str {
+        "Утверждение"
+    }
+
+    fn get_member(&mut self, _heap: &mut Heap, _name: &str) -> Option<Value> {
+        None
+    }
+
+    fn set_member(
+        &mut self,
+        _heap: &mut Heap,
+        name: &str,
+        _value: Value,
+    ) -> Result<(), RuntimeError> {
+        Err(RuntimeError::UnknownMember(name.to_string()))
+    }
+
+    fn call_method(
+        &mut self,
+        heap: &mut Heap,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        match name.to_lowercase().as_str() {
+            "равно" => {
+                let expected = require_arg(name, args, 0)?;
+                let equal = values_equal(heap, self.value, expected)?;
+                self.bump_checks();
+                if !equal {
+                    let expected_text = value_to_string(heap, expected).unwrap_or_default();
+                    let actual_text = value_to_string(heap, self.value).unwrap_or_default();
+                    self.push_failure(self.format_failure(&format!(
+                        "ожидалось '{expected_text}', получено '{actual_text}'"
+                    )));
+                }
+            }
+            "содержит" => {
+                let needle = require_arg(name, args, 0)?;
+                let found = contains(heap, self.value, needle)?;
+                self.bump_checks();
+                if !found {
+                    let container_text = value_to_string(heap, self.value).unwrap_or_default();
+                    let needle_text = value_to_string(heap, needle).unwrap_or_default();
+                    self.push_failure(self.format_failure(&format!(
+                        "ожидалось, что '{container_text}' содержит '{needle_text}'"
+                    )));
+                }
+            }
+            "этоистина" => {
+                let ok = self.value.tag() == ValueTag::Bool && self.value.as_bool() == Some(true);
+                self.bump_checks();
+                if !ok {
+                    let actual_text = value_to_string(heap, self.value).unwrap_or_default();
+                    self.push_failure(self.format_failure(&format!(
+                        "ожидалось значение 'Истина', получено '{actual_text}'"
+                    )));
+                }
+            }
+            "этоложь" => {
+                let ok = self.value.tag() == ValueTag::Bool && self.value.as_bool() == Some(false);
+                self.bump_checks();
+                if !ok {
+                    let actual_text = value_to_string(heap, self.value).unwrap_or_default();
+                    self.push_failure(self.format_failure(&format!(
+                        "ожидалось значение 'Ложь', получено '{actual_text}'"
+                    )));
+                }
+            }
+            "имеетдлину" => {
+                let expected = require_arg(name, args, 0)?;
+                let length = value_length(heap, self.value);
+                let ok = match length {
+                    Some(length) => values_equal(heap, Value::int(length as i64), expected)?,
+                    None => false,
+                };
+                self.bump_checks();
+                if !ok {
+                    let expected_text = value_to_string(heap, expected).unwrap_or_default();
+                    let actual_text = match length {
+                        Some(length) => length.to_string(),
+                        None => "неопределена".to_string(),
+                    };
+                    self.push_failure(self.format_failure(&format!(
+                        "ожидалась длина '{expected_text}', получено '{actual_text}'"
+                    )));
+                }
+            }
+            "большеилиравно" => {
+                let expected = require_arg(name, args, 0)?;
+                let ordering = numeric_cmp(heap, self.value, expected)?;
+                let ok = matches!(ordering, Some(Ordering::Greater | Ordering::Equal));
+                self.bump_checks();
+                if !ok {
+                    let expected_text = value_to_string(heap, expected).unwrap_or_default();
+                    let actual_text = value_to_string(heap, self.value).unwrap_or_default();
+                    self.push_failure(self.format_failure(&format!(
+                        "ожидалось значение больше или равно '{expected_text}', получено '{actual_text}'"
+                    )));
+                }
+            }
+            "существует" => {
+                let ok = !matches!(
+                    self.value.tag(),
+                    ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+                );
+                self.bump_checks();
+                if !ok {
+                    self.push_failure(self.format_failure("ожидалось существующее значение"));
+                }
+            }
+            _ => return Err(RuntimeError::UnknownMethod(name.to_string())),
+        }
+        Ok(Value::undefined())
+    }
+
+    fn roots(&self, out: &mut Vec<Value>) {
+        out.push(self.value);
     }
 }
 
@@ -108,4 +359,155 @@ fn require_arg(name: &str, args: &[Value], index: usize) -> Result<Value, Runtim
     args.get(index)
         .copied()
         .ok_or_else(|| RuntimeError::InsufficientArguments(name.to_string()))
+}
+
+fn heap_string_units<'a>(heap: &'a Heap, value: Value) -> Option<&'a [u16]> {
+    let id = value.heap_obj()?;
+    match heap.get(id).ok()? {
+        HeapObject::String(units) => Some(units.as_slice()),
+        _ => None,
+    }
+}
+
+fn decode_string_value(heap: &Heap, value: Value) -> Result<String, RuntimeError> {
+    match heap_string_units(heap, value) {
+        Some(units) => Ok(decode_utf16(units)),
+        None => Err(RuntimeError::TypeMismatch {
+            expected: "Строка",
+            actual: type_name(heap, value),
+        }),
+    }
+}
+
+fn expected_type_name(heap: &Heap, value: Value) -> Result<String, RuntimeError> {
+    match value.tag() {
+        ValueTag::Str => decode_string_value(heap, value),
+        ValueTag::Obj => {
+            let id = value.as_obj().ok_or(RuntimeError::InvalidHandle)?;
+            match heap.get(id)? {
+                HeapObject::Type { name } => Ok(name.clone()),
+                _ => Err(RuntimeError::TypeMismatch {
+                    expected: "Тип или Строка",
+                    actual: type_name(heap, value),
+                }),
+            }
+        }
+        _ => Err(RuntimeError::TypeMismatch {
+            expected: "Тип или Строка",
+            actual: type_name(heap, value),
+        }),
+    }
+}
+
+fn canonical_type_label(name: &str) -> String {
+    match name.to_lowercase().as_str() {
+        "string" | "строка" => "Строка".to_string(),
+        "number" | "число" => "Число".to_string(),
+        "boolean" | "булево" => "Булево".to_string(),
+        "date" | "дата" => "Дата".to_string(),
+        "undefined" | "неопределено" => "Неопределено".to_string(),
+        "null" => "Null".to_string(),
+        "array" | "массив" => "Массив".to_string(),
+        "structure" | "структура" => "Структура".to_string(),
+        "map" | "соответствие" => "Соответствие".to_string(),
+        "fixedarray" | "фиксированныймассив" => {
+            "ФиксированныйМассив".to_string()
+        }
+        "fixedstructure" | "фиксированнаяструктура" => {
+            "ФиксированнаяСтруктура".to_string()
+        }
+        "fixedmap" | "фиксированноесоответствие" => {
+            "ФиксированноеСоответствие".to_string()
+        }
+        "type" | "тип" => "Тип".to_string(),
+        "script" | "сценарий" => "Сценарий".to_string(),
+        "uuid" | "уникальныйидентификатор" => {
+            "УникальныйИдентификатор".to_string()
+        }
+        "jsonreader" | "чтениеjson" => "ЧтениеJSON".to_string(),
+        "object" | "объект" => "Объект".to_string(),
+        "ref" | "ссылка" => "Ссылка".to_string(),
+        _ => name.to_string(),
+    }
+}
+
+fn contains(heap: &Heap, haystack: Value, needle: Value) -> Result<bool, RuntimeError> {
+    match haystack.tag() {
+        ValueTag::Str => {
+            let Some(haystack_units) = heap_string_units(heap, haystack) else {
+                return Ok(false);
+            };
+            if needle.tag() != ValueTag::Str {
+                return Ok(false);
+            }
+            let Some(needle_units) = heap_string_units(heap, needle) else {
+                return Ok(false);
+            };
+            if needle_units.is_empty() {
+                return Ok(true);
+            }
+            Ok(haystack_units
+                .windows(needle_units.len())
+                .any(|window| window == needle_units))
+        }
+        ValueTag::Obj => {
+            let id = haystack.as_obj().ok_or(RuntimeError::InvalidHandle)?;
+            match heap.get(id)? {
+                HeapObject::Array(items) | HeapObject::FixedArray(items) => {
+                    for item in items {
+                        if values_equal(heap, *item, needle)? {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                }
+                _ => Ok(false),
+            }
+        }
+        _ => Ok(false),
+    }
+}
+
+fn value_length(heap: &Heap, value: Value) -> Option<usize> {
+    match value.tag() {
+        ValueTag::Str => heap_string_units(heap, value).map(<[u16]>::len),
+        ValueTag::Obj => {
+            let id = value.as_obj()?;
+            match heap.get(id).ok()? {
+                HeapObject::Array(items) | HeapObject::FixedArray(items) => Some(items.len()),
+                HeapObject::Structure(fields) | HeapObject::FixedStructure(fields) => {
+                    Some(fields.len())
+                }
+                HeapObject::Map(entries) | HeapObject::FixedMap(entries) => Some(entries.len()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn decimal_value(heap: &Heap, value: Value) -> Result<Option<Decimal>, RuntimeError> {
+    match value.tag() {
+        ValueTag::Int => Ok(Some(Decimal::from_i64(value.as_int().unwrap_or(0)))),
+        ValueTag::Decimal => {
+            let id = value.heap_obj().ok_or(RuntimeError::InvalidHandle)?;
+            match heap.get(id)? {
+                HeapObject::Decimal(decimal) => Ok(Some(*decimal)),
+                _ => Ok(None),
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+fn numeric_cmp(heap: &Heap, left: Value, right: Value) -> Result<Option<Ordering>, RuntimeError> {
+    if let (Some(left_int), Some(right_int)) = (left.as_int(), right.as_int()) {
+        return Ok(Some(left_int.cmp(&right_int)));
+    }
+    let (Some(left_decimal), Some(right_decimal)) =
+        (decimal_value(heap, left)?, decimal_value(heap, right)?)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(left_decimal.cmp(&right_decimal)))
 }

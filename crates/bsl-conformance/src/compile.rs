@@ -1,5 +1,5 @@
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use bsl_ir::{
     encode_module, lower_program, optimize_module, AirValidationError, BytecodeValidationError,
@@ -44,7 +44,8 @@ impl std::error::Error for CompileError {}
 /// module loading, binding, AIR lowering, optimization, bytecode encoding,
 /// validation and `VmProgram` construction.
 pub fn compile_file(path: &Path) -> Result<VmProgram, CompileError> {
-    let graph = ModuleLoader::new(Vec::new())
+    let stdlib = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("stdlib");
+    let graph = ModuleLoader::new(vec![stdlib])
         .load(path)
         .map_err(CompileError::Io)?;
     if !graph.diagnostics.is_empty() {

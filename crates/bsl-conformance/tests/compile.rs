@@ -199,3 +199,95 @@ fn compile_is_deterministic() {
     assert_eq!(first, second);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn standard_registry_covers_m3_matrix() {
+    let registry = standard_registry();
+
+    let types: &[(&str, &[&str])] = &[
+        ("Массив", &["Array"]),
+        ("Структура", &["Structure"]),
+        ("Соответствие", &["Map"]),
+        ("ФиксированныйМассив", &[]),
+        ("ФиксированнаяСтруктура", &[]),
+        ("ФиксированноеСоответствие", &[]),
+        ("УникальныйИдентификатор", &[]),
+        ("ЧтениеJSON", &[]),
+    ];
+    for (name, aliases) in types.iter().copied() {
+        for candidate in std::iter::once(name).chain(aliases.iter().copied()) {
+            let ty = registry
+                .find_type(candidate)
+                .unwrap_or_else(|| panic!("type {candidate} should be registered"));
+            assert_eq!(ty.name, name, "type {candidate} canonical name");
+            assert!(ty.constructible, "type {name} should be constructible");
+        }
+    }
+
+    for name in ["НаправлениеПоиска", "Ожидаем"] {
+        assert!(
+            registry.find_global_property(name).is_some(),
+            "global property {name} should be registered"
+        );
+    }
+
+    let functions: &[(&str, &[&str], usize, usize)] = &[
+        ("ТипЗнч", &[], 1, 0),
+        ("Строка", &[], 1, 0),
+        ("Число", &[], 1, 0),
+        ("СтрДлина", &[], 1, 0),
+        ("Тип", &[], 1, 0),
+        ("ЗагрузитьСценарийИзСтроки", &[], 1, 0),
+        ("ЗаполнитьЗначенияСвойств", &[], 2, 0),
+        ("ОписаниеОшибки", &[], 0, 0),
+        ("ИнформацияОбОшибке", &[], 0, 0),
+        ("ПобитовоеИ", &[], 2, 0),
+        ("ПобитовоеИНе", &[], 2, 0),
+        ("ПобитовоеИли", &[], 2, 0),
+        ("ПобитовоеИсключительноеИли", &[], 2, 0),
+        ("ПобитовыйСдвигВлево", &[], 2, 0),
+        ("ПобитовыйСдвигВправо", &[], 2, 0),
+        ("УстановитьБит", &[], 3, 0),
+        ("ПроверитьБит", &[], 2, 0),
+        ("ПроверитьПоБитовойМаске", &[], 2, 0),
+        ("СтрНачинаетсяС", &["StrStartsWith"], 2, 0),
+        ("СтрЗаканчиваетсяНа", &["StrEndsWith"], 2, 0),
+        ("СтрРазделить", &["StrSplit"], 2, 1),
+        ("СтрШаблон", &[], 1, 10),
+        ("СтрСоединить", &[], 1, 1),
+        ("СтрНайти", &[], 2, 3),
+        ("Найти", &[], 2, 1),
+        ("Сред", &[], 3, 0),
+        ("НСтр", &[], 1, 1),
+        ("ПрочитатьJSON", &[], 1, 1),
+    ];
+    for (name, aliases, required, optional) in functions.iter().copied() {
+        let function = registry
+            .find_global_function(name)
+            .unwrap_or_else(|| panic!("global function {name} should be registered"));
+        assert_eq!(function.name, name, "global function canonical name");
+        assert!(function.is_function, "global {name} should be a function");
+        assert_eq!(
+            function.params.len(),
+            required + optional,
+            "global {name} arity"
+        );
+        for (index, param) in function.params.iter().enumerate() {
+            assert!(
+                param.by_value,
+                "global {name} param {index} should be by value"
+            );
+            assert_eq!(
+                param.optional,
+                index >= required,
+                "global {name} param {index} optionality"
+            );
+        }
+        for alias in aliases.iter().copied() {
+            let found = registry
+                .find_global_function(alias)
+                .unwrap_or_else(|| panic!("global alias {alias} for {name} should resolve"));
+            assert_eq!(found.id, function.id, "global alias {alias} target");
+        }
+    }
+}

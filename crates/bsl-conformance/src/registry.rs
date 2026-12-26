@@ -6,16 +6,67 @@ use bsl_semantics::{ContextRegistry, ParamInfo};
 /// does not emit by-reference argument modes for variable arguments.
 pub fn standard_registry() -> ContextRegistry {
     let mut registry = ContextRegistry::new();
-    registry.register_type("Массив", &["Array"], true);
-    registry.register_type("Структура", &["Structure"], true);
-    registry.register_type("Соответствие", &["Map"], true);
-    for name in ["ТипЗнч", "Строка", "Число", "СтрДлина"] {
-        registry.register_global_function(
-            name,
-            &[],
-            vec![ParamInfo::required("Значение").by_value()],
-            true,
-        );
+
+    for (name, aliases) in [
+        ("Массив", &["Array"][..]),
+        ("Структура", &["Structure"][..]),
+        ("Соответствие", &["Map"][..]),
+        ("ФиксированныйМассив", &[][..]),
+        ("ФиксированнаяСтруктура", &[][..]),
+        ("ФиксированноеСоответствие", &[][..]),
+        ("УникальныйИдентификатор", &[][..]),
+        ("ЧтениеJSON", &[][..]),
+    ] {
+        registry.register_type(name, aliases, true);
     }
+
+    for name in ["НаправлениеПоиска", "Ожидаем"] {
+        registry.register_global_property(name, &[]);
+    }
+
+    let mut register = |name: &str, aliases: &[&str], required: usize, optional: usize| {
+        let mut params = Vec::with_capacity(required + optional);
+        for index in 0..required {
+            params.push(ParamInfo::required(&format!("Аргумент{}", index + 1)).by_value());
+        }
+        for index in 0..optional {
+            params
+                .push(ParamInfo::optional(&format!("Аргумент{}", required + index + 1)).by_value());
+        }
+        registry.register_global_function(name, aliases, params, true);
+    };
+
+    register("ТипЗнч", &[], 1, 0);
+    register("Строка", &[], 1, 0);
+    register("Число", &[], 1, 0);
+    register("СтрДлина", &[], 1, 0);
+    register("Тип", &[], 1, 0);
+    register("ЗагрузитьСценарийИзСтроки", &[], 1, 0);
+    register("ЗаполнитьЗначенияСвойств", &[], 2, 0);
+    register("ОписаниеОшибки", &[], 0, 0);
+    register("ИнформацияОбОшибке", &[], 0, 0);
+
+    register("ПобитовоеИ", &[], 2, 0);
+    register("ПобитовоеИНе", &[], 2, 0);
+    register("ПобитовоеИли", &[], 2, 0);
+    register("ПобитовоеИсключительноеИли", &[], 2, 0);
+    register("ПобитовыйСдвигВлево", &[], 2, 0);
+    register("ПобитовыйСдвигВправо", &[], 2, 0);
+    register("УстановитьБит", &[], 3, 0);
+    register("ПроверитьБит", &[], 2, 0);
+    register("ПроверитьПоБитовойМаске", &[], 2, 0);
+
+    register("СтрНачинаетсяС", &["StrStartsWith"], 2, 0);
+    register("СтрЗаканчиваетсяНа", &["StrEndsWith"], 2, 0);
+    register("СтрРазделить", &["StrSplit"], 2, 1);
+    register("СтрШаблон", &[], 1, 10);
+    register("СтрСоединить", &[], 1, 1);
+    register("СтрНайти", &[], 2, 3);
+    register("Найти", &[], 2, 1);
+    register("Сред", &[], 3, 0);
+    register("НСтр", &[], 1, 1);
+
+    register("ПрочитатьJSON", &[], 1, 1);
+
     registry
 }
