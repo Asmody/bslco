@@ -1,11 +1,16 @@
+pub mod collections;
 pub mod decimal;
 pub mod error;
 pub mod heap;
+pub mod ops;
+pub mod runtime;
 pub mod value;
 
 pub use decimal::Decimal;
 pub use error::RuntimeError;
 pub use heap::{CallableValue, Heap, HeapObject, HostId, IteratorState, RefTarget};
+pub use ops::{to_bool, type_name, value_to_string, values_equal, BinOp, UnOp};
+pub use runtime::{HostObject, Runtime};
 pub use value::{ObjId, Value, ValueTag};
 
 /// Encodes a Rust string as UTF-16 code units.

@@ -1,0 +1,483 @@
+use std::cmp::Ordering;
+
+use crate::decimal::Decimal;
+use crate::error::RuntimeError;
+use crate::heap::{Heap, HeapObject};
+use crate::runtime::Runtime;
+use crate::value::{Value, ValueTag};
+
+/// Binary operators supported by the runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Eq,
+    NotEq,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+}
+
+/// Unary operators supported by the runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnOp {
+    Plus,
+    Minus,
+    Not,
+}
+
+/// Numeric text parsed by `Число` and unary `+`: an exact integer when it fits
+/// in `i64`, otherwise a decimal.
+pub(crate) enum ParsedNumber {
+    Int(i64),
+    Decimal(Decimal),
+}
+
+pub(crate) fn is_numeric(tag: ValueTag) -> bool {
+    matches!(tag, ValueTag::Int | ValueTag::Decimal)
+}
+
+pub(crate) fn string_units<'a>(heap: &'a Heap, value: Value) -> Result<&'a [u16], RuntimeError> {
+    if value.tag() != ValueTag::Str {
+        return Err(RuntimeError::TypeMismatch {
+            expected: "Строка",
+            actual: type_name(heap, value),
+        });
+    }
+    let id = value.heap_obj().ok_or(RuntimeError::InvalidHandle)?;
+    match heap.get(id)? {
+        HeapObject::String(units) => Ok(units),
+        _ => Err(RuntimeError::InvalidOperand(
+            "Повреждённое строковое значение".to_string(),
+        )),
+    }
+}
+
+pub(crate) fn decode_string(heap: &Heap, value: Value) -> Result<String, RuntimeError> {
+    let units = string_units(heap, value)?;
+    Ok(crate::decode_utf16(units))
+}
+
+pub(crate) fn decimal_from_value(heap: &Heap, value: Value) -> Result<Decimal, RuntimeError> {
+    match value.tag() {
+        ValueTag::Int => Ok(Decimal::from_i64(value.as_int().unwrap_or(0))),
+        ValueTag::Decimal => {
+            let id = value.heap_obj().ok_or(RuntimeError::InvalidHandle)?;
+            match heap.get(id)? {
+                HeapObject::Decimal(decimal) => Ok(*decimal),
+                _ => Err(RuntimeError::InvalidOperand(
+                    "Повреждённое десятичное значение".to_string(),
+                )),
+            }
+        }
+        _ => Err(RuntimeError::TypeMismatch {
+            expected: "Число",
+            actual: type_name(heap, value),
+        }),
+    }
+}
+
+pub(crate) fn index_to_i64(heap: &Heap, index: Value) -> Result<i64, RuntimeError> {
+    match index.tag() {
+        ValueTag::Int => Ok(index.as_int().unwrap_or(0)),
+        ValueTag::Decimal => {
+            let decimal = decimal_from_value(heap, index)?;
+            decimal.to_i64_exact().ok_or_else(|| RuntimeError::TypeMismatch {
+                expected: "целое число",
+                actual: "Число".to_string(),
+            })
+        }
+        _ => Err(RuntimeError::TypeMismatch {
+            expected: "Число",
+            actual: type_name(heap, index),
+        }),
+    }
+}
+
+pub(crate) fn one_based_position(index: i64, len: usize) -> Result<usize, RuntimeError> {
+    if index < 1 || index as u128 > len as u128 {
+        return Err(RuntimeError::IndexOutOfBounds(format!(
+            "индекс {index} вне диапазона 1..={len}"
+        )));
+    }
+    usize::try_from(index - 1).map_err(|_| {
+        RuntimeError::IndexOutOfBounds(format!("индекс {index} вне диапазона 1..={len}"))
+    })
+}
+
+pub(crate) fn parse_number_text(text: &str) -> Result<ParsedNumber, RuntimeError> {
+    if text.is_empty() {
+        return Err(RuntimeError::InvalidOperand(
+            "пустая строка числа".to_string(),
+        ));
+    }
+    if !text.contains('.') {
+        if let Ok(value) = text.parse::<i64>() {
+            return Ok(ParsedNumber::Int(value));
+        }
+    }
+    Ok(ParsedNumber::Decimal(Decimal::parse(text)?))
+}
+
+/// Returns the canonical BSL type name of a value.
+pub fn type_name(heap: &Heap, value: Value) -> String {
+    match value.tag() {
+        ValueTag::Undefined | ValueTag::Omitted => "Неопределено".to_string(),
+        ValueTag::Null => "Null".to_string(),
+        ValueTag::Bool => "Булево".to_string(),
+        ValueTag::Int | ValueTag::Decimal => "Число".to_string(),
+        ValueTag::Str => "Строка".to_string(),
+        ValueTag::Date | ValueTag::EmptyDate => "Дата".to_string(),
+        ValueTag::Ref => "Ссылка".to_string(),
+        ValueTag::Obj => {
+            let Some(id) = value.as_obj() else {
+                return "Объект".to_string();
+            };
+            match heap.get(id) {
+                Ok(HeapObject::Array(_)) => "Массив".to_string(),
+                Ok(HeapObject::Structure(_)) => "Структура".to_string(),
+                Ok(HeapObject::Map(_)) => "Соответствие".to_string(),
+                Ok(HeapObject::Host { type_name, .. }) => type_name.clone(),
+                _ => "Объект".to_string(),
+            }
+        }
+    }
+}
+
+/// Converts a value to its string representation for `Строка` and error
+/// messages. Empty date and `Undefined` produce an empty string.
+pub fn value_to_string(heap: &Heap, value: Value) -> Result<String, RuntimeError> {
+    match value.tag() {
+        ValueTag::Undefined | ValueTag::Omitted => Ok(String::new()),
+        ValueTag::Null => Ok("Null".to_string()),
+        ValueTag::Bool => Ok(if value.as_bool().unwrap_or(false) {
+            "Истина".to_string()
+        } else {
+            "Ложь".to_string()
+        }),
+        ValueTag::Int => Ok(value.as_int().unwrap_or(0).to_string()),
+        ValueTag::Decimal => Ok(decimal_from_value(heap, value)?.to_string()),
+        ValueTag::Str => decode_string(heap, value),
+        ValueTag::Date => {
+            let seconds = value.as_date().ok_or(RuntimeError::InvalidHandle)?;
+            Ok(format_date(seconds))
+        }
+        ValueTag::EmptyDate => Ok(String::new()),
+        ValueTag::Obj => {
+            let id = value.as_obj().ok_or(RuntimeError::InvalidHandle)?;
+            match heap.get(id)? {
+                HeapObject::Array(_) => Ok("Массив".to_string()),
+                HeapObject::Structure(_) => Ok("Структура".to_string()),
+                HeapObject::Map(_) => Ok("Соответствие".to_string()),
+                HeapObject::Host { type_name, .. } => Ok(type_name.clone()),
+                _ => Ok("Объект".to_string()),
+            }
+        }
+        ValueTag::Ref => Ok("Ссылка".to_string()),
+    }
+}
+
+/// Semantic equality: numeric cross-type comparison, string content, and object
+/// identity. Values of unrelated types are not equal rather than an error.
+pub fn values_equal(heap: &Heap, a: Value, b: Value) -> Result<bool, RuntimeError> {
+    match (a.tag(), b.tag()) {
+        (ValueTag::Undefined, ValueTag::Undefined)
+        | (ValueTag::Null, ValueTag::Null)
+        | (ValueTag::Omitted, ValueTag::Omitted)
+        | (ValueTag::EmptyDate, ValueTag::EmptyDate) => Ok(true),
+        (ValueTag::Bool, ValueTag::Bool) => Ok(a.as_bool() == b.as_bool()),
+        (ValueTag::Int, ValueTag::Int) => Ok(a.as_int() == b.as_int()),
+        (ValueTag::Int, ValueTag::Decimal)
+        | (ValueTag::Decimal, ValueTag::Int)
+        | (ValueTag::Decimal, ValueTag::Decimal) => {
+            let left = decimal_from_value(heap, a)?;
+            let right = decimal_from_value(heap, b)?;
+            Ok(left.cmp(&right) == Ordering::Equal)
+        }
+        (ValueTag::Str, ValueTag::Str) => Ok(string_units(heap, a)? == string_units(heap, b)?),
+        (ValueTag::Date, ValueTag::Date) => Ok(a.as_date() == b.as_date()),
+        (ValueTag::Obj, ValueTag::Obj) => Ok(a.as_obj() == b.as_obj()),
+        (ValueTag::Ref, ValueTag::Ref) => Ok(a.heap_obj() == b.heap_obj()),
+        _ => Ok(false),
+    }
+}
+
+/// BSL truthiness: `Null`/`Undefined`/empty date/zero/empty string/`false`
+/// are false; all objects and references (including empty collections) are
+/// true.
+pub fn to_bool(heap: &Heap, value: Value) -> Result<bool, RuntimeError> {
+    match value.tag() {
+        ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted | ValueTag::EmptyDate => Ok(false),
+        ValueTag::Bool => Ok(value.as_bool().unwrap_or(false)),
+        ValueTag::Int => Ok(value.as_int().unwrap_or(0) != 0),
+        ValueTag::Decimal => {
+            let decimal = decimal_from_value(heap, value)?;
+            Ok(!decimal.is_zero())
+        }
+        ValueTag::Str => {
+            let units = string_units(heap, value)?;
+            Ok(!units.is_empty())
+        }
+        ValueTag::Date | ValueTag::Obj | ValueTag::Ref => Ok(true),
+    }
+}
+
+fn format_date(seconds: i64) -> String {
+    let days = seconds.div_euclid(86_400);
+    let seconds_of_day = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let hour = seconds_of_day / 3600;
+    let minute = (seconds_of_day % 3600) / 60;
+    let second = seconds_of_day % 60;
+    format!(
+        "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}"
+    )
+}
+
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+fn add_type_error(heap: &Heap, left: Value, right: Value) -> RuntimeError {
+    let left_allowed = is_numeric(left.tag()) || left.tag() == ValueTag::Str;
+    let actual = if left_allowed {
+        type_name(heap, right)
+    } else {
+        type_name(heap, left)
+    };
+    RuntimeError::TypeMismatch {
+        expected: "число или строка",
+        actual,
+    }
+}
+
+fn numeric_type_error(heap: &Heap, left: Value, right: Value) -> RuntimeError {
+    let actual = if !is_numeric(left.tag()) {
+        type_name(heap, left)
+    } else {
+        type_name(heap, right)
+    };
+    RuntimeError::TypeMismatch {
+        expected: "Число",
+        actual,
+    }
+}
+
+fn compare_values(heap: &Heap, left: Value, right: Value) -> Result<Ordering, RuntimeError> {
+    if is_numeric(left.tag()) && is_numeric(right.tag()) {
+        if let (Some(l), Some(r)) = (left.as_int(), right.as_int()) {
+            return Ok(l.cmp(&r));
+        }
+        let l = decimal_from_value(heap, left)?;
+        let r = decimal_from_value(heap, right)?;
+        return Ok(l.cmp(&r));
+    }
+    if left.tag() == ValueTag::Str && right.tag() == ValueTag::Str {
+        let l = string_units(heap, left)?;
+        let r = string_units(heap, right)?;
+        return Ok(l.cmp(r));
+    }
+    let left_allowed = is_numeric(left.tag()) || left.tag() == ValueTag::Str;
+    let actual = if left_allowed {
+        type_name(heap, right)
+    } else {
+        type_name(heap, left)
+    };
+    Err(RuntimeError::TypeMismatch {
+        expected: "число или строка",
+        actual,
+    })
+}
+
+impl Runtime {
+    pub(crate) fn alloc_parsed_number(&mut self, parsed: ParsedNumber) -> Value {
+        match parsed {
+            ParsedNumber::Int(value) => Value::int(value),
+            ParsedNumber::Decimal(decimal) => self.alloc_decimal(decimal),
+        }
+    }
+
+    pub fn binary(&mut self, op: BinOp, left: Value, right: Value) -> Result<Value, RuntimeError> {
+        match op {
+            BinOp::Add => self.add_values(left, right),
+            BinOp::Sub => self.sub_values(left, right),
+            BinOp::Mul => self.mul_values(left, right),
+            BinOp::Div => self.div_values(left, right),
+            BinOp::Mod => self.mod_values(left, right),
+            BinOp::Eq => Ok(Value::bool(values_equal(&self.heap, left, right)?)),
+            BinOp::NotEq => Ok(Value::bool(!values_equal(&self.heap, left, right)?)),
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let ordering = compare_values(&self.heap, left, right)?;
+                let result = match op {
+                    BinOp::Lt => ordering == Ordering::Less,
+                    BinOp::Le => ordering != Ordering::Greater,
+                    BinOp::Gt => ordering == Ordering::Greater,
+                    BinOp::Ge => ordering != Ordering::Less,
+                    _ => false,
+                };
+                Ok(Value::bool(result))
+            }
+            BinOp::And | BinOp::Or => {
+                let left_bool = to_bool(&self.heap, left)?;
+                let right_bool = to_bool(&self.heap, right)?;
+                let result = if op == BinOp::And {
+                    left_bool && right_bool
+                } else {
+                    left_bool || right_bool
+                };
+                Ok(Value::bool(result))
+            }
+        }
+    }
+
+    pub fn unary(&mut self, op: UnOp, value: Value) -> Result<Value, RuntimeError> {
+        match op {
+            UnOp::Plus => match value.tag() {
+                ValueTag::Int | ValueTag::Decimal => Ok(value),
+                ValueTag::Str => {
+                    let text = decode_string(&self.heap, value)?;
+                    match parse_number_text(text.trim()) {
+                        Ok(parsed) => Ok(self.alloc_parsed_number(parsed)),
+                        Err(_) => Err(RuntimeError::TypeMismatch {
+                            expected: "Число",
+                            actual: type_name(&self.heap, value),
+                        }),
+                    }
+                }
+                _ => Err(RuntimeError::TypeMismatch {
+                    expected: "Число",
+                    actual: type_name(&self.heap, value),
+                }),
+            },
+            UnOp::Minus => match value.tag() {
+                ValueTag::Int => {
+                    let int = value.as_int().unwrap_or(0);
+                    if let Some(negated) = int.checked_neg() {
+                        Ok(Value::int(negated))
+                    } else {
+                        let decimal = Decimal::from_i64(int).neg()?;
+                        Ok(self.alloc_decimal(decimal))
+                    }
+                }
+                ValueTag::Decimal => {
+                    let decimal = decimal_from_value(&self.heap, value)?;
+                    let negated = decimal.neg()?;
+                    Ok(self.alloc_decimal(negated))
+                }
+                _ => Err(RuntimeError::TypeMismatch {
+                    expected: "Число",
+                    actual: type_name(&self.heap, value),
+                }),
+            },
+            UnOp::Not => Ok(Value::bool(!to_bool(&self.heap, value)?)),
+        }
+    }
+
+    fn add_values(&mut self, left: Value, right: Value) -> Result<Value, RuntimeError> {
+        if let (Some(l), Some(r)) = (left.as_int(), right.as_int()) {
+            if let Some(sum) = l.checked_add(r) {
+                return Ok(Value::int(sum));
+            }
+        }
+        if is_numeric(left.tag()) && is_numeric(right.tag()) {
+            let l = decimal_from_value(&self.heap, left)?;
+            let r = decimal_from_value(&self.heap, right)?;
+            let sum = l.add(&r)?;
+            return Ok(self.alloc_decimal(sum));
+        }
+        if left.tag() == ValueTag::Str && right.tag() == ValueTag::Str {
+            let mut units = string_units(&self.heap, left)?.to_vec();
+            units.extend_from_slice(string_units(&self.heap, right)?);
+            return Ok(self.alloc_string_utf16(units));
+        }
+        Err(add_type_error(&self.heap, left, right))
+    }
+
+    fn sub_values(&mut self, left: Value, right: Value) -> Result<Value, RuntimeError> {
+        if let (Some(l), Some(r)) = (left.as_int(), right.as_int()) {
+            if let Some(difference) = l.checked_sub(r) {
+                return Ok(Value::int(difference));
+            }
+        }
+        if is_numeric(left.tag()) && is_numeric(right.tag()) {
+            let l = decimal_from_value(&self.heap, left)?;
+            let r = decimal_from_value(&self.heap, right)?;
+            let difference = l.sub(&r)?;
+            return Ok(self.alloc_decimal(difference));
+        }
+        Err(numeric_type_error(&self.heap, left, right))
+    }
+
+    fn mul_values(&mut self, left: Value, right: Value) -> Result<Value, RuntimeError> {
+        if let (Some(l), Some(r)) = (left.as_int(), right.as_int()) {
+            if let Some(product) = l.checked_mul(r) {
+                return Ok(Value::int(product));
+            }
+        }
+        if is_numeric(left.tag()) && is_numeric(right.tag()) {
+            let l = decimal_from_value(&self.heap, left)?;
+            let r = decimal_from_value(&self.heap, right)?;
+            let product = l.mul(&r)?;
+            return Ok(self.alloc_decimal(product));
+        }
+        Err(numeric_type_error(&self.heap, left, right))
+    }
+
+    fn div_values(&mut self, left: Value, right: Value) -> Result<Value, RuntimeError> {
+        if !is_numeric(left.tag()) || !is_numeric(right.tag()) {
+            return Err(numeric_type_error(&self.heap, left, right));
+        }
+        if let Some(r) = right.as_int() {
+            if r == 0 {
+                return Err(RuntimeError::DivisionByZero);
+            }
+        } else {
+            let r = decimal_from_value(&self.heap, right)?;
+            if r.is_zero() {
+                return Err(RuntimeError::DivisionByZero);
+            }
+        }
+        if let (Some(l), Some(r)) = (left.as_int(), right.as_int()) {
+            if let Some(quotient) = l.checked_div(r) {
+                if l.checked_rem(r) == Some(0) {
+                    return Ok(Value::int(quotient));
+                }
+            }
+        }
+        let l = decimal_from_value(&self.heap, left)?;
+        let r = decimal_from_value(&self.heap, right)?;
+        let quotient = l.div(&r)?;
+        Ok(self.alloc_decimal(quotient))
+    }
+
+    fn mod_values(&mut self, left: Value, right: Value) -> Result<Value, RuntimeError> {
+        if !is_numeric(left.tag()) || !is_numeric(right.tag()) {
+            return Err(numeric_type_error(&self.heap, left, right));
+        }
+        if let (Some(l), Some(r)) = (left.as_int(), right.as_int()) {
+            if r == 0 {
+                return Err(RuntimeError::DivisionByZero);
+            }
+            let remainder = l.checked_rem(r).unwrap_or(0);
+            return Ok(Value::int(remainder));
+        }
+        Err(RuntimeError::Unsupported(
+            "Операция Остаток не поддерживается для десятичных чисел".to_string(),
+        ))
+    }
+}
