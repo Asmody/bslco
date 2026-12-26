@@ -18,6 +18,8 @@ pub fn test_registry() -> ContextRegistry {
     registry.register_type("Соответствие", &["Map"], true);
     registry.register_type("УникальныйИдентификатор", &[], true);
     registry.register_type("Файл", &[], true);
+    registry.register_type("ТаблицаЗначений", &[], true);
+    registry.register_type("ДеревоЗначений", &[], true);
     for name in [
         "ТипЗнч",
         "Тип",

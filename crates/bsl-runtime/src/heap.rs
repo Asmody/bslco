@@ -104,7 +104,7 @@ pub struct TableColumnState {
 pub struct TableRowState {
     pub owner: ObjId,
     pub index: usize,
-    pub values: Vec<Value>,
+    pub cells: HashMap<ObjId, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -443,7 +443,7 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         }
         HeapObject::TableRow(state) => {
             push_value(Value::obj(state.owner));
-            for value in &state.values {
+            for value in state.cells.values() {
                 push_value(*value);
             }
         }

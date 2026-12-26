@@ -1159,24 +1159,86 @@ fn index_lifecycle_on_table_clear_and_column_delete() {
     assert_eq!(row_count(&mut rt, table), 0);
     assert_eq!(int_value(&mut rt, indices, "Количество", &[]), 0);
 
+    // Column delete strips only the removed field from each index's field
+    // list (like FieldRemoved) and keeps every index handle.
     let table2 = new_table(&mut rt);
-    add_column(&mut rt, table2, "К1");
-    add_column(&mut rt, table2, "К2");
+    add_column(&mut rt, table2, "A");
+    add_column(&mut rt, table2, "B");
     let indices2 = field(&mut rt, table2, "Индексы");
-    call_s(&mut rt, indices2, "Добавить", "К1");
-    call_s(&mut rt, indices2, "Добавить", "К1, К2");
-    call_s(&mut rt, indices2, "Добавить", "К2");
+    call_s(&mut rt, indices2, "Добавить", "A");
+    call_s(&mut rt, indices2, "Добавить", "A, B");
+    call_s(&mut rt, indices2, "Добавить", "B");
+    let r1 = add_row(&mut rt, table2);
+    set_cell(&mut rt, r1, "A", Value::int(1));
+    set_cell_s(&mut rt, r1, "B", "b1");
+    let r2 = add_row(&mut rt, table2);
+    set_cell(&mut rt, r2, "A", Value::int(2));
+    set_cell_s(&mut rt, r2, "B", "b2");
     let cols2 = columns(&mut rt, table2);
-    call_s(&mut rt, cols2, "Удалить", "К1");
-    assert_eq!(int_value(&mut rt, indices2, "Количество", &[]), 1);
-    let remaining = rt.index_get(indices2, Value::int(0)).unwrap();
-    assert_eq!(text(&rt, remaining), "К2");
+    call_s(&mut rt, cols2, "Удалить", "A");
+    assert_eq!(column_count(&mut rt, table2), 1);
+    assert_eq!(int_value(&mut rt, indices2, "Количество", &[]), 3);
+    let index0 = rt.index_get(indices2, Value::int(0)).unwrap();
+    let index1 = rt.index_get(indices2, Value::int(1)).unwrap();
+    let index2 = rt.index_get(indices2, Value::int(2)).unwrap();
+    assert_eq!(text(&rt, index0), "");
+    assert_eq!(text(&rt, index1), "B");
+    assert_eq!(text(&rt, index2), "B");
+    let empty_index = rt.index_get(indices2, Value::int(0)).unwrap();
+    match rt.heap.get(empty_index.as_obj().unwrap()).unwrap() {
+        HeapObject::TableIndex(state) => {
+            assert!(state.columns.is_empty());
+            assert!(state.map.is_none());
+        }
+        other => panic!("expected TableIndex, got {other:?}"),
+    }
+    let rebuilt_index = rt.index_get(indices2, Value::int(1)).unwrap();
+    match rt.heap.get(rebuilt_index.as_obj().unwrap()).unwrap() {
+        HeapObject::TableIndex(state) => {
+            assert_eq!(state.columns, vec!["B".to_string()]);
+            assert!(state.map.is_some(), "rebuilt map should be present");
+        }
+        other => panic!("expected TableIndex, got {other:?}"),
+    }
+    let found = call_s2(&mut rt, table2, "Найти", "b2", "B");
+    assert!(values_equal(&rt.heap, found, r2).unwrap());
+
+    // Deleting the only remaining column also leaves empty indexes.
+    call_s(&mut rt, cols2, "Удалить", "B");
+    assert_eq!(column_count(&mut rt, table2), 0);
+    assert_eq!(int_value(&mut rt, indices2, "Количество", &[]), 3);
+    for position in 0..3 {
+        let handle = rt.index_get(indices2, Value::int(position)).unwrap();
+        assert_eq!(text(&rt, handle), "");
+    }
+
+    // Deleting the only column of a one-column index matches clearing all
+    // columns: the index handle remains with an empty field list.
+    let table3 = new_table(&mut rt);
+    add_column(&mut rt, table3, "К1");
+    let indices3 = field(&mut rt, table3, "Индексы");
+    call_s(&mut rt, indices3, "Добавить", "К1");
+    let cols3 = columns(&mut rt, table3);
+    call_s(&mut rt, cols3, "Удалить", "К1");
+    assert_eq!(int_value(&mut rt, indices3, "Количество", &[]), 1);
+    let remaining = rt.index_get(indices3, Value::int(0)).unwrap();
+    assert_eq!(text(&rt, remaining), "");
+    match rt.heap.get(remaining.as_obj().unwrap()).unwrap() {
+        HeapObject::TableIndex(state) => assert!(state.map.is_none()),
+        other => panic!("expected TableIndex, got {other:?}"),
+    }
 
     // Clearing all columns keeps an index with an empty field list,
     // matching ValueTableIndex.os reference semantics.
-    call(&mut rt, cols2, "Очистить", &[]);
-    assert_eq!(int_value(&mut rt, indices2, "Количество", &[]), 1);
-    let remaining = rt.index_get(indices2, Value::int(0)).unwrap();
+    let table4 = new_table(&mut rt);
+    add_column(&mut rt, table4, "К1");
+    add_column(&mut rt, table4, "К2");
+    let indices4 = field(&mut rt, table4, "Индексы");
+    call_s(&mut rt, indices4, "Добавить", "К1, К2");
+    let cols4 = columns(&mut rt, table4);
+    call(&mut rt, cols4, "Очистить", &[]);
+    assert_eq!(int_value(&mut rt, indices4, "Количество", &[]), 1);
+    let remaining = rt.index_get(indices4, Value::int(0)).unwrap();
     assert_eq!(text(&rt, remaining), "");
 }
 
@@ -1283,6 +1345,253 @@ fn table_gc_traces_indices_and_index_bucket_handles() {
     assert!(rt.heap.get(indices_id).is_ok());
 }
 
+
+#[test]
+fn table_detached_rows_keep_alignment_after_column_mutations() {
+    let mut rt = Runtime::new();
+    let table = new_table(&mut rt);
+    add_column(&mut rt, table, "A");
+    add_column(&mut rt, table, "B");
+    add_column(&mut rt, table, "C");
+    let r1 = add_row(&mut rt, table);
+    let r2 = add_row(&mut rt, table);
+    for (row, a, b, c) in [(r1, 1, 2, 3), (r2, 4, 5, 6)] {
+        set_cell(&mut rt, row, "A", Value::int(a));
+        set_cell(&mut rt, row, "B", Value::int(b));
+        set_cell(&mut rt, row, "C", Value::int(c));
+    }
+
+    // Detach r1 by deleting it from the table.
+    call(&mut rt, table, "Удалить", &[r1]);
+    let cols = columns(&mut rt, table);
+    let x_name = s(&mut rt, "X");
+    call(&mut rt, cols, "Вставить", &[Value::int(1), x_name]);
+    assert_eq!(cell(&mut rt, r1, "A"), Value::int(1));
+    assert_eq!(cell(&mut rt, r1, "B"), Value::int(2));
+    assert_eq!(cell(&mut rt, r1, "C"), Value::int(3));
+    assert_eq!(cell(&mut rt, r1, "X"), Value::undefined());
+    assert_eq!(rt.index_get(r1, Value::int(2)).unwrap(), Value::int(2));
+    assert_eq!(cell(&mut rt, r2, "B"), Value::int(5));
+
+    call_s(&mut rt, cols, "Удалить", "B");
+    assert_eq!(cell(&mut rt, r1, "A"), Value::int(1));
+    assert_eq!(cell(&mut rt, r1, "C"), Value::int(3));
+    assert_eq!(cell(&mut rt, r1, "X"), Value::undefined());
+    assert_eq!(rt.index_get(r1, Value::int(2)).unwrap(), Value::int(3));
+    assert!(rt.member_get(r1, "B").is_err());
+    assert_eq!(cell(&mut rt, r2, "C"), Value::int(6));
+
+    let c_name = s(&mut rt, "C");
+    call(&mut rt, cols, "Сдвинуть", &[c_name, Value::int(-1)]);
+    assert_eq!(cell(&mut rt, r1, "A"), Value::int(1));
+    assert_eq!(cell(&mut rt, r1, "C"), Value::int(3));
+    assert_eq!(cell(&mut rt, r1, "X"), Value::undefined());
+    assert_eq!(rt.index_get(r1, Value::int(1)).unwrap(), Value::int(3));
+    assert_eq!(cell(&mut rt, r2, "C"), Value::int(6));
+
+    // Clearing columns and adding a same-named column creates a new column
+    // handle; the detached row falls back to the default value.
+    call(&mut rt, cols, "Очистить", &[]);
+    assert_eq!(column_count(&mut rt, table), 0);
+    add_column(&mut rt, table, "A");
+    assert_eq!(cell(&mut rt, r1, "A"), Value::undefined());
+    assert_eq!(rt.index_get(r1, Value::int(0)).unwrap(), Value::undefined());
+    assert_eq!(cell(&mut rt, r2, "A"), Value::undefined());
+
+    // Detach all rows via table clear, then mutate columns.
+    let cleared = new_table(&mut rt);
+    add_column(&mut rt, cleared, "A");
+    add_column(&mut rt, cleared, "B");
+    add_column(&mut rt, cleared, "C");
+    let retained = add_row(&mut rt, cleared);
+    set_cell(&mut rt, retained, "A", Value::int(10));
+    set_cell(&mut rt, retained, "B", Value::int(20));
+    set_cell(&mut rt, retained, "C", Value::int(30));
+    call(&mut rt, cleared, "Очистить", &[]);
+    assert_eq!(row_count(&mut rt, cleared), 0);
+    let cleared_cols = columns(&mut rt, cleared);
+    let x_name = s(&mut rt, "X");
+    call(&mut rt, cleared_cols, "Вставить", &[Value::int(0), x_name]);
+    assert_eq!(cell(&mut rt, retained, "A"), Value::int(10));
+    assert_eq!(cell(&mut rt, retained, "B"), Value::int(20));
+    assert_eq!(cell(&mut rt, retained, "C"), Value::int(30));
+    assert_eq!(cell(&mut rt, retained, "X"), Value::undefined());
+    assert_eq!(rt.index_get(retained, Value::int(1)).unwrap(), Value::int(10));
+    assert_eq!(rt.index_get(retained, Value::int(3)).unwrap(), Value::int(30));
+    call_s(&mut rt, cleared_cols, "Удалить", "B");
+    let c_name = s(&mut rt, "C");
+    call(&mut rt, cleared_cols, "Сдвинуть", &[c_name, Value::int(-1)]);
+    assert_eq!(cell(&mut rt, retained, "A"), Value::int(10));
+    assert_eq!(cell(&mut rt, retained, "C"), Value::int(30));
+    assert_eq!(cell(&mut rt, retained, "X"), Value::undefined());
+    assert_eq!(rt.index_get(retained, Value::int(1)).unwrap(), Value::int(30));
+
+    // Collapse reuses retained column handles and first rows; rows detached by
+    // collapse still read surviving columns correctly after later mutations.
+    let collapsed = new_table(&mut rt);
+    add_column(&mut rt, collapsed, "A");
+    add_column(&mut rt, collapsed, "B");
+    add_column(&mut rt, collapsed, "C");
+    let cr1 = add_row(&mut rt, collapsed);
+    let cr2 = add_row(&mut rt, collapsed);
+    let cr3 = add_row(&mut rt, collapsed);
+    for (row, a, b, c) in [(cr1, 1, 10, 100), (cr2, 1, 20, 200), (cr3, 2, 30, 300)] {
+        set_cell(&mut rt, row, "A", Value::int(a));
+        set_cell(&mut rt, row, "B", Value::int(b));
+        set_cell(&mut rt, row, "C", Value::int(c));
+    }
+    call_s2(&mut rt, collapsed, "Свернуть", "A", "B");
+    assert_eq!(row_count(&mut rt, collapsed), 2);
+    assert_eq!(column_count(&mut rt, collapsed), 2);
+    let first = row_at(&mut rt, collapsed, 0);
+    let second = row_at(&mut rt, collapsed, 1);
+    assert_eq!(cell(&mut rt, first, "A"), Value::int(1));
+    assert_eq!(cell(&mut rt, first, "B"), Value::int(30));
+    assert_eq!(cell(&mut rt, second, "A"), Value::int(2));
+    assert_eq!(cell(&mut rt, second, "B"), Value::int(30));
+    assert_eq!(cell(&mut rt, cr3, "A"), Value::int(2));
+    assert_eq!(cell(&mut rt, cr3, "B"), Value::int(30));
+    assert!(rt.member_get(cr3, "C").is_err());
+    let collapsed_cols = columns(&mut rt, collapsed);
+    let x_name = s(&mut rt, "X");
+    call(&mut rt, collapsed_cols, "Вставить", &[Value::int(1), x_name]);
+    assert_eq!(cell(&mut rt, cr3, "A"), Value::int(2));
+    assert_eq!(cell(&mut rt, cr3, "B"), Value::int(30));
+    assert_eq!(cell(&mut rt, cr3, "X"), Value::undefined());
+    assert_eq!(rt.index_get(cr3, Value::int(2)).unwrap(), Value::int(30));
+    call_s(&mut rt, collapsed_cols, "Удалить", "B");
+    assert_eq!(cell(&mut rt, cr3, "A"), Value::int(2));
+    assert_eq!(cell(&mut rt, cr3, "X"), Value::undefined());
+    assert!(rt.member_get(cr3, "B").is_err());
+    let a_name = s(&mut rt, "A");
+    call(&mut rt, collapsed_cols, "Сдвинуть", &[a_name, Value::int(1)]);
+    assert_eq!(cell(&mut rt, cr3, "A"), Value::int(2));
+    assert_eq!(rt.index_get(cr3, Value::int(1)).unwrap(), Value::int(2));
+}
+
+#[test]
+fn table_sort_keys_are_total_with_script_presentations() {
+    let mut rt = Runtime::new();
+    let table = new_table(&mut rt);
+    add_column(&mut rt, table, "Тест");
+    // Type labels order: Абрикос < Структура < Яблоко.
+    // Cached presentations deliberately reverse the script class labels.
+    let class_a = rt.alloc_script_instance(0, "Яблоко", Some(Vec::new()));
+    let class_b = rt.alloc_script_instance(0, "Абрикос", Some(Vec::new()));
+    rt.set_script_presentation(class_a, "Абрикос".to_string());
+    rt.set_script_presentation(class_b, "Яблоко".to_string());
+    let structure = rt.alloc_structure();
+    for value in [class_a, structure, class_b] {
+        let row = add_row(&mut rt, table);
+        set_cell(&mut rt, row, "Тест", value);
+    }
+
+    call_s(&mut rt, table, "Сортировать", "Тест");
+    let expected = [class_a, structure, class_b];
+    for (index, expected_value) in expected.iter().copied().enumerate() {
+        let row = row_at(&mut rt, table, index as i64);
+        let actual = cell(&mut rt, row, "Тест");
+        assert!(
+            values_equal(&rt.heap, actual, expected_value).unwrap(),
+            "row {index} has unexpected value"
+        );
+    }
+
+    call_s(&mut rt, table, "Сортировать", "Тест УБЫВ");
+    for (index, expected_value) in expected.iter().rev().copied().enumerate() {
+        let row = row_at(&mut rt, table, index as i64);
+        let actual = cell(&mut rt, row, "Тест");
+        assert!(
+            values_equal(&rt.heap, actual, expected_value).unwrap(),
+            "descending row {index} has unexpected value"
+        );
+    }
+}
+
+fn date_description(rt: &mut Runtime, mode: Option<i64>) -> Value {
+    let mut args = vec![s(rt, "Дата")];
+    if let Some(mode) = mode {
+        let qualifier = rt
+            .new_object("КвалификаторыДаты", &[Value::int(mode)])
+            .expect("КвалификаторыДаты");
+        args.push(qualifier);
+    }
+    rt.new_object("ОписаниеТипов", &args).expect("ОписаниеТипов")
+}
+
+#[test]
+fn date_type_coercion_and_parts() {
+    let mut rt = Runtime::new();
+    rt.install_standard_globals();
+    let parts = rt.global_property("ЧастиДаты").unwrap();
+    assert_eq!(rt.member_get(parts, "Дата").unwrap(), Value::int(0));
+    assert_eq!(rt.member_get(parts, "ДатаВремя").unwrap(), Value::int(1));
+    assert_eq!(rt.member_get(parts, "Время").unwrap(), Value::int(2));
+
+    // Default qualifiers keep full date-time; explicit parts truncate.
+    let default_desc = date_description(&mut rt, None);
+    let table = new_table(&mut rt);
+    add_typed_column(&mut rt, table, "Д", default_desc);
+    let row = add_row(&mut rt, table);
+    let source = s(&mut rt, "20170106010114");
+    set_cell(&mut rt, row, "Д", source);
+    assert_eq!(cell_text(&mut rt, row, "Д"), "2017-01-06 01:01:14");
+    let parsed = cell(&mut rt, row, "Д");
+    assert_eq!(parsed.tag(), ValueTag::Date);
+
+    for (mode, expected) in [
+        (Some(0), "2017-01-06 00:00:00"),
+        (Some(1), "2017-01-06 01:01:14"),
+        (Some(2), "0001-01-01 01:01:14"),
+    ] {
+        let desc = date_description(&mut rt, mode);
+        let table = new_table(&mut rt);
+        add_typed_column(&mut rt, table, "Д", desc);
+        let row = add_row(&mut rt, table);
+        let source = s(&mut rt, "20170106010114");
+        set_cell(&mut rt, row, "Д", source);
+        assert_eq!(cell_text(&mut rt, row, "Д"), expected, "string mode {mode:?}");
+        let row = add_row(&mut rt, table);
+        set_cell(&mut rt, row, "Д", parsed);
+        assert_eq!(cell_text(&mut rt, row, "Д"), expected, "date mode {mode:?}");
+    }
+
+    // Shorter literal forms and the zero literal.
+    let dt_desc = date_description(&mut rt, Some(1));
+    for (input, expected) in [
+        ("20170106", "2017-01-06 00:00:00"),
+        ("201701060101", "2017-01-06 01:01:00"),
+    ] {
+        let table = new_table(&mut rt);
+        add_typed_column(&mut rt, table, "Д", dt_desc);
+        let row = add_row(&mut rt, table);
+        let input = s(&mut rt, input);
+        set_cell(&mut rt, row, "Д", input);
+        assert_eq!(cell_text(&mut rt, row, "Д"), expected);
+    }
+
+    // Undefined/Null, non-date primitives/objects, invalid and zero strings
+    // convert to the empty date without panicking.
+    let table = new_table(&mut rt);
+    add_typed_column(&mut rt, table, "Д", dt_desc);
+    let invalid_text = s(&mut rt, "не дата");
+    let zero_text = s(&mut rt, "00000000000000");
+    let structure = rt.alloc_structure();
+    for value in [
+        Value::undefined(),
+        Value::null(),
+        Value::int(42),
+        Value::bool(true),
+        invalid_text,
+        zero_text,
+        structure,
+    ] {
+        let row = add_row(&mut rt, table);
+        set_cell(&mut rt, row, "Д", value);
+        assert_eq!(cell(&mut rt, row, "Д").tag(), ValueTag::EmptyDate);
+    }
+    assert_eq!(text(&rt, Value::empty_date()), "");
+}
 
 #[test]
 fn table_shift_large_offsets_return_bad_move_without_overflow() {

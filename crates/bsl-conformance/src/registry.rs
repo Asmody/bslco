@@ -30,7 +30,12 @@ pub fn standard_registry() -> ContextRegistry {
         registry.register_type(name, aliases, true);
     }
 
-    for name in ["НаправлениеПоиска", "НаправлениеСортировки", "Ожидаем"] {
+    for name in [
+        "НаправлениеПоиска",
+        "НаправлениеСортировки",
+        "Ожидаем",
+        "ЧастиДаты",
+    ] {
         registry.register_global_property(name, &[]);
     }
 

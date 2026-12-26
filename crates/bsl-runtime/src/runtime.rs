@@ -190,15 +190,20 @@ impl Runtime {
         self.script_presentations.get(&id).map(String::as_str)
     }
 
-    pub fn table_cell_values(&self, value: Value) -> Option<Vec<Value>> {
+    pub fn sort_presentation_values(&self, value: Value, args: &[Value]) -> Option<Vec<Value>> {
         if value.tag() != ValueTag::Obj {
             return None;
         }
         let id = value.as_obj()?;
-        if !matches!(self.heap.get(id), Ok(HeapObject::ValueTable(_))) {
-            return None;
+        match self.heap.get(id) {
+            Ok(HeapObject::ValueTable(_)) => {
+                table::table_sort_presentation_values(self, id, args).ok()
+            }
+            Ok(HeapObject::TreeRows(_)) => {
+                tree::tree_rows_sort_presentation_values(self, id, args).ok()
+            }
+            _ => None,
         }
-        table::table_cell_values(self, id).ok()
     }
 
     pub fn install_standard_globals(&mut self) {
@@ -220,6 +225,16 @@ impl Runtime {
         ]));
         let sort_direction = Value::obj(sort_direction_id);
         self.set_named_global("НаправлениеСортировки", sort_direction);
+        let date_parts_id = self.heap.alloc(HeapObject::Structure(vec![
+            ("Дата".to_string(), Value::int(collections::DATE_PART_DATE)),
+            (
+                "ДатаВремя".to_string(),
+                Value::int(collections::DATE_PART_DATETIME),
+            ),
+            ("Время".to_string(), Value::int(collections::DATE_PART_TIME)),
+        ]));
+        let date_parts = Value::obj(date_parts_id);
+        self.set_named_global("ЧастиДаты", date_parts);
     }
 
     pub fn host_roots(&self) -> Vec<Value> {

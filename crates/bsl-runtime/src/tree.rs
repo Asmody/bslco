@@ -9,9 +9,9 @@ use crate::heap::{
 use crate::ops::{self, decode_string, values_equal};
 use crate::runtime::Runtime;
 use crate::table::{
-    coerce_cell, compare_table_values, default_cell, duplicate_column_error,
-    missing_column_error, names_equal, parse_index_arg, parse_strict_index,
-    sum_numeric_values, type_desc_names, validate_column_name, validate_type_desc,
+    coerce_cell, compare_sort_keys, default_cell, duplicate_column_error, missing_column_error,
+    names_equal, parse_index_arg, parse_strict_index, sum_numeric_values, table_sort_key,
+    type_desc_names, validate_column_name, validate_type_desc, SortKey,
 };
 use crate::value::{ObjId, Value, ValueTag};
 
@@ -1004,41 +1004,40 @@ fn sort_rows_recursive(
 ) -> Result<(), RuntimeError> {
     let rows = collection_rows(&runtime.heap, tree_id, parent)?;
     if rows.len() > 1 {
-        let mut keyed: Vec<(Value, Vec<Value>)> = Vec::with_capacity(rows.len());
+        let mut keyed: Vec<(Value, Vec<SortKey>)> = Vec::with_capacity(rows.len());
         for handle in rows.iter().copied() {
             let id = handle.as_obj().ok_or(RuntimeError::InvalidHandle)?;
             let values = row_state(&runtime.heap, id)?.values.clone();
             let sort_values = keys
                 .iter()
                 .map(|(column_index, _)| {
-                    values
+                    let value = values
                         .get(*column_index)
                         .copied()
-                        .unwrap_or(Value::undefined())
+                        .unwrap_or(Value::undefined());
+                    table_sort_key(runtime, value)
                 })
                 .collect();
             keyed.push((handle, sort_values));
         }
-        {
-            let runtime_ref = &*runtime;
-            keyed.sort_by(|left, right| {
-                for (index, (_, descending)) in keys.iter().enumerate() {
-                    let ordering = compare_table_values(
-                        runtime_ref,
-                        left.1.get(index).copied().unwrap_or(Value::undefined()),
-                        right.1.get(index).copied().unwrap_or(Value::undefined()),
-                    );
-                    if ordering != Ordering::Equal {
-                        return if *descending {
-                            ordering.reverse()
-                        } else {
-                            ordering
-                        };
-                    }
+        keyed.sort_by(|left, right| {
+            for (index, (_, descending)) in keys.iter().enumerate() {
+                let (Some(left_key), Some(right_key)) =
+                    (left.1.get(index), right.1.get(index))
+                else {
+                    continue;
+                };
+                let ordering = compare_sort_keys(left_key, right_key);
+                if ordering != Ordering::Equal {
+                    return if *descending {
+                        ordering.reverse()
+                    } else {
+                        ordering
+                    };
                 }
-                Ordering::Equal
-            });
-        }
+            }
+            Ordering::Equal
+        });
         let sorted: Vec<Value> = keyed.into_iter().map(|(handle, _)| handle).collect();
         replace_collection_rows(runtime, tree_id, parent, sorted)?;
         reindex_rows(runtime, tree_id, parent)?;
@@ -1740,4 +1739,61 @@ pub(crate) fn tree_rows_items(
 ) -> Result<Vec<Value>, RuntimeError> {
     let state = rows_collection_state(&runtime.heap, rows_id)?;
     collection_rows(&runtime.heap, state.tree, state.parent)
+}
+
+fn collect_rows_for_presentation(
+    heap: &Heap,
+    tree_id: ObjId,
+    parent: Option<ObjId>,
+    recursive: bool,
+    out: &mut Vec<Value>,
+) -> Result<(), RuntimeError> {
+    for handle in collection_rows(heap, tree_id, parent)? {
+        out.push(handle);
+        if recursive {
+            if let Some(id) = handle.as_obj() {
+                if !row_state(heap, id)?.children.is_empty() {
+                    collect_rows_for_presentation(heap, tree_id, Some(id), true, out)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn tree_rows_sort_presentation_values(
+    runtime: &Runtime,
+    rows_id: ObjId,
+    args: &[Value],
+) -> Result<Vec<Value>, RuntimeError> {
+    if args.is_empty() || args.len() > 2 || args[0].tag() != ValueTag::Str {
+        return Ok(Vec::new());
+    }
+    let collection = rows_collection_state(&runtime.heap, rows_id)?;
+    let tree_id = collection.tree;
+    let parent = collection.parent;
+    let text = decode_string(&runtime.heap, args[0])?;
+    let sort_keys = match parse_sort_spec(runtime, tree_id, &text) {
+        Ok(keys) => keys,
+        Err(_) => return Ok(Vec::new()),
+    };
+    let recursive = parse_bool_optional(runtime, args.get(1).copied()).unwrap_or(false);
+    let mut rows = Vec::new();
+    collect_rows_for_presentation(&runtime.heap, tree_id, parent, recursive, &mut rows)?;
+    let mut out = Vec::new();
+    for handle in rows {
+        let Some(id) = handle.as_obj() else {
+            continue;
+        };
+        let values = row_state(&runtime.heap, id)?.values.clone();
+        for (column_index, _) in &sort_keys {
+            out.push(
+                values
+                    .get(*column_index)
+                    .copied()
+                    .unwrap_or(Value::undefined()),
+            );
+        }
+    }
+    Ok(out)
 }

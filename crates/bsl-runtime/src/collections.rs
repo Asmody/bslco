@@ -7,9 +7,9 @@ use crate::heap::{
     TypeDescriptionState, ValueListItemState, ValueListState,
 };
 use crate::ops::{
-    canonical_type_name, decimal_from_value, decode_string, index_to_i64, parse_number_text,
-    type_name as value_type_name, value_to_string, values_equal, zero_based_position,
-    ParsedNumber,
+    canonical_type_name, days_from_civil, days_in_month, decimal_from_value, decode_string,
+    index_to_i64, parse_number_text, type_name as value_type_name, value_to_string, values_equal,
+    zero_based_position, ParsedNumber,
 };
 use crate::runtime::Runtime;
 use crate::value::{ObjId, Value, ValueTag};
@@ -23,6 +23,10 @@ pub(crate) const INDEX_RANGE_MESSAGE: &str =
 pub(crate) const ELEMENT_NOT_IN_LIST_MESSAGE: &str =
     "Элемент не принадлежит списку значений";
 pub(crate) const INVALID_ARGUMENT_TYPE_MESSAGE: &str = "Неверный тип аргумента";
+
+pub(crate) const DATE_PART_DATE: i64 = 0;
+pub(crate) const DATE_PART_DATETIME: i64 = 1;
+pub(crate) const DATE_PART_TIME: i64 = 2;
 pub(crate) const SORT_DIRECTION_ASCENDING: i64 = 0;
 pub(crate) const SORT_DIRECTION_DESCENDING: i64 = 1;
 
@@ -1488,7 +1492,7 @@ pub(crate) fn new_date_qualifiers(
     runtime: &mut Runtime,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let mut mode = 0i64;
+    let mut mode = DATE_PART_DATETIME;
     for (index, arg) in args.iter().copied().enumerate() {
         if matches!(
             arg.tag(),
@@ -1628,7 +1632,12 @@ pub(crate) fn new_type_description(
     };
     let date_qualifiers = match date_qualifiers {
         Some(value) => value,
-        None => alloc_date_qualifiers(runtime, DateQualifiersState { mode: 0 }),
+        None => alloc_date_qualifiers(
+            runtime,
+            DateQualifiersState {
+                mode: DATE_PART_DATETIME,
+            },
+        ),
     };
     let id = runtime.heap.alloc(HeapObject::TypeDescription(TypeDescriptionState {
         types,
@@ -1755,7 +1764,9 @@ impl Default for StringQualifiersData {
 
 impl Default for DateQualifiersData {
     fn default() -> Self {
-        Self { mode: 0 }
+        Self {
+            mode: DATE_PART_DATETIME,
+        }
     }
 }
 
@@ -1981,6 +1992,73 @@ fn type_matches(descriptor_type: &str, value: Value, label: &str) -> bool {
     }
 }
 
+fn parse_date_text(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    if !matches!(bytes.len(), 8 | 12 | 14) || !bytes.iter().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    if bytes.iter().all(|&byte| byte == b'0') {
+        return None;
+    }
+    let number = |start: usize, end: usize| -> i64 {
+        bytes[start..end]
+            .iter()
+            .fold(0i64, |value, &byte| value * 10 + i64::from(byte - b'0'))
+    };
+    let year = number(0, 4);
+    let month = number(4, 6);
+    let day = number(6, 8);
+    let (hour, minute, second) = match bytes.len() {
+        8 => (0, 0, 0),
+        12 => (number(8, 10), number(10, 12), 0),
+        _ => (number(8, 10), number(10, 12), number(12, 14)),
+    };
+    if year == 0
+        || !(1..=12).contains(&month)
+        || day < 1
+        || day > days_in_month(year, month)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    days.checked_mul(86_400)?
+        .checked_add(hour * 3_600 + minute * 60 + second)
+}
+
+fn coerce_date_value(
+    runtime: &Runtime,
+    value: Value,
+    qualifiers: &DateQualifiersData,
+) -> Result<Value, RuntimeError> {
+    let seconds = match value.tag() {
+        ValueTag::EmptyDate => return Ok(Value::empty_date()),
+        ValueTag::Date => value.as_date().ok_or(RuntimeError::InvalidHandle)?,
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => {
+            return Ok(Value::empty_date())
+        }
+        ValueTag::Str => {
+            let text = decode_string(&runtime.heap, value)?;
+            match parse_date_text(&text) {
+                Some(seconds) => seconds,
+                None => return Ok(Value::empty_date()),
+            }
+        }
+        _ => return Ok(Value::empty_date()),
+    };
+    let adjusted = match qualifiers.mode {
+        DATE_PART_DATE => seconds.div_euclid(86_400) * 86_400,
+        DATE_PART_TIME => {
+            let time_of_day = seconds.rem_euclid(86_400);
+            days_from_civil(1, 1, 1) * 86_400 + time_of_day
+        }
+        _ => seconds,
+    };
+    Ok(Value::date(adjusted))
+}
+
 fn coerce_to_target_type(
     runtime: &mut Runtime,
     target: &str,
@@ -1994,16 +2072,7 @@ fn coerce_to_target_type(
         }
         "строка" => apply_string_qualifiers(runtime, value, &description.string),
         "булево" => coerce_bool_value(runtime, value),
-        "дата" => {
-            let _parts = description.date.mode;
-            match value.tag() {
-                ValueTag::Date | ValueTag::EmptyDate => Ok(value),
-                ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => {
-                    Ok(Value::empty_date())
-                }
-                _ => Ok(value),
-            }
-        }
+        "дата" => coerce_date_value(runtime, value, &description.date),
         "неопределено" => Ok(Value::undefined()),
         "null" => Ok(Value::null()),
         _ => Ok(value),
@@ -2022,6 +2091,7 @@ fn apply_qualifiers_for_type(
             apply_number_qualifiers(runtime, decimal, &description.number)
         }
         "строка" => apply_string_qualifiers(runtime, value, &description.string),
+        "дата" => coerce_date_value(runtime, value, &description.date),
         _ => Ok(value),
     }
 }

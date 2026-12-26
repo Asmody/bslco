@@ -241,7 +241,12 @@ fn standard_registry_covers_m3_matrix() {
         }
     }
 
-    for name in ["НаправлениеПоиска", "НаправлениеСортировки", "Ожидаем"] {
+    for name in [
+        "НаправлениеПоиска",
+        "НаправлениеСортировки",
+        "Ожидаем",
+        "ЧастиДаты",
+    ] {
         assert!(
             registry.find_global_property(name).is_some(),
             "global property {name} should be registered"

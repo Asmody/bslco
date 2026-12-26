@@ -859,7 +859,7 @@ impl Vm {
                                     )?
                                 } else {
                                     if name.to_lowercase() == "сортировать" {
-                                        self.prepare_table_sort_presentations(receiver)?;
+                                        self.prepare_sort_presentations(receiver, &arg_values)?;
                                     }
                                     match self.runtime.call_method(receiver, &name, &arg_values) {
                                         Ok(value) => value,
@@ -1984,13 +1984,19 @@ impl Vm {
         }
     }
 
-    fn prepare_table_sort_presentations(&mut self, receiver: Value) -> Result<(), StepError> {
-        let Some(values) = self.runtime.table_cell_values(receiver) else {
+    fn prepare_sort_presentations(
+        &mut self,
+        receiver: Value,
+        args: &[Value],
+    ) -> Result<(), StepError> {
+        let Some(values) = self.runtime.sort_presentation_values(receiver, args) else {
             return Ok(());
         };
         self.runtime.clear_script_presentations();
+        let mut seen = Vec::new();
         for value in values {
-            if self.is_script_instance(value) {
+            if self.is_script_instance(value) && !seen.contains(&value) {
+                seen.push(value);
                 let rendered = self.render_script_instance(value)?;
                 let text = value_to_string(&self.runtime.heap, rendered)
                     .map_err(|error| self.runtime_step_error(error))?;
