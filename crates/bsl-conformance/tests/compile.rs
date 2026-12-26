@@ -126,21 +126,29 @@ fn builtin_call_with_variable_argument_targets_global() {
 }
 
 #[test]
-fn unknown_type_reports_bind_diagnostics() {
+fn unknown_type_identifier_is_deferred_to_runtime_resolution() {
     let dir = temp_dir("unknown_type");
     let path = write_script(
         &dir,
         "main.os",
         "Процедура П()\n    А = Новый НеизвестныйТип;\nКонецПроцедуры\n",
     );
-    let error = compile_file(&path).expect_err("unknown type should fail");
-    let (stage, diagnostics) = diagnostics_for(error);
-    assert_eq!(stage, "bind");
-    assert!(
-        diagnostics.iter().any(|d| d.code == "sem.unknown_type"),
-        "expected sem.unknown_type, got {:?}",
-        diagnostics
-    );
+    let program = compile_file(&path).expect("unknown New type should compile");
+    assert_eq!(program.modules.len(), 1);
+    let mut found = false;
+    for function in &program.modules[0].bytecode.functions {
+        for op in &function.ops {
+            if let BytecodeInstr::New { type_ref, .. } = &op.instr {
+                if matches!(
+                    type_ref,
+                    bsl_ir::AirNewType::Unresolved { name } if name == "НеизвестныйТип"
+                ) {
+                    found = true;
+                }
+            }
+        }
+    }
+    assert!(found, "expected unresolved New for НеизвестныйТип");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -213,6 +221,7 @@ fn standard_registry_covers_m3_matrix() {
         ("ФиксированноеСоответствие", &[]),
         ("УникальныйИдентификатор", &[]),
         ("ЧтениеJSON", &[]),
+        ("Файл", &[]),
     ];
     for (name, aliases) in types.iter().copied() {
         for candidate in std::iter::once(name).chain(aliases.iter().copied()) {
@@ -260,6 +269,11 @@ fn standard_registry_covers_m3_matrix() {
         ("Сред", &[], 3, 0),
         ("НСтр", &[], 1, 1),
         ("ПрочитатьJSON", &[], 1, 1),
+        ("ПодключитьСценарий", &[], 2, 0),
+        ("ЗагрузитьСценарий", &[], 1, 0),
+        ("ТекущийСценарий", &[], 0, 0),
+        ("ПодробноеПредставлениеОшибки", &[], 1, 0),
+        ("ОбъединитьПути", &[], 2, 2),
     ];
     for (name, aliases, required, optional) in functions.iter().copied() {
         let function = registry

@@ -1,6 +1,6 @@
 mod common;
 
-use bsl_runtime::{value_to_string, values_equal, Value, ValueTag};
+use bsl_runtime::{value_to_string, values_equal, HeapObject, Value, ValueTag};
 use bsl_vm::VmError;
 
 use common::{build_vm, run_export, run_export_text, run_export_vm};
@@ -585,9 +585,26 @@ fn unsupported_execute_this_and_global_property_behaviour() {
         }
     }
 
-    let this_value = run_export(&files, "main", "ТестЭтотОбъект", vec![]).unwrap();
-    assert_eq!(this_value.tag(), ValueTag::Undefined);
-    assert_eq!(this_value, Value::undefined());
+    let (vm, this_result) = run_export_vm(&files, "main", "ТестЭтотОбъект", vec![]);
+    let this_value = this_result.unwrap();
+    assert_eq!(this_value.tag(), ValueTag::Obj);
+    match vm
+        .runtime()
+        .heap
+        .get(this_value.as_obj().expect("object handle"))
+        .expect("ScriptInstance object")
+    {
+        HeapObject::ScriptInstance {
+            module,
+            type_name,
+            fields,
+        } => {
+            assert_eq!(*module, 0);
+            assert_eq!(type_name, "main");
+            assert!(fields.is_none(), "default module instance shares module globals");
+        }
+        other => panic!("expected ScriptInstance, got {other:?}"),
+    }
 
     let property = run_export(&files, "main", "ТестСвойство", vec![]).unwrap_err();
     match property {

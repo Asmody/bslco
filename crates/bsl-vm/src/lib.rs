@@ -1,3 +1,4 @@
+mod dynamic;
 pub mod error;
 pub mod program;
 pub mod vm;

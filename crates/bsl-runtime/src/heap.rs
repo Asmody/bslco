@@ -44,6 +44,11 @@ pub enum HeapObject {
     Script { source: String },
     Uuid { bytes: [u8; 16] },
     JsonReader { source: Vec<u16>, pos: usize, closed: bool },
+    ScriptInstance {
+        module: u32,
+        type_name: String,
+        fields: Option<Vec<Value>>,
+    },
 }
 
 struct Slot {
@@ -240,6 +245,14 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
                 push_value(*item);
             }
         }
+        HeapObject::ScriptInstance {
+            fields: Some(fields),
+            ..
+        } => {
+            for value in fields {
+                push_value(*value);
+            }
+        }
         HeapObject::Decimal(_)
         | HeapObject::String(_)
         | HeapObject::Callable(_)
@@ -248,6 +261,7 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::Type { .. }
         | HeapObject::Script { .. }
         | HeapObject::Uuid { .. }
-        | HeapObject::JsonReader { .. } => {}
+        | HeapObject::JsonReader { .. }
+        | HeapObject::ScriptInstance { fields: None, .. } => {}
     }
 }

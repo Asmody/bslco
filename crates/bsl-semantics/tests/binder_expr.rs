@@ -205,7 +205,10 @@ fn unknown_names_types_calls_and_arity_are_diagnosed() {
     );
     let codes = error_codes(&result);
     assert_eq!(codes.iter().filter(|c| **c == "sem.unknown_identifier").count(), 2, "{codes:?}");
-    assert!(codes.contains(&"sem.unknown_type"), "{codes:?}");
+    assert!(
+        !codes.contains(&"sem.unknown_type"),
+        "unknown New type is deferred to runtime resolution: {codes:?}"
+    );
     assert!(codes.contains(&"sem.not_callable"), "{codes:?}");
     assert_eq!(codes.iter().filter(|c| **c == "sem.wrong_arg_count").count(), 2, "{codes:?}");
     assert!(result.diagnostics.iter().all(|d| !d.message.is_empty()));

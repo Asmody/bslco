@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use bsl_ir::{BytecodeModule, FuncId, GlobalId};
 use bsl_semantics::{ExportId, ExportKind, LinkedProgram, ModuleId, SymbolId};
@@ -32,6 +33,9 @@ pub struct VmModule {
 #[derive(Debug, Clone, PartialEq)]
 pub struct VmProgram {
     pub modules: Vec<VmModule>,
+    /// Source file path for each module, indexed by `ModuleId`; `None` for
+    /// modules without a backing file (for example source-string scripts).
+    pub module_paths: Vec<Option<PathBuf>>,
 }
 
 impl VmProgram {
@@ -136,7 +140,34 @@ impl VmProgram {
                 global_symbols,
             });
         }
-        Ok(VmProgram { modules })
+        let module_paths = vec![None; modules.len()];
+        Ok(VmProgram {
+            modules,
+            module_paths,
+        })
+    }
+
+    pub fn set_module_path(&mut self, id: ModuleId, path: PathBuf) {
+        let index = id as usize;
+        if index >= self.module_paths.len() {
+            self.module_paths.resize(index + 1, None);
+        }
+        self.module_paths[index] = Some(path);
+    }
+
+    pub fn module_path(&self, id: ModuleId) -> Option<&Path> {
+        self.module_paths
+            .get(id as usize)
+            .and_then(|path| path.as_deref())
+    }
+
+    /// Appends a dynamically compiled module, assigning it the next module id.
+    pub fn push_dynamic_module(&mut self, mut module: VmModule) -> ModuleId {
+        let id = self.modules.len() as ModuleId;
+        module.id = id;
+        self.modules.push(module);
+        self.module_paths.push(None);
+        id
     }
 
     pub fn module(&self, id: ModuleId) -> Option<&VmModule> {

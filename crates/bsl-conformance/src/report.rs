@@ -89,6 +89,8 @@ fn run_test_file_inner(path: &Path, gc_stress: bool) -> Result<TestReport, RunEr
     let assert_value = runtime.add_host(Box::new(AssertRootHost::new(state.clone())));
     runtime.set_named_global("Ожидаем", assert_value);
     let mut vm = Vm::new(program, runtime);
+    vm.set_registry(crate::registry::standard_registry());
+    vm.set_search_paths(vec![crate::compile::stdlib_path()]);
 
     let names_value = vm
         .call_export(&module_name, "ПолучитьСписокТестов", vec![host_value])

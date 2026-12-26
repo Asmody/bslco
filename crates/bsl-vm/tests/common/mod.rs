@@ -17,6 +17,7 @@ pub fn test_registry() -> ContextRegistry {
     registry.register_type("Структура", &["Structure"], true);
     registry.register_type("Соответствие", &["Map"], true);
     registry.register_type("УникальныйИдентификатор", &[], true);
+    registry.register_type("Файл", &[], true);
     for name in [
         "ТипЗнч",
         "Тип",
@@ -24,6 +25,8 @@ pub fn test_registry() -> ContextRegistry {
         "Число",
         "СтрДлина",
         "ЗагрузитьСценарийИзСтроки",
+        "ЗагрузитьСценарий",
+        "ПодробноеПредставлениеОшибки",
     ] {
         registry.register_global_function(
             name,
@@ -32,7 +35,27 @@ pub fn test_registry() -> ContextRegistry {
             true,
         );
     }
-    for name in ["ОписаниеОшибки", "ИнформацияОбОшибке"] {
+    registry.register_global_function(
+        "ПодключитьСценарий",
+        &[],
+        vec![
+            ParamInfo::required("Путь").by_value(),
+            ParamInfo::required("Имя").by_value(),
+        ],
+        true,
+    );
+    registry.register_global_function(
+        "ОбъединитьПути",
+        &[],
+        vec![
+            ParamInfo::required("Путь1").by_value(),
+            ParamInfo::required("Путь2").by_value(),
+            ParamInfo::optional("Путь3").by_value(),
+            ParamInfo::optional("Путь4").by_value(),
+        ],
+        true,
+    );
+    for name in ["ОписаниеОшибки", "ИнформацияОбОшибке", "ТекущийСценарий"] {
         registry.register_global_function(name, &[], Vec::new(), true);
     }
     registry.register_global_property("Курс", &[]);
@@ -55,7 +78,7 @@ pub fn write_file(dir: &Path, name: &str, content: &str) -> PathBuf {
     path
 }
 
-pub fn build_vm(files: &[(&str, &str)]) -> Vm {
+fn build_vm_internal(files: &[(&str, &str)], keep_dir: bool) -> (Vm, PathBuf) {
     let dir = temp_dir("program");
     let mut entry: Option<PathBuf> = None;
     for (name, content) in files {
@@ -71,7 +94,8 @@ pub fn build_vm(files: &[(&str, &str)]) -> Vm {
         "module diagnostics: {:?}",
         graph.diagnostics
     );
-    let linked = bind_graph(&graph, &test_registry());
+    let registry = test_registry();
+    let linked = bind_graph(&graph, &registry);
     assert!(
         linked.diagnostics.is_empty(),
         "bind diagnostics: {:?}",
@@ -90,9 +114,27 @@ pub fn build_vm(files: &[(&str, &str)]) -> Vm {
         assert_eq!(bytecode.validate(), Ok(()), "{:?}", bytecode.validate());
         bytecodes.push(bytecode);
     }
-    let program = VmProgram::from_linked(&linked, bytecodes).expect("build vm program");
+    let mut program = VmProgram::from_linked(&linked, bytecodes).expect("build vm program");
+    for module in &graph.modules {
+        program.set_module_path(module.id, module.path.clone());
+    }
+    let mut vm = Vm::new(program, Runtime::new());
+    vm.set_registry(registry);
+    if !keep_dir {
+        let _ = fs::remove_dir_all(&dir);
+    }
+    (vm, dir)
+}
+
+pub fn build_vm(files: &[(&str, &str)]) -> Vm {
+    let (vm, dir) = build_vm_internal(files, false);
     let _ = fs::remove_dir_all(&dir);
-    Vm::new(program, Runtime::new())
+    vm
+}
+
+/// Builds a VM and keeps its source directory alive for dynamic script loading.
+pub fn build_vm_keep(files: &[(&str, &str)]) -> (Vm, PathBuf) {
+    build_vm_internal(files, true)
 }
 
 pub fn run_export_vm(

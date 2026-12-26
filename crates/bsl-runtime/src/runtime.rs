@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -83,6 +84,25 @@ impl Runtime {
 
     pub fn alloc_structure(&mut self) -> Value {
         let id = self.heap.alloc(HeapObject::Structure(Vec::new()));
+        Value::obj(id)
+    }
+
+    pub fn alloc_structure_with(&mut self, fields: Vec<(String, Value)>) -> Value {
+        let id = self.heap.alloc(HeapObject::Structure(fields));
+        Value::obj(id)
+    }
+
+    pub fn alloc_script_instance(
+        &mut self,
+        module: u32,
+        type_name: &str,
+        fields: Option<Vec<Value>>,
+    ) -> Value {
+        let id = self.heap.alloc(HeapObject::ScriptInstance {
+            module,
+            type_name: type_name.to_string(),
+            fields,
+        });
         Value::obj(id)
     }
 
@@ -551,8 +571,54 @@ impl Runtime {
                 collections::fill_properties(&mut self.heap, args[0], args[1])?;
                 Ok(Value::undefined())
             }
+            "объединитьпути" => {
+                if args.len() < 2 {
+                    return Err(RuntimeError::InsufficientArguments(name.to_string()));
+                }
+                if args.len() > 4 {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "от 2 до 4 аргументов",
+                        actual: args.len().to_string(),
+                    });
+                }
+                let mut path = PathBuf::new();
+                for arg in &args {
+                    if arg.tag() != ValueTag::Str {
+                        return Err(RuntimeError::TypeMismatch {
+                            expected: "Строка",
+                            actual: ops::type_name(&self.heap, *arg),
+                        });
+                    }
+                    let text = ops::decode_string(&self.heap, *arg)?;
+                    path.push(text);
+                }
+                Ok(self.alloc_string(&path.to_string_lossy()))
+            }
+            "подробноепредставлениеошибки" => {
+                let arg = single_builtin_arg(name, &args)?;
+                let text = self.error_description_text(arg)?;
+                Ok(self.alloc_string(&text))
+            }
             _ => Err(RuntimeError::UnknownMethod(name.to_string())),
         }
+    }
+
+    fn error_description_text(&self, value: Value) -> Result<String, RuntimeError> {
+        if value.tag() == ValueTag::Obj {
+            if let Some(id) = value.as_obj() {
+                let description = match self.heap.get(id)? {
+                    HeapObject::Structure(fields) | HeapObject::FixedStructure(fields) => fields
+                        .iter()
+                        .find(|(key, _)| key.to_lowercase() == "описание")
+                        .map(|(_, value)| *value),
+                    _ => None,
+                };
+                if let Some(description) = description {
+                    return ops::value_to_string(&self.heap, description);
+                }
+            }
+        }
+        ops::value_to_string(&self.heap, value)
     }
 
     pub fn make_ref_cell(&mut self, value: Value) -> ObjId {
@@ -730,8 +796,61 @@ impl Runtime {
             "фиксированноесоответствие" | "fixedmap" => self.new_fixed_map_object(&args),
             "уникальныйидентификатор" | "uuid" => Ok(self.new_uuid()),
             "чтениеjson" | "jsonreader" => Ok(crate::json::new_reader(self)),
+            "файл" | "file" => self.new_file_object(&args),
             _ => Err(RuntimeError::UnknownType(type_name.to_string())),
         }
+    }
+
+    fn new_file_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::Bsl(
+                "Недостаточно фактических параметров: не указан путь файла".to_string(),
+            ));
+        }
+        if args.len() > 1 {
+            return Err(RuntimeError::Bsl(
+                "Слишком много фактических параметров для конструктора Файл".to_string(),
+            ));
+        }
+        let arg = args[0];
+        if arg.tag() != ValueTag::Str {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Строка",
+                actual: ops::type_name(&self.heap, arg),
+            });
+        }
+        let source = ops::decode_string(&self.heap, arg)?;
+        let path = Path::new(&source);
+        let parent = path
+            .parent()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let name = path
+            .file_name()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let stem = path
+            .file_stem()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let extension = path
+            .extension()
+            .map(|value| format!(".{}", value.to_string_lossy()))
+            .unwrap_or_default();
+        let source_value = self.alloc_string(&source);
+        let parent_value = self.alloc_string(&parent);
+        let catalog_value = self.alloc_string(&parent);
+        let name_value = self.alloc_string(&name);
+        let stem_value = self.alloc_string(&stem);
+        let extension_value = self.alloc_string(&extension);
+        Ok(self.alloc_structure_with(vec![
+            ("Источник".to_string(), source_value),
+            ("Путь".to_string(), parent_value),
+            ("Каталог".to_string(), catalog_value),
+            ("Имя".to_string(), name_value),
+            ("ИмяБезРасширения".to_string(), stem_value),
+            ("Расширение".to_string(), extension_value),
+        ]))
     }
 
     fn structure_fields_from_args(
@@ -972,7 +1091,8 @@ impl Runtime {
                     | HeapObject::Type { .. }
                     | HeapObject::Script { .. }
                     | HeapObject::Uuid { .. }
-                    | HeapObject::JsonReader { .. } => {
+                    | HeapObject::JsonReader { .. }
+                    | HeapObject::ScriptInstance { .. } => {
                         return Err(RuntimeError::Unsupported(format!(
                             "Итератор не поддерживается для типа {}",
                             ops::type_name(&self.heap, collection)
@@ -1106,7 +1226,8 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         | HeapObject::ModuleRef(_)
         | HeapObject::Type { .. }
         | HeapObject::Script { .. }
-        | HeapObject::Uuid { .. } => ObjectKind::Other,
+        | HeapObject::Uuid { .. }
+        | HeapObject::ScriptInstance { .. } => ObjectKind::Other,
     })
 }
 

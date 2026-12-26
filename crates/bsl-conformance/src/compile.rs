@@ -44,7 +44,7 @@ impl std::error::Error for CompileError {}
 /// module loading, binding, AIR lowering, optimization, bytecode encoding,
 /// validation and `VmProgram` construction.
 pub fn compile_file(path: &Path) -> Result<VmProgram, CompileError> {
-    let stdlib = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("stdlib");
+    let stdlib = stdlib_path();
     let graph = ModuleLoader::new(vec![stdlib])
         .load(path)
         .map_err(CompileError::Io)?;
@@ -90,7 +90,16 @@ pub fn compile_file(path: &Path) -> Result<VmProgram, CompileError> {
         bytecodes.push(bytecode);
     }
 
-    VmProgram::from_linked(&linked, bytecodes).map_err(|error| CompileError::Build(error.message))
+    let mut program = VmProgram::from_linked(&linked, bytecodes)
+        .map_err(|error| CompileError::Build(error.message))?;
+    for module in &graph.modules {
+        program.set_module_path(module.id, module.path.clone());
+    }
+    Ok(program)
+}
+
+pub(crate) fn stdlib_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("stdlib")
 }
 
 fn format_air_errors(errors: &[AirValidationError]) -> String {

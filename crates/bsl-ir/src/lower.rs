@@ -855,12 +855,7 @@ impl<'a> FunctionLowerer<'a> {
                         name: name.clone(),
                     },
                     HirNewType::Dynamic(expr) => AirNewType::Dynamic(self.lower_expr(expr)),
-                    HirNewType::Unresolved { name, span } => {
-                        self.diag(
-                            *span,
-                            "air.unresolved_type",
-                            format!("Неразрешённый тип '{}'", name),
-                        );
+                    HirNewType::Unresolved { name, .. } => {
                         AirNewType::Unresolved { name: name.clone() }
                     }
                 };

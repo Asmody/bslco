@@ -194,6 +194,108 @@ fn test_failed_and_check_type_failures_are_reported() {
 }
 
 #[test]
+fn negated_fluent_assertions_pass_when_positive_check_would_fail() {
+    let script = r#"#Использовать asserts
+
+Перем юТест;
+
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    ВсеТесты = Новый Массив;
+    ВсеТесты.Добавить("ТестОтрицания");
+    Возврат ВсеТесты;
+КонецФункции
+
+Процедура ТестОтрицания() Экспорт
+    Ожидаем.Что("Привет").Не_().Содержит("нет");
+    Ожидаем.Что(1).Не_().Равно(2);
+    Ожидаем.Что(Ложь).Не_().ЭтоИстина();
+    Ожидаем.Что(Истина).Не_().ЭтоЛожь();
+    Ожидаем.Что("Привет").Не_().ИмеетДлину(2);
+    Ожидаем.Что(4).Не_().БольшеИлиРавно(5);
+    Ожидаем.Что(Неопределено).Не_().Существует();
+    Массив = Новый Массив;
+    Массив.Добавить("а");
+    Ожидаем.Что(Массив).Не_().Содержит("б");
+КонецПроцедуры
+"#;
+    let (report, dir) = run_script("negated_asserts_pass", script);
+    assert_eq!(report.total_tests, 1);
+    assert_eq!(report.passed_tests, 1);
+    assert_eq!(report.failed_tests, 0, "report: {report:?}");
+    assert_eq!(report.checks, 8, "report: {report:?}");
+    assert!(report.ok(), "report: {report:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn negated_fluent_assertions_fail_when_positive_check_would_pass() {
+    let script = r#"#Использовать asserts
+
+Перем юТест;
+
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    ВсеТесты = Новый Массив;
+    ВсеТесты.Добавить("ТестОтрицанияПровал");
+    Возврат ВсеТесты;
+КонецФункции
+
+Процедура ТестОтрицанияПровал() Экспорт
+    Ожидаем.Что("Привет").Не_().Содержит("рив");
+    Ожидаем.Что(1).Не_().Равно(1);
+    Ожидаем.Что(Истина).Не_().ЭтоИстина();
+    Ожидаем.Что(Ложь).Не_().ЭтоЛожь();
+    Ожидаем.Что("Привет").Не_().ИмеетДлину(6);
+    Ожидаем.Что(5).Не_().БольшеИлиРавно(5);
+    Ожидаем.Что(1).Не_().Существует();
+КонецПроцедуры
+"#;
+    let (report, dir) = run_script("negated_asserts_fail", script);
+    assert_eq!(report.total_tests, 1);
+    assert_eq!(report.passed_tests, 0);
+    assert_eq!(report.failed_tests, 1);
+    assert_eq!(report.checks, 7);
+    assert_eq!(report.failures.len(), 7, "failures: {:?}", report.failures);
+    assert!(report
+        .failures
+        .iter()
+        .all(|failure| failure.test == "ТестОтрицанияПровал"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn negated_assertions_keep_value_rooted_under_gc_stress() {
+    let script = r#"#Использовать asserts
+
+Перем юТест;
+
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    ВсеТесты = Новый Массив;
+    ВсеТесты.Добавить("ТестОтрицаниеСборкаМусора");
+    Возврат ВсеТесты;
+КонецФункции
+
+Процедура ТестОтрицаниеСборкаМусора() Экспорт
+    Для Инд = 1 По 30 Цикл
+        Значение = "строка-" + Инд;
+        Ожидаем.Что(Значение, "значение сохраняется").Не_().Равно("нет-" + Инд);
+        Ожидаем.Что(Значение).Не_().Содержит("отсутствует");
+    КонецЦикла;
+КонецПроцедуры
+"#;
+    let dir = temp_dir("negated_gc_stress");
+    let path = write_script(&dir, "negated_gc_stress.os", script);
+    let report = run_test_file_with_gc_stress(&path).expect("run_test_file_with_gc_stress");
+    assert_eq!(report.total_tests, 1, "report: {report:?}");
+    assert_eq!(report.failed_tests, 0, "report: {report:?}");
+    assert_eq!(report.checks, 60, "report: {report:?}");
+    assert!(report.ok(), "report: {report:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn assertions_survive_gc_stress() {
     let script = r#"#Использовать asserts
 

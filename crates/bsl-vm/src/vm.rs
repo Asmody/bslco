@@ -1,13 +1,18 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+
 use bsl_ir::{
-    AirCallTarget, AirConst, AirNewType, BytecodeInstr, FuncId, GlobalId, Pc, SlotRef,
+    AirCallTarget, AirConst, AirNewType, BytecodeInstr, BytecodeModule, FuncId, GlobalId, Pc,
+    SlotRef,
 };
 use bsl_runtime::{
     decode_string_literal, decode_utf16, value_to_string, BinOp, CallableValue, Decimal, HeapObject,
     ObjId, Runtime, RuntimeError, UnOp, Value, ValueTag,
 };
-use bsl_semantics::{ExportId, ModuleId, SymbolId};
+use bsl_semantics::{ContextRegistry, ExportId, ModuleId, SymbolId};
 use bsl_syntax::{BinaryOp, UnaryOp};
 
+use crate::dynamic::{compile_file_unit, compile_source_unit, CompiledUnit};
 use crate::error::{TraceFrame, VmError};
 use crate::program::{VmExportKind, VmProgram};
 
@@ -30,6 +35,7 @@ struct Frame {
     pc: Pc,
     regs: Vec<Value>,
     slots: Vec<SlotStorage>,
+    this: Option<Value>,
     pending_exception: Option<Value>,
     caught_stack: Vec<Value>,
 }
@@ -60,6 +66,10 @@ pub struct Vm {
     frames: Vec<Frame>,
     globals: Vec<Vec<SlotStorage>>,
     module_states: Vec<ModuleState>,
+    registry: ContextRegistry,
+    search_paths: Vec<PathBuf>,
+    class_registry: HashMap<String, ModuleId>,
+    default_instances: Vec<Option<Value>>,
     /// Values that must survive a safepoint while they only live in Rust
     /// locals (for example `call_export` arguments during module init).
     transient_roots: Vec<Value>,
@@ -75,16 +85,30 @@ impl Vm {
                 vec![SlotStorage::Value(Value::undefined()); module.bytecode.globals.len()]
             })
             .collect();
-        let module_states = vec![ModuleState::Uninitialized; program.modules.len()];
+        let module_count = program.modules.len();
+        let module_states = vec![ModuleState::Uninitialized; module_count];
+        let default_instances = vec![None; module_count];
         Vm {
             program,
             runtime,
             frames: Vec::new(),
             globals,
             module_states,
+            registry: ContextRegistry::new(),
+            search_paths: Vec::new(),
+            class_registry: HashMap::new(),
+            default_instances,
             transient_roots: Vec::new(),
             instructions_executed: 0,
         }
+    }
+
+    pub fn set_registry(&mut self, registry: ContextRegistry) {
+        self.registry = registry;
+    }
+
+    pub fn set_search_paths(&mut self, paths: Vec<PathBuf>) {
+        self.search_paths = paths;
     }
 
     pub fn call_export(
@@ -123,7 +147,12 @@ impl Vm {
         let root_start = self.transient_roots.len();
         self.transient_roots.extend_from_slice(&args);
         let result = match self.ensure_initialized() {
-            Ok(()) => self.call_function(module_id, func_id, args),
+            Ok(()) => match self.default_instance(module_id) {
+                Ok(default_this) => {
+                    self.call_function_with_this(module_id, func_id, args, Some(default_this))
+                }
+                Err(error) => Err(error),
+            },
             Err(error) => Err(error),
         };
         let result = match result {
@@ -223,6 +252,16 @@ impl Vm {
         func_id: FuncId,
         args: Vec<Value>,
     ) -> Result<Value, StepError> {
+        self.call_function_with_this(module, func_id, args, None)
+    }
+
+    fn call_function_with_this(
+        &mut self,
+        module: ModuleId,
+        func_id: FuncId,
+        args: Vec<Value>,
+        this: Option<Value>,
+    ) -> Result<Value, StepError> {
         let (register_count, slot_count, entry_pc, params) = {
             let Some(vm_module) = self.program.module(module) else {
                 return Err(StepError::Internal(format!("Неизвестный модуль: {module}")));
@@ -306,6 +345,7 @@ impl Vm {
             pc: entry_pc,
             regs: vec![Value::undefined(); register_count],
             slots,
+            this,
             pending_exception: None,
             caught_stack: Vec::new(),
         });
@@ -388,7 +428,7 @@ impl Vm {
                 let result = match slot {
                     SlotRef::Local(index) => self.read_local_slot(frame_index, index as usize),
                     SlotRef::Global(index) => {
-                        self.read_global_slot(current_module, index as usize)
+                        self.read_global_slot_for_frame(frame_index, current_module, index as usize)
                     }
                 };
                 let value = match result {
@@ -405,9 +445,12 @@ impl Vm {
                     SlotRef::Local(index) => {
                         self.write_local_slot(frame_index, index as usize, value)
                     }
-                    SlotRef::Global(index) => {
-                        self.write_global_slot(current_module, index as usize, value)
-                    }
+                    SlotRef::Global(index) => self.write_global_slot_for_frame(
+                        frame_index,
+                        current_module,
+                        index as usize,
+                        value,
+                    ),
                 };
                 if let Err(error) = result {
                     return Err(self.runtime_step_error(error));
@@ -418,9 +461,11 @@ impl Vm {
             BytecodeInstr::RefMakeSlot { dest, slot } => {
                 let result = match slot {
                     SlotRef::Local(index) => self.ref_make_local_slot(frame_index, index as usize),
-                    SlotRef::Global(index) => {
-                        self.ref_make_global_slot(current_module, index as usize)
-                    }
+                    SlotRef::Global(index) => self.ref_make_global_slot_for_frame(
+                        frame_index,
+                        current_module,
+                        index as usize,
+                    ),
                 };
                 let value = match result {
                     Ok(value) => value,
@@ -432,8 +477,13 @@ impl Vm {
             }
             BytecodeInstr::RefMakeMember { dest, object, name } => {
                 let object_value = self.frames[frame_index].regs[object as usize];
-                let id = self.runtime.make_ref_member(object_value, &name);
-                self.frames[frame_index].regs[dest as usize] = Value::ref_value(id);
+                if self.is_script_instance(object_value) {
+                    let reference = self.script_instance_ref_member(object_value, &name)?;
+                    self.frames[frame_index].regs[dest as usize] = reference;
+                } else {
+                    let id = self.runtime.make_ref_member(object_value, &name);
+                    self.frames[frame_index].regs[dest as usize] = Value::ref_value(id);
+                }
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
             }
@@ -465,7 +515,8 @@ impl Vm {
                 Ok(StepOutcome::Continue)
             }
             BytecodeInstr::This { dest } => {
-                self.frames[frame_index].regs[dest as usize] = Value::undefined();
+                let this = self.frames[frame_index].this.unwrap_or(Value::undefined());
+                self.frames[frame_index].regs[dest as usize] = this;
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
             }
@@ -497,14 +548,49 @@ impl Vm {
             } => {
                 let left_value = self.frames[frame_index].regs[left as usize];
                 let right_value = self.frames[frame_index].regs[right as usize];
-                let result = match self
-                    .runtime
-                    .binary(runtime_binary_op(op), left_value, right_value)
+                let result = if op == BinaryOp::Add
+                    && (self.is_script_instance(left_value)
+                        || self.is_script_instance(right_value))
                 {
+                    let root_start = self.transient_roots.len();
+                    let mut rendered_left = left_value;
+                    if self.is_script_instance(left_value) {
+                        match self.render_script_instance(left_value) {
+                            Ok(value) => rendered_left = value,
+                            Err(error) => {
+                                self.transient_roots.truncate(root_start);
+                                return Err(error);
+                            }
+                        }
+                    }
+                    self.transient_roots.push(rendered_left);
+                    let mut rendered_right = right_value;
+                    if self.is_script_instance(right_value) {
+                        match self.render_script_instance(right_value) {
+                            Ok(value) => rendered_right = value,
+                            Err(error) => {
+                                self.transient_roots.truncate(root_start);
+                                return Err(error);
+                            }
+                        }
+                    }
+                    self.transient_roots.push(rendered_right);
+                    let result = self.runtime.binary(
+                        runtime_binary_op(op),
+                        rendered_left,
+                        rendered_right,
+                    );
+                    self.transient_roots.truncate(root_start);
+                    result
+                } else {
+                    self.runtime
+                        .binary(runtime_binary_op(op), left_value, right_value)
+                };
+                let value = match result {
                     Ok(value) => value,
                     Err(error) => return Err(self.runtime_step_error(error)),
                 };
-                self.frames[frame_index].regs[dest as usize] = result;
+                self.frames[frame_index].regs[dest as usize] = value;
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
             }
@@ -569,7 +655,9 @@ impl Vm {
                 let Some(global_id) = global_id else {
                     return Err(self.runtime_step_error(RuntimeError::UnknownMember(name)));
                 };
-                let value = match self.read_global_slot(target_module, global_id as usize) {
+                let value = match self
+                    .read_global_storage(target_module, global_id as usize)
+                {
                     Ok(value) => value,
                     Err(error) => return Err(self.runtime_step_error(error)),
                 };
@@ -627,7 +715,7 @@ impl Vm {
                                     self.runtime_step_error(RuntimeError::UnknownMember(name))
                                 );
                             };
-                            match self.read_global_slot(target_module, global_id as usize) {
+                            match self.read_global_storage(target_module, global_id as usize) {
                                 Ok(value) => value,
                                 Err(error) => return Err(self.runtime_step_error(error)),
                             }
@@ -640,6 +728,8 @@ impl Vm {
                             })
                         }
                     }
+                } else if self.is_script_instance(object_value) {
+                    self.script_instance_member_get(object_value, &name)?
                 } else {
                     match self.runtime.member_get(object_value, &name) {
                         Ok(value) => value,
@@ -657,7 +747,11 @@ impl Vm {
             } => {
                 let object_value = self.frames[frame_index].regs[object as usize];
                 let assigned = self.frames[frame_index].regs[value as usize];
-                if let Err(error) = self.runtime.member_set(object_value, &name, assigned) {
+                if self.is_script_instance(object_value) {
+                    self.script_instance_member_set(object_value, &name, assigned)?;
+                } else if let Err(error) =
+                    self.runtime.member_set(object_value, &name, assigned)
+                {
                     return Err(self.runtime_step_error(error));
                 }
                 self.advance(frame_index, pc);
@@ -712,27 +806,19 @@ impl Vm {
                                 self.bsl_message_error(format!("Функция не найдена: {name}"))
                             );
                         };
-                        let value = self.call_function(current_module, func_id, arg_values)?;
+                        let inherited_this = self.frames[frame_index].this;
+                        let value = self.call_function_with_this(
+                            current_module,
+                            func_id,
+                            arg_values,
+                            inherited_this,
+                        )?;
                         if let Some(dest) = dest {
                             self.frames[frame_index].regs[dest as usize] = value;
                         }
                     }
                     AirCallTarget::Global { id: _, name } => {
-                        let lower = name.to_lowercase();
-                        let value = match lower.as_str() {
-                            "описаниеошибки" => {
-                                let description = self.current_error_description(frame_index);
-                                self.runtime.alloc_string(&description)
-                            }
-                            "информацияобошибке" => {
-                                let description = self.current_error_description(frame_index);
-                                self.runtime.alloc_error_info(&description)
-                            }
-                            _ => match self.runtime.call_builtin(&name, &arg_values) {
-                                Ok(value) => value,
-                                Err(error) => return Err(self.runtime_step_error(error)),
-                            },
-                        };
+                        let value = self.call_global(frame_index, &name, &arg_values)?;
                         if let Some(dest) = dest {
                             self.frames[frame_index].regs[dest as usize] = value;
                         }
@@ -748,7 +834,13 @@ impl Vm {
                                 self.bsl_message_error(format!("Неизвестный экспорт: {name}"))
                             );
                         };
-                        let value = self.call_function(target_module, func_id, arg_values)?;
+                        let target_this = self.default_instance(target_module)?;
+                        let value = self.call_function_with_this(
+                            target_module,
+                            func_id,
+                            arg_values,
+                            Some(target_this),
+                        )?;
                         if let Some(dest) = dest {
                             self.frames[frame_index].regs[dest as usize] = value;
                         }
@@ -758,9 +850,20 @@ impl Vm {
                         let dynamic = self.resolve_dynamic_call(callee)?;
                         let value = match dynamic {
                             DynamicCall::BoundMethod { receiver, name } => {
-                                match self.runtime.call_method(receiver, &name, &arg_values) {
-                                    Ok(value) => value,
-                                    Err(error) => return Err(self.runtime_step_error(error)),
+                                if self.is_script_instance(receiver) {
+                                    self.call_instance_method_by_name(
+                                        receiver,
+                                        &name,
+                                        &arg_values,
+                                        true,
+                                    )?
+                                } else {
+                                    match self.runtime.call_method(receiver, &name, &arg_values) {
+                                        Ok(value) => value,
+                                        Err(error) => {
+                                            return Err(self.runtime_step_error(error))
+                                        }
+                                    }
                                 }
                             }
                             DynamicCall::Callable(callable) => match callable {
@@ -776,7 +879,17 @@ impl Vm {
                                             "Функция не найдена: {name}"
                                         )));
                                     };
-                                    self.call_function(module, func_id, arg_values)?
+                                    let inherited_this = if module == current_module {
+                                        self.frames[frame_index].this
+                                    } else {
+                                        Some(self.default_instance(module)?)
+                                    };
+                                    self.call_function_with_this(
+                                        module,
+                                        func_id,
+                                        arg_values,
+                                        inherited_this,
+                                    )?
                                 }
                                 CallableValue::ExportMethod {
                                     module,
@@ -791,13 +904,16 @@ impl Vm {
                                             "Неизвестный экспорт: {name}"
                                         )));
                                     };
-                                    self.call_function(module, func_id, arg_values)?
+                                    let target_this = self.default_instance(module)?;
+                                    self.call_function_with_this(
+                                        module,
+                                        func_id,
+                                        arg_values,
+                                        Some(target_this),
+                                    )?
                                 }
                                 CallableValue::Builtin { id: _, name } => {
-                                    match self.runtime.call_builtin(&name, &arg_values) {
-                                        Ok(value) => value,
-                                        Err(error) => return Err(self.runtime_step_error(error)),
-                                    }
+                                    self.call_global(frame_index, &name, &arg_values)?
                                 }
                             },
                         };
@@ -826,10 +942,7 @@ impl Vm {
                         self.decode_type_name(type_value)?
                     }
                 };
-                let value = match self.runtime.new_object(&type_name, &arg_values) {
-                    Ok(value) => value,
-                    Err(error) => return Err(self.runtime_step_error(error)),
-                };
+                let value = self.construct_new_object(&type_name, &arg_values)?;
                 self.frames[frame_index].regs[dest as usize] = value;
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
@@ -1151,7 +1264,11 @@ impl Vm {
         }
     }
 
-    fn ref_make_global_slot(&mut self, module: ModuleId, slot: usize) -> Result<Value, RuntimeError> {
+    fn ref_make_global_storage(
+        &mut self,
+        module: ModuleId,
+        slot: usize,
+    ) -> Result<Value, RuntimeError> {
         let storage = self
             .globals
             .get(module as usize)
@@ -1167,6 +1284,70 @@ impl Vm {
                 Ok(Value::ref_value(id))
             }
             SlotStorage::Alias(id) => Ok(Value::ref_value(id)),
+        }
+    }
+
+    fn script_fields_id(&self, frame_index: usize, module: ModuleId) -> Option<ObjId> {
+        let frame = self.frames.get(frame_index)?;
+        let this = frame.this?;
+        if this.tag() != ValueTag::Obj {
+            return None;
+        }
+        let id = this.as_obj()?;
+        match self.runtime.heap.get(id).ok()? {
+            HeapObject::ScriptInstance {
+                module: instance_module,
+                fields: Some(_),
+                ..
+            } if *instance_module == module => Some(id),
+            _ => None,
+        }
+    }
+
+    fn ref_make_global_slot_for_frame(
+        &mut self,
+        frame_index: usize,
+        module: ModuleId,
+        slot: usize,
+    ) -> Result<Value, RuntimeError> {
+        if let Some(id) = self.script_fields_id(frame_index, module) {
+            let existing = match self.runtime.heap.get(id)? {
+                HeapObject::ScriptInstance {
+                    fields: Some(fields),
+                    ..
+                } => fields.get(slot).copied().ok_or_else(|| {
+                    RuntimeError::InvalidOperand(format!("Поле экземпляра {slot} не найдено"))
+                })?,
+                _ => {
+                    return Err(RuntimeError::InvalidOperand(
+                        "Ожидался экземпляр сценария".to_string(),
+                    ))
+                }
+            };
+            if existing.tag() == ValueTag::Ref {
+                return Ok(existing);
+            }
+            let ref_id = self.runtime.make_ref_cell(existing);
+            let ref_value = Value::ref_value(ref_id);
+            match self.runtime.heap.get_mut(id)? {
+                HeapObject::ScriptInstance {
+                    fields: Some(fields),
+                    ..
+                } => {
+                    if slot >= fields.len() {
+                        return Err(RuntimeError::InvalidOperand(format!(
+                            "Поле экземпляра {slot} не найдено"
+                        )));
+                    }
+                    fields[slot] = ref_value;
+                    Ok(ref_value)
+                }
+                _ => Err(RuntimeError::InvalidOperand(
+                    "Ожидался экземпляр сценария".to_string(),
+                )),
+            }
+        } else {
+            self.ref_make_global_storage(module, slot)
         }
     }
 
@@ -1245,7 +1426,7 @@ impl Vm {
         }
     }
 
-    fn read_global_slot(&mut self, module: ModuleId, slot: usize) -> Result<Value, RuntimeError> {
+    fn read_global_storage(&mut self, module: ModuleId, slot: usize) -> Result<Value, RuntimeError> {
         let storage = self
             .globals
             .get(module as usize)
@@ -1260,7 +1441,37 @@ impl Vm {
         }
     }
 
-    fn write_global_slot(
+    fn read_global_slot_for_frame(
+        &mut self,
+        frame_index: usize,
+        module: ModuleId,
+        slot: usize,
+    ) -> Result<Value, RuntimeError> {
+        if let Some(id) = self.script_fields_id(frame_index, module) {
+            let value = match self.runtime.heap.get(id)? {
+                HeapObject::ScriptInstance {
+                    fields: Some(fields),
+                    ..
+                } => fields.get(slot).copied().ok_or_else(|| {
+                    RuntimeError::InvalidOperand(format!("Поле экземпляра {slot} не найдено"))
+                })?,
+                _ => {
+                    return Err(RuntimeError::InvalidOperand(
+                        "Ожидался экземпляр сценария".to_string(),
+                    ))
+                }
+            };
+            if value.tag() == ValueTag::Ref {
+                self.runtime.ref_get(value)
+            } else {
+                Ok(value)
+            }
+        } else {
+            self.read_global_storage(module, slot)
+        }
+    }
+
+    fn write_global_storage(
         &mut self,
         module: ModuleId,
         slot: usize,
@@ -1283,12 +1494,777 @@ impl Vm {
         }
     }
 
+    fn write_global_slot_for_frame(
+        &mut self,
+        frame_index: usize,
+        module: ModuleId,
+        slot: usize,
+        value: Value,
+    ) -> Result<(), RuntimeError> {
+        if let Some(id) = self.script_fields_id(frame_index, module) {
+            let existing = match self.runtime.heap.get(id)? {
+                HeapObject::ScriptInstance {
+                    fields: Some(fields),
+                    ..
+                } => fields.get(slot).copied().ok_or_else(|| {
+                    RuntimeError::InvalidOperand(format!("Поле экземпляра {slot} не найдено"))
+                })?,
+                _ => {
+                    return Err(RuntimeError::InvalidOperand(
+                        "Ожидался экземпляр сценария".to_string(),
+                    ))
+                }
+            };
+            if existing.tag() == ValueTag::Ref {
+                return self.runtime.ref_set(existing, value);
+            }
+            match self.runtime.heap.get_mut(id)? {
+                HeapObject::ScriptInstance {
+                    fields: Some(fields),
+                    ..
+                } => {
+                    if slot >= fields.len() {
+                        return Err(RuntimeError::InvalidOperand(format!(
+                            "Поле экземпляра {slot} не найдено"
+                        )));
+                    }
+                    fields[slot] = value;
+                    Ok(())
+                }
+                _ => Err(RuntimeError::InvalidOperand(
+                    "Ожидался экземпляр сценария".to_string(),
+                )),
+            }
+        } else {
+            self.write_global_storage(module, slot, value)
+        }
+    }
+
     fn maybe_safepoint(&mut self) {
         if self.runtime.heap.gc_stress() || self.instructions_executed % 256 == 0 {
             let roots = self.collect_roots();
             self.runtime.heap.collect(&roots);
         }
         self.instructions_executed = self.instructions_executed.wrapping_add(1);
+    }
+
+    fn default_instance(&mut self, module: ModuleId) -> Result<Value, StepError> {
+        if let Some(Some(value)) = self.default_instances.get(module as usize).copied() {
+            return Ok(value);
+        }
+        if module as usize >= self.program.modules.len() {
+            return Err(StepError::Internal(format!("Неизвестный модуль: {module}")));
+        }
+        let name = self.module_name(module);
+        let value = self.runtime.alloc_script_instance(module, &name, None);
+        self.default_instances[module as usize] = Some(value);
+        Ok(value)
+    }
+
+    fn is_script_instance(&self, value: Value) -> bool {
+        if value.tag() != ValueTag::Obj {
+            return false;
+        }
+        let Some(id) = value.as_obj() else {
+            return false;
+        };
+        matches!(
+            self.runtime.heap.get(id),
+            Ok(HeapObject::ScriptInstance { .. })
+        )
+    }
+
+    fn script_instance_parts(&self, value: Value) -> Option<(ObjId, ModuleId, String)> {
+        if value.tag() != ValueTag::Obj {
+            return None;
+        }
+        let id = value.as_obj()?;
+        match self.runtime.heap.get(id).ok()? {
+            HeapObject::ScriptInstance {
+                module, type_name, ..
+            } => Some((id, *module, type_name.clone())),
+            _ => None,
+        }
+    }
+
+    fn find_module_function(&self, module: ModuleId, name: &str) -> Option<FuncId> {
+        self.program
+            .module(module)?
+            .bytecode
+            .functions
+            .iter()
+            .find(|function| names_equal(&function.name, name))
+            .map(|function| function.id)
+    }
+
+    fn find_constructor(&self, module: ModuleId) -> Option<FuncId> {
+        self.find_module_function(module, "ПриСозданииОбъекта")
+    }
+
+    fn construct_new_object(&mut self, type_name: &str, args: &[Value]) -> Result<Value, StepError> {
+        let registered = self.class_registry.get(&type_name.to_lowercase()).copied();
+        if let Some(module) = registered {
+            return self.instantiate_script(module, type_name, args);
+        }
+        match self.runtime.new_object(type_name, args) {
+            Ok(value) => Ok(value),
+            Err(error) => Err(self.runtime_step_error(error)),
+        }
+    }
+
+    fn instantiate_script(
+        &mut self,
+        module: ModuleId,
+        type_name: &str,
+        args: &[Value],
+    ) -> Result<Value, StepError> {
+        let globals_len = self
+            .program
+            .module(module)
+            .map(|module| module.bytecode.globals.len())
+            .ok_or_else(|| StepError::Internal(format!("Неизвестный модуль: {module}")))?;
+        let Some(ctor) = self.find_constructor(module) else {
+            if args.is_empty() {
+                let fields = vec![Value::undefined(); globals_len];
+                return Ok(self.runtime.alloc_script_instance(module, type_name, Some(fields)));
+            }
+            return Err(self.bsl_message_error("Конструктор не определен"));
+        };
+        let params = self
+            .program
+            .module(module)
+            .and_then(|module| module.bytecode.functions.get(ctor as usize))
+            .map(|function| function.params.clone())
+            .ok_or_else(|| StepError::Internal(format!("Неизвестная функция thunk {ctor}")))?;
+        let required = params
+            .iter()
+            .rposition(|param| !param.optional)
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        let total = params.len();
+        let passed = args.len();
+        if passed > total {
+            return Err(self.bsl_message_error(format!(
+                "Слишком много фактических параметров: необходимых параметров: {required}, передано параметров {passed}"
+            )));
+        }
+        if passed < required {
+            return Err(self.bsl_message_error(format!(
+                "Недостаточно фактических параметров: необходимых параметров: {required}, передано параметров {passed}"
+            )));
+        }
+        let instance =
+            self.runtime
+                .alloc_script_instance(module, type_name, Some(vec![Value::undefined(); globals_len]));
+        let root_start = self.transient_roots.len();
+        self.transient_roots.push(instance);
+        let result = self.call_function_with_this(module, ctor, args.to_vec(), Some(instance));
+        self.transient_roots.truncate(root_start);
+        result?;
+        Ok(instance)
+    }
+
+    fn call_instance_method_by_name(
+        &mut self,
+        instance: Value,
+        name: &str,
+        args: &[Value],
+        export_only: bool,
+    ) -> Result<Value, StepError> {
+        let Some((_id, module, _type_name)) = self.script_instance_parts(instance) else {
+            return Err(self.bsl_message_error("Значение не является экземпляром сценария"));
+        };
+        let func_id = if export_only {
+            let target = self
+                .program
+                .export_by_name(module, name)
+                .filter(|export| export.kind == VmExportKind::Method)
+                .and_then(|export| export.target_symbol)
+                .and_then(|symbol| self.program.function_for_symbol(module, symbol));
+            match target {
+                Some(func_id) => func_id,
+                None => {
+                    return Err(self.bsl_message_error(format!(
+                        "Метод объекта не обнаружен: {name}"
+                    )))
+                }
+            }
+        } else {
+            match self.find_module_function(module, name) {
+                Some(func_id) => func_id,
+                None => {
+                    return Err(self.bsl_message_error(format!(
+                        "Метод объекта не обнаружен: {name}"
+                    )))
+                }
+            }
+        };
+        self.call_function_with_this(module, func_id, args.to_vec(), Some(instance))
+    }
+
+    fn read_instance_global_raw(
+        &self,
+        instance_id: ObjId,
+        module: ModuleId,
+        slot: usize,
+    ) -> Result<Value, RuntimeError> {
+        let has_fields = match self.runtime.heap.get(instance_id)? {
+            HeapObject::ScriptInstance { fields, .. } => fields.is_some(),
+            _ => {
+                return Err(RuntimeError::InvalidOperand(
+                    "Ожидался экземпляр сценария".to_string(),
+                ))
+            }
+        };
+        if has_fields {
+            let value = match self.runtime.heap.get(instance_id)? {
+                HeapObject::ScriptInstance {
+                    fields: Some(fields),
+                    ..
+                } => fields.get(slot).copied().ok_or_else(|| {
+                    RuntimeError::InvalidOperand(format!("Поле экземпляра {slot} не найдено"))
+                })?,
+                _ => {
+                    return Err(RuntimeError::InvalidOperand(
+                        "Ожидался экземпляр сценария".to_string(),
+                    ))
+                }
+            };
+            if value.tag() == ValueTag::Ref {
+                self.runtime.ref_get(value)
+            } else {
+                Ok(value)
+            }
+        } else {
+            let storage = self
+                .globals
+                .get(module as usize)
+                .and_then(|globals| globals.get(slot))
+                .copied()
+                .ok_or_else(|| {
+                    RuntimeError::InvalidOperand(format!("Глобальный слот {slot} не найден"))
+                })?;
+            match storage {
+                SlotStorage::Value(value) => Ok(value),
+                SlotStorage::Alias(id) => self.runtime.ref_get(Value::ref_value(id)),
+            }
+        }
+    }
+
+    fn write_instance_global_raw(
+        &mut self,
+        instance_id: ObjId,
+        module: ModuleId,
+        slot: usize,
+        value: Value,
+    ) -> Result<(), RuntimeError> {
+        let has_fields = match self.runtime.heap.get(instance_id)? {
+            HeapObject::ScriptInstance { fields, .. } => fields.is_some(),
+            _ => {
+                return Err(RuntimeError::InvalidOperand(
+                    "Ожидался экземпляр сценария".to_string(),
+                ))
+            }
+        };
+        if has_fields {
+            let existing = match self.runtime.heap.get(instance_id)? {
+                HeapObject::ScriptInstance {
+                    fields: Some(fields),
+                    ..
+                } => fields.get(slot).copied().ok_or_else(|| {
+                    RuntimeError::InvalidOperand(format!("Поле экземпляра {slot} не найдено"))
+                })?,
+                _ => {
+                    return Err(RuntimeError::InvalidOperand(
+                        "Ожидался экземпляр сценария".to_string(),
+                    ))
+                }
+            };
+            if existing.tag() == ValueTag::Ref {
+                return self.runtime.ref_set(existing, value);
+            }
+            match self.runtime.heap.get_mut(instance_id)? {
+                HeapObject::ScriptInstance {
+                    fields: Some(fields),
+                    ..
+                } => {
+                    if slot >= fields.len() {
+                        return Err(RuntimeError::InvalidOperand(format!(
+                            "Поле экземпляра {slot} не найдено"
+                        )));
+                    }
+                    fields[slot] = value;
+                    Ok(())
+                }
+                _ => Err(RuntimeError::InvalidOperand(
+                    "Ожидался экземпляр сценария".to_string(),
+                )),
+            }
+        } else {
+            self.write_global_storage(module, slot, value)
+        }
+    }
+
+    fn script_instance_member_get(
+        &mut self,
+        instance: Value,
+        name: &str,
+    ) -> Result<Value, StepError> {
+        let Some((instance_id, module, _type_name)) = self.script_instance_parts(instance) else {
+            return Err(self.bsl_message_error("Значение не является экземпляром сценария"));
+        };
+        let export = self.program.export_by_name(module, name).cloned();
+        let Some(export) = export else {
+            return Err(self.bsl_message_error(format!(
+                "Метод объекта не обнаружен: {name}"
+            )));
+        };
+        match export.kind {
+            VmExportKind::Var => {
+                let Some(symbol) = export.target_symbol else {
+                    return Err(
+                        self.bsl_message_error(format!("Поле объекта не обнаружено: {name}"))
+                    );
+                };
+                let Some(global_id) = self.global_for_symbol(module, symbol) else {
+                    return Err(
+                        self.bsl_message_error(format!("Поле объекта не обнаружено: {name}"))
+                    );
+                };
+                let read = self.read_instance_global_raw(instance_id, module, global_id as usize);
+                match read {
+                    Ok(value) => Ok(value),
+                    Err(error) => Err(self.runtime_step_error(error)),
+                }
+            }
+            VmExportKind::Method => Ok(self.runtime.make_bound_method(instance, &export.name)),
+        }
+    }
+
+    fn script_instance_ref_member(
+        &mut self,
+        instance: Value,
+        name: &str,
+    ) -> Result<Value, StepError> {
+        let Some((instance_id, module, _type_name)) = self.script_instance_parts(instance) else {
+            return Err(self.bsl_message_error("Значение не является экземпляром сценария"));
+        };
+        let export = self.program.export_by_name(module, name).cloned();
+        let Some(export) = export else {
+            return Err(self.bsl_message_error(format!("Поле объекта не обнаружено: {name}")));
+        };
+        if export.kind != VmExportKind::Var {
+            return Err(self.bsl_message_error(format!("Поле объекта не обнаружено: {name}")));
+        }
+        let Some(symbol) = export.target_symbol else {
+            return Err(self.bsl_message_error(format!("Поле объекта не обнаружено: {name}")));
+        };
+        let Some(global_id) = self.global_for_symbol(module, symbol) else {
+            return Err(self.bsl_message_error(format!("Поле объекта не обнаружено: {name}")));
+        };
+        let result = self.ensure_instance_field_ref(instance_id, module, global_id as usize);
+        match result {
+            Ok(reference) => Ok(reference),
+            Err(error) => Err(self.runtime_step_error(error)),
+        }
+    }
+
+    fn ensure_instance_field_ref(
+        &mut self,
+        instance_id: ObjId,
+        module: ModuleId,
+        slot: usize,
+    ) -> Result<Value, RuntimeError> {
+        let fields_state = match self.runtime.heap.get(instance_id)? {
+            HeapObject::ScriptInstance { fields, .. } => {
+                fields.as_ref().map(|fields| fields.get(slot).copied())
+            }
+            _ => {
+                return Err(RuntimeError::InvalidOperand(
+                    "Ожидался экземпляр сценария".to_string(),
+                ))
+            }
+        };
+        match fields_state {
+            Some(Some(existing)) => {
+                if existing.tag() == ValueTag::Ref {
+                    return Ok(existing);
+                }
+                let ref_id = self.runtime.make_ref_cell(existing);
+                let ref_value = Value::ref_value(ref_id);
+                match self.runtime.heap.get_mut(instance_id)? {
+                    HeapObject::ScriptInstance {
+                        fields: Some(fields),
+                        ..
+                    } => {
+                        if slot >= fields.len() {
+                            return Err(RuntimeError::InvalidOperand(format!(
+                                "Поле экземпляра {slot} не найдено"
+                            )));
+                        }
+                        fields[slot] = ref_value;
+                        Ok(ref_value)
+                    }
+                    _ => Err(RuntimeError::InvalidOperand(
+                        "Ожидался экземпляр сценария".to_string(),
+                    )),
+                }
+            }
+            Some(None) => Err(RuntimeError::InvalidOperand(format!(
+                "Поле экземпляра {slot} не найдено"
+            ))),
+            None => self.ref_make_global_storage(module, slot),
+        }
+    }
+
+    fn script_instance_member_set(
+        &mut self,
+        instance: Value,
+        name: &str,
+        value: Value,
+    ) -> Result<(), StepError> {
+        let Some((instance_id, module, _type_name)) = self.script_instance_parts(instance) else {
+            return Err(self.bsl_message_error("Значение не является экземпляром сценария"));
+        };
+        let export = self.program.export_by_name(module, name).cloned();
+        let Some(export) = export else {
+            return Err(self.bsl_message_error(format!("Поле объекта не обнаружено: {name}")));
+        };
+        if export.kind != VmExportKind::Var {
+            return Err(self.bsl_message_error(format!("Поле объекта не обнаружено: {name}")));
+        }
+        let Some(symbol) = export.target_symbol else {
+            return Err(self.bsl_message_error(format!("Поле объекта не обнаружено: {name}")));
+        };
+        let Some(global_id) = self.global_for_symbol(module, symbol) else {
+            return Err(self.bsl_message_error(format!("Поле объекта не обнаружено: {name}")));
+        };
+        let write = self.write_instance_global_raw(instance_id, module, global_id as usize, value);
+        match write {
+            Ok(()) => Ok(()),
+            Err(error) => Err(self.runtime_step_error(error)),
+        }
+    }
+
+    fn render_script_instance(&mut self, instance: Value) -> Result<Value, StepError> {
+        let Some((_id, module, type_name)) = self.script_instance_parts(instance) else {
+            return Err(self.bsl_message_error("Значение не является экземпляром сценария"));
+        };
+        let Some(func_id) = self.find_module_function(module, "ОбработкаПолученияПредставления")
+        else {
+            return Ok(self.runtime.alloc_string(&type_name));
+        };
+        let empty = self.runtime.alloc_string("");
+        let string_cell = self.runtime.make_ref_cell(empty);
+        let flag_cell = self.runtime.make_ref_cell(Value::bool(true));
+        let string_arg = Value::ref_value(string_cell);
+        let flag_arg = Value::ref_value(flag_cell);
+        let root_start = self.transient_roots.len();
+        self.transient_roots.push(instance);
+        self.transient_roots.push(string_arg);
+        self.transient_roots.push(flag_arg);
+        let call_result =
+            self.call_function_with_this(module, func_id, vec![string_arg, flag_arg], Some(instance));
+        if let Err(error) = call_result {
+            self.transient_roots.truncate(root_start);
+            return Err(error);
+        }
+        let flag = self.runtime.ref_get(flag_arg);
+        let text = self.runtime.ref_get(string_arg);
+        self.transient_roots.truncate(root_start);
+        let (flag, text) = match (flag, text) {
+            (Ok(flag), Ok(text)) => (flag, text),
+            (Err(error), _) | (_, Err(error)) => return Err(self.runtime_step_error(error)),
+        };
+        let standard = !(flag.tag() == ValueTag::Bool && flag.as_bool() == Some(false));
+        if !standard {
+            let rendered = match value_to_string(&self.runtime.heap, text) {
+                Ok(rendered) => rendered,
+                Err(error) => return Err(self.runtime_step_error(error)),
+            };
+            if !rendered.is_empty() {
+                return Ok(self.runtime.alloc_string(&rendered));
+            }
+        }
+        Ok(self.runtime.alloc_string(&type_name))
+    }
+
+    fn call_global(
+        &mut self,
+        frame_index: usize,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, StepError> {
+        let lower = name.to_lowercase();
+        match lower.as_str() {
+            "описаниеошибки" => {
+                let description = self.current_error_description(frame_index);
+                Ok(self.runtime.alloc_string(&description))
+            }
+            "информацияобошибке" => {
+                let description = self.current_error_description(frame_index);
+                Ok(self.runtime.alloc_error_info(&description))
+            }
+            "строка" => {
+                if args.len() == 1 {
+                    let arg = self.deref_arg(args[0])?;
+                    if self.is_script_instance(arg) {
+                        return self.render_script_instance(arg);
+                    }
+                }
+                self.runtime_call_builtin(name, args)
+            }
+            "подключитьсценарий" => self.call_connect_script(frame_index, name, args),
+            "загрузитьсценарий" => self.call_load_script(frame_index, name, args),
+            "загрузитьсценарийизстроки" => self.call_load_script_source(name, args),
+            "текущийсценарий" => self.call_current_script(frame_index, name, args),
+            "объединитьпути" => self.call_join_paths(name, args),
+            "подробноепредставлениеошибки" => {
+                self.expect_arg_count(name, args, 1)?;
+                self.runtime_call_builtin(name, args)
+            }
+            _ => self.runtime_call_builtin(name, args),
+        }
+    }
+
+    fn runtime_call_builtin(&mut self, name: &str, args: &[Value]) -> Result<Value, StepError> {
+        match self.runtime.call_builtin(name, args) {
+            Ok(value) => Ok(value),
+            Err(error) => Err(self.runtime_step_error(error)),
+        }
+    }
+
+    fn expect_arg_count(
+        &mut self,
+        name: &str,
+        args: &[Value],
+        expected: usize,
+    ) -> Result<(), StepError> {
+        if args.len() != expected {
+            return Err(self.bsl_message_error(format!(
+                "Неверное количество аргументов '{name}': передано {}, ожидается {expected}",
+                args.len()
+            )));
+        }
+        Ok(())
+    }
+
+    fn deref_arg(&mut self, value: Value) -> Result<Value, StepError> {
+        match self.runtime.deref_value(value) {
+            Ok(value) => Ok(value),
+            Err(error) => Err(self.runtime_step_error(error)),
+        }
+    }
+
+    fn expect_string_arg(
+        &mut self,
+        name: &str,
+        args: &[Value],
+        index: usize,
+    ) -> Result<String, StepError> {
+        let Some(value) = args.get(index).copied() else {
+            return Err(self.bsl_message_error(format!(
+                "Недостаточно аргументов функции {name}"
+            )));
+        };
+        let value = self.deref_arg(value)?;
+        if value.tag() != ValueTag::Str {
+            let actual = bsl_runtime::type_name(&self.runtime.heap, value);
+            return Err(self.bsl_message_error(format!(
+                "Неверный тип аргумента {} функции {name}: ожидался Строка, получен {actual}",
+                index + 1
+            )));
+        }
+        let Some(id) = value.heap_obj() else {
+            return Err(self.bsl_message_error("Повреждённое строковое значение"));
+        };
+        let units = match self.runtime.heap.get(id) {
+            Ok(HeapObject::String(units)) => units.clone(),
+            Ok(_) => return Err(self.bsl_message_error("Повреждённое строковое значение")),
+            Err(error) => return Err(self.runtime_step_error(error)),
+        };
+        Ok(decode_utf16(&units))
+    }
+
+    fn call_join_paths(&mut self, name: &str, args: &[Value]) -> Result<Value, StepError> {
+        if args.len() < 2 || args.len() > 4 {
+            return Err(self.bsl_message_error(format!(
+                "Неверное количество аргументов '{name}': передано {}, ожидается от 2 до 4",
+                args.len()
+            )));
+        }
+        self.runtime_call_builtin("ОбъединитьПути", args)
+    }
+
+    fn call_current_script(
+        &mut self,
+        frame_index: usize,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, StepError> {
+        self.expect_arg_count(name, args, 0)?;
+        let module = self
+            .frames
+            .get(frame_index)
+            .map(|frame| frame.module)
+            .ok_or_else(|| StepError::Internal("Кадр вызова не найден".to_string()))?;
+        let (source, catalog, file_name) = match self.program.module_path(module) {
+            Some(path) => (
+                path.to_string_lossy().to_string(),
+                path.parent()
+                    .map(|parent| parent.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                path.file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+            ),
+            None => (String::new(), String::new(), String::new()),
+        };
+        let source_value = self.runtime.alloc_string(&source);
+        let catalog_value = self.runtime.alloc_string(&catalog);
+        let name_value = self.runtime.alloc_string(&file_name);
+        Ok(self.runtime.alloc_structure_with(vec![
+            ("Источник".to_string(), source_value),
+            ("Каталог".to_string(), catalog_value),
+            ("Имя".to_string(), name_value),
+        ]))
+    }
+
+    fn resolve_dynamic_path(&self, frame_index: usize, raw: &str) -> PathBuf {
+        let raw_path = PathBuf::from(raw);
+        if raw_path.is_absolute() {
+            return raw_path;
+        }
+        let frame_module = self.frames.get(frame_index).map(|frame| frame.module);
+        if let Some(module) = frame_module {
+            if let Some(module_path) = self.program.module_path(module) {
+                if let Some(parent) = module_path.parent() {
+                    let candidate = parent.join(&raw_path);
+                    if candidate.is_file() {
+                        return candidate;
+                    }
+                }
+            }
+        }
+        for base in &self.search_paths {
+            let candidate = base.join(&raw_path);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        if raw_path.is_file() {
+            return raw_path;
+        }
+        if let Some(module) = frame_module {
+            if let Some(module_path) = self.program.module_path(module) {
+                if let Some(parent) = module_path.parent() {
+                    return parent.join(&raw_path);
+                }
+            }
+        }
+        raw_path
+    }
+
+    fn compile_file_dynamic(
+        &mut self,
+        frame_index: usize,
+        raw_path: &str,
+    ) -> Result<CompiledUnit, StepError> {
+        let resolved = self.resolve_dynamic_path(frame_index, raw_path);
+        let registry = self.registry.clone();
+        let search_paths = self.search_paths.clone();
+        match compile_file_unit(&resolved, &registry, &search_paths) {
+            Ok(unit) => Ok(unit),
+            Err(message) => Err(self.bsl_message_error(message)),
+        }
+    }
+
+    fn append_compiled_unit(&mut self, unit: CompiledUnit) -> Result<ModuleId, StepError> {
+        let base = self.program.modules.len() as ModuleId;
+        let CompiledUnit {
+            modules,
+            paths,
+            entry,
+        } = unit;
+        for (offset, mut module) in modules.into_iter().enumerate() {
+            let expected_local = offset as ModuleId;
+            if module.id != expected_local {
+                return Err(StepError::Internal(format!(
+                    "Некорректный локальный идентификатор динамического модуля {}",
+                    module.id
+                )));
+            }
+            remap_bytecode_module_ids(&mut module.bytecode, base);
+            let global_count = module.bytecode.globals.len();
+            let new_id = self.program.push_dynamic_module(module);
+            self.globals.push(vec![
+                SlotStorage::Value(Value::undefined());
+                global_count
+            ]);
+            self.module_states.push(ModuleState::Initialized);
+            self.default_instances.push(None);
+            if let Some(path) = paths.get(offset).and_then(|path| path.clone()) {
+                self.program.set_module_path(new_id, path);
+            }
+        }
+        Ok(base + entry)
+    }
+
+    fn call_connect_script(
+        &mut self,
+        frame_index: usize,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, StepError> {
+        self.expect_arg_count(name, args, 2)?;
+        let raw_path = self.expect_string_arg(name, args, 0)?;
+        let alias = self.expect_string_arg(name, args, 1)?;
+        let unit = self.compile_file_dynamic(frame_index, &raw_path)?;
+        let entry = self.append_compiled_unit(unit)?;
+        self.class_registry.insert(alias.to_lowercase(), entry);
+        Ok(Value::undefined())
+    }
+
+    fn call_load_script(
+        &mut self,
+        frame_index: usize,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, StepError> {
+        self.expect_arg_count(name, args, 1)?;
+        let raw_path = self.expect_string_arg(name, args, 0)?;
+        let unit = self.compile_file_dynamic(frame_index, &raw_path)?;
+        let entry = self.append_compiled_unit(unit)?;
+        Ok(self.new_script_object(entry))
+    }
+
+    fn call_load_script_source(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, StepError> {
+        self.expect_arg_count(name, args, 1)?;
+        let source = self.expect_string_arg(name, args, 0)?;
+        let registry = self.registry.clone();
+        let unit = match compile_source_unit(&source, &registry, "snippet") {
+            Ok(unit) => unit,
+            Err(message) => return Err(self.bsl_message_error(message)),
+        };
+        let entry = self.append_compiled_unit(unit)?;
+        Ok(self.new_script_object(entry))
+    }
+
+    fn new_script_object(&mut self, module: ModuleId) -> Value {
+        let field_count = self
+            .program
+            .module(module)
+            .map(|module| module.bytecode.globals.len())
+            .unwrap_or(0);
+        self.runtime.alloc_script_instance(
+            module,
+            "Сценарий",
+            Some(vec![Value::undefined(); field_count]),
+        )
     }
 
     fn collect_roots(&self) -> Vec<Value> {
@@ -1300,6 +2276,9 @@ impl Vm {
             for slot in &frame.slots {
                 push_slot_root(&mut roots, slot);
             }
+            if let Some(value) = frame.this {
+                roots.push(value);
+            }
             if let Some(value) = frame.pending_exception {
                 roots.push(value);
             }
@@ -1310,6 +2289,11 @@ impl Vm {
         for module_globals in &self.globals {
             for slot in module_globals {
                 push_slot_root(&mut roots, slot);
+            }
+        }
+        for instance in &self.default_instances {
+            if let Some(value) = instance {
+                roots.push(*value);
             }
         }
         roots.extend(self.runtime.named_global_roots());
@@ -1339,6 +2323,34 @@ fn push_slot_root(roots: &mut Vec<Value>, slot: &SlotStorage) {
     match slot {
         SlotStorage::Value(value) => roots.push(*value),
         SlotStorage::Alias(id) => roots.push(Value::ref_value(*id)),
+    }
+}
+
+fn names_equal(left: &str, right: &str) -> bool {
+    left.to_lowercase() == right.to_lowercase()
+}
+
+fn remap_bytecode_module_ids(bytecode: &mut BytecodeModule, base: ModuleId) {
+    if let Some(id) = bytecode.module_id {
+        bytecode.module_id = Some(id + base);
+    }
+    for function in &mut bytecode.functions {
+        for op in &mut function.ops {
+            match &mut op.instr {
+                BytecodeInstr::ModuleRef { module, .. }
+                | BytecodeInstr::ImportedVar { module, .. }
+                | BytecodeInstr::ImportedMethodRef { module, .. } => {
+                    *module += base;
+                }
+                BytecodeInstr::Call {
+                    target: AirCallTarget::Imported { module, .. },
+                    ..
+                } => {
+                    *module += base;
+                }
+                _ => {}
+            }
+        }
     }
 }
 

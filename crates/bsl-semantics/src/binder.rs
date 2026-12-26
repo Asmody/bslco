@@ -684,17 +684,10 @@ impl<'a> Binder<'a> {
                         | Some(NameBinding::GlobalProperty(_, _)) => {
                             HirNewType::Dynamic(Box::new(self.bind_ident(ident, locals)))
                         }
-                        _ => {
-                            self.diag(
-                                ident.span,
-                                "sem.unknown_type",
-                                format!("Неизвестный тип '{}'", ident.name),
-                            );
-                            HirNewType::Unresolved {
-                                name: ident.name.clone(),
-                                span: ident.span,
-                            }
-                        }
+                        _ => HirNewType::Unresolved {
+                            name: ident.name.clone(),
+                            span: ident.span,
+                        },
                     }
                 }
             },

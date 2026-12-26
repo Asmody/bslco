@@ -196,6 +196,8 @@ impl HostObject for AssertRootHost {
                     state: self.state.clone(),
                     value,
                     message,
+                    negated: false,
+                    spawned: None,
                 }));
                 Ok(Value::undefined())
             }
@@ -213,6 +215,8 @@ pub struct AssertionHost {
     pub state: Rc<RefCell<UnitTestState>>,
     value: Value,
     message: Option<String>,
+    negated: bool,
+    spawned: Option<Box<dyn HostObject>>,
 }
 
 impl AssertionHost {
@@ -259,11 +263,20 @@ impl HostObject for AssertionHost {
         args: &[Value],
     ) -> Result<Value, RuntimeError> {
         match name.to_lowercase().as_str() {
+            "не_" => {
+                self.spawned = Some(Box::new(AssertionHost {
+                    state: self.state.clone(),
+                    value: self.value,
+                    message: self.message.clone(),
+                    negated: !self.negated,
+                    spawned: None,
+                }));
+            }
             "равно" => {
                 let expected = require_arg(name, args, 0)?;
                 let equal = values_equal(heap, self.value, expected)?;
                 self.bump_checks();
-                if !equal {
+                if equal == self.negated {
                     let expected_text = value_to_string(heap, expected).unwrap_or_default();
                     let actual_text = value_to_string(heap, self.value).unwrap_or_default();
                     self.push_failure(self.format_failure(&format!(
@@ -275,7 +288,7 @@ impl HostObject for AssertionHost {
                 let needle = require_arg(name, args, 0)?;
                 let found = contains(heap, self.value, needle)?;
                 self.bump_checks();
-                if !found {
+                if found == self.negated {
                     let container_text = value_to_string(heap, self.value).unwrap_or_default();
                     let needle_text = value_to_string(heap, needle).unwrap_or_default();
                     self.push_failure(self.format_failure(&format!(
@@ -286,7 +299,7 @@ impl HostObject for AssertionHost {
             "этоистина" => {
                 let ok = self.value.tag() == ValueTag::Bool && self.value.as_bool() == Some(true);
                 self.bump_checks();
-                if !ok {
+                if ok == self.negated {
                     let actual_text = value_to_string(heap, self.value).unwrap_or_default();
                     self.push_failure(self.format_failure(&format!(
                         "ожидалось значение 'Истина', получено '{actual_text}'"
@@ -296,7 +309,7 @@ impl HostObject for AssertionHost {
             "этоложь" => {
                 let ok = self.value.tag() == ValueTag::Bool && self.value.as_bool() == Some(false);
                 self.bump_checks();
-                if !ok {
+                if ok == self.negated {
                     let actual_text = value_to_string(heap, self.value).unwrap_or_default();
                     self.push_failure(self.format_failure(&format!(
                         "ожидалось значение 'Ложь', получено '{actual_text}'"
@@ -311,7 +324,7 @@ impl HostObject for AssertionHost {
                     None => false,
                 };
                 self.bump_checks();
-                if !ok {
+                if ok == self.negated {
                     let expected_text = value_to_string(heap, expected).unwrap_or_default();
                     let actual_text = match length {
                         Some(length) => length.to_string(),
@@ -327,7 +340,7 @@ impl HostObject for AssertionHost {
                 let ordering = numeric_cmp(heap, self.value, expected)?;
                 let ok = matches!(ordering, Some(Ordering::Greater | Ordering::Equal));
                 self.bump_checks();
-                if !ok {
+                if ok == self.negated {
                     let expected_text = value_to_string(heap, expected).unwrap_or_default();
                     let actual_text = value_to_string(heap, self.value).unwrap_or_default();
                     self.push_failure(self.format_failure(&format!(
@@ -341,7 +354,7 @@ impl HostObject for AssertionHost {
                     ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
                 );
                 self.bump_checks();
-                if !ok {
+                if ok == self.negated {
                     self.push_failure(self.format_failure("ожидалось существующее значение"));
                 }
             }
@@ -352,6 +365,10 @@ impl HostObject for AssertionHost {
 
     fn roots(&self, out: &mut Vec<Value>) {
         out.push(self.value);
+    }
+
+    fn take_spawned_host(&mut self) -> Option<Box<dyn HostObject>> {
+        self.spawned.take()
     }
 }
 
