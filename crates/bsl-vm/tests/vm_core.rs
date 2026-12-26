@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bsl_ir::{encode_module, lower_program, optimize_module};
-use bsl_runtime::{value_to_string, Runtime, Value};
+use bsl_runtime::{type_name, value_to_string, Runtime, Value};
 use bsl_semantics::{bind_graph, ContextRegistry, ModuleLoader, ParamInfo};
 use bsl_vm::{Vm, VmError, VmProgram};
 
@@ -220,7 +220,7 @@ fn new_array_dynamic_method_and_index() {
                       А = Новый Массив;\n\
                       А.Добавить(1);\n\
                       А.Добавить(2);\n\
-                      Возврат А[2];\n\
+                      Возврат А[1];\n\
                   КонецФункции";
     let files = [("main.os", source)];
 
@@ -293,8 +293,11 @@ fn builtins_global_calls_and_references() {
         run_export_text(&files, "main", "Ф", vec![Value::int(5)]).unwrap(),
         "5"
     );
+    let (vm, type_result) = run_export_vm(&files, "main", "ТипЗначения", vec![Value::int(5)]);
+    let type_value = type_result.unwrap();
+    assert_eq!(type_name(&vm.runtime().heap, type_value), "Тип");
     assert_eq!(
-        run_export_text(&files, "main", "ТипЗначения", vec![Value::int(5)]).unwrap(),
+        value_to_string(&vm.runtime().heap, type_value).unwrap(),
         "Число"
     );
     let length = run_export(&files, "main", "ДлинаКонстанты", vec![]).unwrap();
@@ -313,13 +316,13 @@ fn structure_member_and_array_index_mutation() {
                       С.Поле = 5;\n\
                       А = Новый Массив;\n\
                       А.Добавить(1);\n\
-                      А[1] = 7;\n\
-                      Возврат С.Поле + А[1];\n\
+                      А[0] = 7;\n\
+                      Возврат С.Поле + А[0];\n\
                   КонецФункции\n\
                   Функция ДинамическийТип() Экспорт\n\
                       А = Новый (\"Массив\");\n\
                       А.Добавить(4);\n\
-                      Возврат А[1];\n\
+                      Возврат А[0];\n\
                   КонецФункции";
     let files = [("main.os", source)];
 
@@ -363,7 +366,7 @@ fn call_export_arguments_are_rooted_across_module_initialization() {
                       Возврат Х;\n\
                   КонецФункции\n\
                   Функция Первый(Знач Х) Экспорт\n\
-                      Возврат Х[1];\n\
+                      Возврат Х[0];\n\
                   КонецФункции\n\
                   Г = 1;";
     let files = [("main.os", source)];

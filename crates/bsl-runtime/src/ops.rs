@@ -111,6 +111,51 @@ pub(crate) fn one_based_position(index: i64, len: usize) -> Result<usize, Runtim
     })
 }
 
+pub(crate) fn zero_based_position(index: i64, len: usize) -> Result<usize, RuntimeError> {
+    if index < 0 || index as u128 >= len as u128 {
+        return Err(RuntimeError::IndexOutOfBounds(format!(
+            "индекс {index} вне диапазона 0..{}",
+            len as i128 - 1
+        )));
+    }
+    usize::try_from(index).map_err(|_| {
+        RuntimeError::IndexOutOfBounds(format!(
+            "индекс {index} вне диапазона 0..{}",
+            len as i128 - 1
+        ))
+    })
+}
+
+/// Normalizes BSL type names and their English aliases to the canonical
+/// spelling used by `Тип`, `ТипЗнч` and `Строка(Type)`.
+pub(crate) fn canonical_type_name(name: &str) -> String {
+    match name.to_lowercase().as_str() {
+        "string" | "строка" => "Строка".to_string(),
+        "number" | "число" => "Число".to_string(),
+        "boolean" | "булево" => "Булево".to_string(),
+        "date" | "дата" => "Дата".to_string(),
+        "undefined" | "неопределено" => "Неопределено".to_string(),
+        "null" => "Null".to_string(),
+        "array" | "массив" => "Массив".to_string(),
+        "structure" | "структура" => "Структура".to_string(),
+        "map" | "соответствие" => "Соответствие".to_string(),
+        "fixedarray" | "фиксированныймассив" => "ФиксированныйМассив".to_string(),
+        "fixedstructure" | "фиксированнаяструктура" => {
+            "ФиксированнаяСтруктура".to_string()
+        }
+        "fixedmap" | "фиксированноесоответствие" => {
+            "ФиксированноеСоответствие".to_string()
+        }
+        "type" | "тип" => "Тип".to_string(),
+        "script" | "сценарий" => "Сценарий".to_string(),
+        "uuid" | "уникальныйидентификатор" => "УникальныйИдентификатор".to_string(),
+        "jsonreader" | "чтениеjson" => "ЧтениеJSON".to_string(),
+        "object" | "объект" => "Объект".to_string(),
+        "ref" | "ссылка" => "Ссылка".to_string(),
+        _ => name.to_string(),
+    }
+}
+
 pub(crate) fn parse_number_text(text: &str) -> Result<ParsedNumber, RuntimeError> {
     if text.is_empty() {
         return Err(RuntimeError::InvalidOperand(
@@ -144,6 +189,9 @@ pub fn type_name(heap: &Heap, value: Value) -> String {
                 Ok(HeapObject::Structure(_)) => "Структура".to_string(),
                 Ok(HeapObject::Map(_)) => "Соответствие".to_string(),
                 Ok(HeapObject::Host { type_name, .. }) => type_name.clone(),
+                Ok(HeapObject::Type { .. }) => "Тип".to_string(),
+                Ok(HeapObject::Script { .. }) => "Сценарий".to_string(),
+                Ok(HeapObject::Uuid { .. }) => "УникальныйИдентификатор".to_string(),
                 _ => "Объект".to_string(),
             }
         }
@@ -176,6 +224,9 @@ pub fn value_to_string(heap: &Heap, value: Value) -> Result<String, RuntimeError
                 HeapObject::Structure(_) => Ok("Структура".to_string()),
                 HeapObject::Map(_) => Ok("Соответствие".to_string()),
                 HeapObject::Host { type_name, .. } => Ok(type_name.clone()),
+                HeapObject::Type { name } => Ok(canonical_type_name(name)),
+                HeapObject::Script { .. } => Ok("Сценарий".to_string()),
+                HeapObject::Uuid { bytes } => Ok(format_uuid(bytes)),
                 _ => Ok("Объект".to_string()),
             }
         }
@@ -202,7 +253,24 @@ pub fn values_equal(heap: &Heap, a: Value, b: Value) -> Result<bool, RuntimeErro
         }
         (ValueTag::Str, ValueTag::Str) => Ok(string_units(heap, a)? == string_units(heap, b)?),
         (ValueTag::Date, ValueTag::Date) => Ok(a.as_date() == b.as_date()),
-        (ValueTag::Obj, ValueTag::Obj) => Ok(a.as_obj() == b.as_obj()),
+        (ValueTag::Obj, ValueTag::Obj) => {
+            let (Some(left_id), Some(right_id)) = (a.as_obj(), b.as_obj()) else {
+                return Ok(false);
+            };
+            if left_id == right_id {
+                return Ok(true);
+            }
+            match (heap.get(left_id)?, heap.get(right_id)?) {
+                (HeapObject::Type { name: left }, HeapObject::Type { name: right }) => Ok(
+                    canonical_type_name(left).to_lowercase()
+                        == canonical_type_name(right).to_lowercase(),
+                ),
+                (HeapObject::Uuid { bytes: left }, HeapObject::Uuid { bytes: right }) => {
+                    Ok(left == right)
+                }
+                _ => Ok(false),
+            }
+        }
         (ValueTag::Ref, ValueTag::Ref) => Ok(a.heap_obj() == b.heap_obj()),
         _ => Ok(false),
     }
@@ -237,6 +305,14 @@ fn format_date(seconds: i64) -> String {
     let second = seconds_of_day % 60;
     format!(
         "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}"
+    )
+}
+
+fn format_uuid(bytes: &[u8; 16]) -> String {
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
     )
 }
 
@@ -400,9 +476,19 @@ impl Runtime {
             let sum = l.add(&r)?;
             return Ok(self.alloc_decimal(sum));
         }
-        if left.tag() == ValueTag::Str && right.tag() == ValueTag::Str {
-            let mut units = string_units(&self.heap, left)?.to_vec();
-            units.extend_from_slice(string_units(&self.heap, right)?);
+        if left.tag() == ValueTag::Str || right.tag() == ValueTag::Str {
+            let mut units = if left.tag() == ValueTag::Str {
+                string_units(&self.heap, left)?.to_vec()
+            } else {
+                let text = value_to_string(&self.heap, left)?;
+                crate::encode_utf16(&text)
+            };
+            if right.tag() == ValueTag::Str {
+                units.extend_from_slice(string_units(&self.heap, right)?);
+            } else {
+                let text = value_to_string(&self.heap, right)?;
+                units.extend_from_slice(&crate::encode_utf16(&text));
+            }
             return Ok(self.alloc_string_utf16(units));
         }
         Err(add_type_error(&self.heap, left, right))

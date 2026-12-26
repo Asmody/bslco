@@ -1,3 +1,7 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use crate::collections;
 use crate::decimal::Decimal;
 use crate::error::RuntimeError;
@@ -7,7 +11,8 @@ use crate::value::{ObjId, Value, ValueTag};
 
 /// Implementation of an object provided by the host (for example, a runtime
 /// context or test harness helper). Host objects are GC leaves and must not
-/// store heap `Value`s across calls.
+/// store heap `Value`s across calls; any heap values they retain must be
+/// reported through [`HostObject::roots`].
 pub trait HostObject {
     fn type_name(&self) -> &str;
     fn get_member(&mut self, heap: &mut Heap, name: &str) -> Option<Value>;
@@ -23,6 +28,14 @@ pub trait HostObject {
         name: &str,
         args: &[Value],
     ) -> Result<Value, RuntimeError>;
+
+    /// Heap values retained by this host object that must be kept alive by GC.
+    fn roots(&self, _out: &mut Vec<Value>) {}
+
+    /// Returns a new host object spawned by the last method call, if any.
+    fn take_spawned_host(&mut self) -> Option<Box<dyn HostObject>> {
+        None
+    }
 }
 
 /// Runtime state shared by the VM and native code: the heap and the host
@@ -31,6 +44,7 @@ pub trait HostObject {
 pub struct Runtime {
     pub heap: Heap,
     pub(crate) hosts: Vec<Box<dyn HostObject>>,
+    pub named_globals: HashMap<String, Value>,
 }
 
 impl Default for Runtime {
@@ -44,6 +58,7 @@ impl Runtime {
         Self {
             heap: Heap::new(),
             hosts: Vec::new(),
+            named_globals: HashMap::new(),
         }
     }
 
@@ -84,6 +99,84 @@ impl Runtime {
     pub fn alloc_module_ref(&mut self, module: u32) -> Value {
         let id = self.heap.alloc(HeapObject::ModuleRef(module));
         Value::obj(id)
+    }
+
+    pub fn new_type(&mut self, name: &str) -> Value {
+        let canonical = ops::canonical_type_name(name);
+        let id = self.heap.alloc(HeapObject::Type { name: canonical });
+        Value::obj(id)
+    }
+
+    pub fn type_of(&mut self, value: Value) -> Value {
+        let label = ops::type_name(&self.heap, value);
+        self.new_type(&label)
+    }
+
+    pub fn alloc_script(&mut self, source: String) -> Value {
+        let id = self.heap.alloc(HeapObject::Script { source });
+        Value::obj(id)
+    }
+
+    pub fn new_uuid(&mut self) -> Value {
+        static NEXT_UUID: AtomicU64 = AtomicU64::new(1);
+        let sequence = NEXT_UUID.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos() as u64)
+            .unwrap_or(0);
+        let seed = nanos ^ ((std::process::id() as u64) << 32);
+        let mut bytes = [0u8; 16];
+        bytes[..8].copy_from_slice(&seed.to_be_bytes());
+        bytes[8..].copy_from_slice(&sequence.to_be_bytes());
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        let id = self.heap.alloc(HeapObject::Uuid { bytes });
+        Value::obj(id)
+    }
+
+    pub fn alloc_error_info(&mut self, description: &str) -> Value {
+        let text = self.alloc_string(description);
+        let id = self
+            .heap
+            .alloc(HeapObject::Structure(vec![("Описание".to_string(), text)]));
+        Value::obj(id)
+    }
+
+    pub fn set_named_global(&mut self, name: &str, value: Value) {
+        self.named_globals.insert(name.to_lowercase(), value);
+    }
+
+    pub fn named_global_roots(&self) -> Vec<Value> {
+        self.named_globals.values().copied().collect()
+    }
+
+    pub fn install_standard_globals(&mut self) {
+        let direction_id = self.heap.alloc(HeapObject::Structure(vec![
+            ("СНачала".to_string(), Value::int(0)),
+            ("СКонца".to_string(), Value::int(1)),
+        ]));
+        let direction = Value::obj(direction_id);
+        self.set_named_global("НаправлениеПоиска", direction);
+    }
+
+    pub fn host_roots(&self) -> Vec<Value> {
+        let mut roots = Vec::new();
+        for host in &self.hosts {
+            host.roots(&mut roots);
+        }
+        roots
+    }
+
+    pub fn deref_value(&self, value: Value) -> Result<Value, RuntimeError> {
+        if value.tag() == ValueTag::Ref {
+            self.ref_get(value)
+        } else {
+            Ok(value)
+        }
+    }
+
+    fn deref_args(&self, args: &[Value]) -> Result<Vec<Value>, RuntimeError> {
+        args.iter().map(|arg| self.deref_value(*arg)).collect()
     }
 
     pub fn add_host(&mut self, host: Box<dyn HostObject>) -> Value {
@@ -344,39 +437,89 @@ impl Runtime {
             CallKind::Structure => collections::call_structure_method(self, object_id, name, args),
             CallKind::Map => collections::call_map_method(self, object_id, name, args),
             CallKind::Host(host_id) => {
-                let Runtime { heap, hosts, .. } = self;
-                let host = hosts.get_mut(host_id as usize).ok_or_else(|| {
-                    RuntimeError::Host(format!("Внешний объект {host_id} не найден"))
-                })?;
-                host.call_method(heap, name, args)
+                let deref_args = self.deref_args(args)?;
+                let (result, spawned) = {
+                    let Runtime { heap, hosts, .. } = self;
+                    let host = hosts.get_mut(host_id as usize).ok_or_else(|| {
+                        RuntimeError::Host(format!("Внешний объект {host_id} не найден"))
+                    })?;
+                    let result = host.call_method(heap, name, &deref_args)?;
+                    let spawned = host.take_spawned_host();
+                    (result, spawned)
+                };
+                if let Some(spawned_host) = spawned {
+                    Ok(self.add_host(spawned_host))
+                } else {
+                    Ok(result)
+                }
             }
             CallKind::Other => Err(RuntimeError::UnknownMethod(name.to_string())),
         }
     }
 
     pub fn call_builtin(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+        let args = self.deref_args(args)?;
         match name.to_lowercase().as_str() {
+            "тип" => {
+                let arg = single_builtin_arg(name, &args)?;
+                if arg.tag() != ValueTag::Str {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "Строка",
+                        actual: ops::type_name(&self.heap, arg),
+                    });
+                }
+                let type_name = ops::decode_string(&self.heap, arg)?;
+                Ok(self.new_type(&type_name))
+            }
             "типзнч" => {
-                let arg = single_builtin_arg(name, args)?;
-                let label = ops::type_name(&self.heap, arg);
-                Ok(self.alloc_string(&label))
+                let arg = single_builtin_arg(name, &args)?;
+                Ok(self.type_of(arg))
             }
             "строка" => {
-                let arg = single_builtin_arg(name, args)?;
+                let arg = single_builtin_arg(name, &args)?;
                 let rendered = ops::value_to_string(&self.heap, arg)?;
                 Ok(self.alloc_string(&rendered))
             }
             "число" => {
-                let arg = single_builtin_arg(name, args)?;
+                let arg = single_builtin_arg(name, &args)?;
                 self.builtin_number(arg)
             }
             "стрдлина" => {
-                let arg = single_builtin_arg(name, args)?;
+                let arg = single_builtin_arg(name, &args)?;
                 let length = {
                     let units = ops::string_units(&self.heap, arg)?;
                     units.len() as i64
                 };
                 Ok(Value::int(length))
+            }
+            "загрузитьсценарийизстроки" => {
+                let arg = single_builtin_arg(name, &args)?;
+                if arg.tag() != ValueTag::Str {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "Строка",
+                        actual: ops::type_name(&self.heap, arg),
+                    });
+                }
+                let source = ops::decode_string(&self.heap, arg)?;
+                Ok(self.alloc_script(source))
+            }
+            "описаниеошибки" => {
+                if !args.is_empty() {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "0 аргументов",
+                        actual: args.len().to_string(),
+                    });
+                }
+                Ok(self.alloc_string(""))
+            }
+            "информацияобошибке" => {
+                if !args.is_empty() {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "0 аргументов",
+                        actual: args.len().to_string(),
+                    });
+                }
+                Ok(self.alloc_error_info(""))
             }
             _ => Err(RuntimeError::UnknownMethod(name.to_string())),
         }
@@ -510,13 +653,57 @@ impl Runtime {
     }
 
     pub fn new_object(&mut self, type_name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
-        let _ = args;
         match type_name.to_lowercase().as_str() {
-            "массив" | "array" => Ok(self.alloc_array(Vec::new())),
+            "массив" | "array" => self.new_array_object(args),
             "структура" | "structure" => Ok(self.alloc_structure()),
             "соответствие" | "map" => Ok(self.alloc_map()),
+            "уникальныйидентификатор" | "uuid" => Ok(self.new_uuid()),
             _ => Err(RuntimeError::UnknownType(type_name.to_string())),
         }
+    }
+
+    fn new_array_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Ok(self.alloc_array(Vec::new()));
+        }
+        if args.len() == 1 {
+            if let Some(items) = self.array_snapshot(args[0])? {
+                return Ok(self.alloc_array(items));
+            }
+            let dimension = array_dimension(args[0], &self.heap, 0)?;
+            return Ok(self.alloc_array(vec![Value::undefined(); dimension]));
+        }
+        let mut dimensions = Vec::with_capacity(args.len());
+        for (index, arg) in args.iter().enumerate() {
+            dimensions.push(array_dimension(*arg, &self.heap, index)?);
+        }
+        Ok(self.alloc_array_dimensions(&dimensions))
+    }
+
+    fn array_snapshot(&self, value: Value) -> Result<Option<Vec<Value>>, RuntimeError> {
+        if value.tag() != ValueTag::Obj {
+            return Ok(None);
+        }
+        let Some(id) = value.as_obj() else {
+            return Ok(None);
+        };
+        match self.heap.get(id)? {
+            HeapObject::Array(items) => Ok(Some(items.clone())),
+            _ => Ok(None),
+        }
+    }
+
+    fn alloc_array_dimensions(&mut self, dimensions: &[usize]) -> Value {
+        let items = if dimensions.len() == 1 {
+            vec![Value::undefined(); dimensions[0]]
+        } else {
+            let mut items = Vec::with_capacity(dimensions[0]);
+            for _ in 0..dimensions[0] {
+                items.push(self.alloc_array_dimensions(&dimensions[1..]));
+            }
+            items
+        };
+        self.alloc_array(items)
     }
 
     pub fn alloc_iterator(&mut self, collection: Value) -> Result<Value, RuntimeError> {
@@ -583,7 +770,10 @@ impl Runtime {
     }
 
     pub fn global_property(&self, name: &str) -> Result<Value, RuntimeError> {
-        Err(RuntimeError::UnknownMember(name.to_string()))
+        self.named_globals
+            .get(&name.to_lowercase())
+            .copied()
+            .ok_or_else(|| RuntimeError::UnknownMember(name.to_string()))
     }
 
     fn iterator_id(&self, iterator: Value) -> Result<ObjId, RuntimeError> {
@@ -635,4 +825,25 @@ fn single_builtin_arg(name: &str, args: &[Value]) -> Result<Value, RuntimeError>
         });
     }
     Ok(args[0])
+}
+
+fn array_dimension(value: Value, heap: &Heap, index: usize) -> Result<usize, RuntimeError> {
+    let invalid = || RuntimeError::Bsl(format!("Неверное значение аргумента номер {}", index + 1));
+    match value.tag() {
+        ValueTag::Int => {
+            let number = value.as_int().unwrap_or(0);
+            if number < 0 {
+                return Err(invalid());
+            }
+            usize::try_from(number).map_err(|_| invalid())
+        }
+        ValueTag::Decimal => {
+            let decimal = ops::decimal_from_value(heap, value).map_err(|_| invalid())?;
+            match decimal.to_i64_exact() {
+                Some(number) if number >= 0 => usize::try_from(number).map_err(|_| invalid()),
+                _ => Err(invalid()),
+            }
+        }
+        _ => Err(invalid()),
+    }
 }

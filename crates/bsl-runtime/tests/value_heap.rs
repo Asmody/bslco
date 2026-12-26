@@ -171,6 +171,13 @@ fn deep_tracing_retains_all_children_and_frees_only_unreachable() {
         name: "Строка".to_string(),
     }));
     let module_ref = heap.alloc(HeapObject::ModuleRef(2));
+    let type_value = heap.alloc(HeapObject::Type {
+        name: "Строка".to_string(),
+    });
+    let script_value = heap.alloc(HeapObject::Script {
+        source: "Перем А;".to_string(),
+    });
+    let uuid_value = heap.alloc(HeapObject::Uuid { bytes: [7u8; 16] });
 
     let dead_string = heap.alloc(HeapObject::String(encode_utf16("мусор")));
     let dead_array = heap.alloc(HeapObject::Array(vec![Value::string(dead_string)]));
@@ -180,6 +187,9 @@ fn deep_tracing_retains_all_children_and_frees_only_unreachable() {
         Value::obj(host),
         Value::obj(callable),
         Value::obj(module_ref),
+        Value::obj(type_value),
+        Value::obj(script_value),
+        Value::obj(uuid_value),
     ];
     let freed = heap.collect(&roots);
     assert_eq!(freed, 2);
@@ -187,13 +197,13 @@ fn deep_tracing_retains_all_children_and_frees_only_unreachable() {
     // Everything reachable through Array -> Structure/Map -> Ref/Iterator/BoundMethod survives.
     for id in [
         text, struct_value, index_key, cell_ref, member_ref, index_ref, iterator, receiver, bound,
-        map, root_array, host, callable, module_ref,
+        map, root_array, host, callable, module_ref, type_value, script_value, uuid_value,
     ] {
         assert!(heap.get(id).is_ok(), "object {id:?} should be live");
     }
     assert_eq!(heap.get(dead_string), Err(RuntimeError::InvalidHandle));
     assert_eq!(heap.get(dead_array), Err(RuntimeError::InvalidHandle));
-    assert_eq!(heap.live_count(), 14);
+    assert_eq!(heap.live_count(), 17);
 }
 
 #[test]

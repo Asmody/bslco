@@ -13,6 +13,9 @@ pub enum RuntimeError {
     InsufficientArguments(String),
     Unsupported(String),
     Host(String),
+    /// A BSL-visible error whose text is exposed verbatim to
+    /// `ОписаниеОшибки`/`ИнформацияОбОшибке`.
+    Bsl(String),
 }
 
 impl fmt::Display for RuntimeError {
@@ -37,6 +40,7 @@ impl fmt::Display for RuntimeError {
                 write!(f, "Операция не поддерживается: {message}")
             }
             RuntimeError::Host(message) => write!(f, "Ошибка внешнего объекта: {message}"),
+            RuntimeError::Bsl(message) => write!(f, "{message}"),
         }
     }
 }

@@ -265,13 +265,21 @@ impl Vm {
                 .filter(|arg| *arg != Value::omitted());
             match supplied {
                 Some(arg) => {
-                    if !param.by_value && arg.tag() == ValueTag::Ref {
-                        match arg.heap_obj() {
-                            Some(alias) => slots[slot_index] = SlotStorage::Alias(alias),
-                            None => {
-                                return Err(StepError::Internal(
-                                    "Некорректное значение ссылки".to_string(),
-                                ))
+                    if arg.tag() == ValueTag::Ref {
+                        if param.by_value {
+                            let value = match self.runtime.ref_get(arg) {
+                                Ok(value) => value,
+                                Err(error) => return Err(self.runtime_step_error(error)),
+                            };
+                            slots[slot_index] = SlotStorage::Value(value);
+                        } else {
+                            match arg.heap_obj() {
+                                Some(alias) => slots[slot_index] = SlotStorage::Alias(alias),
+                                None => {
+                                    return Err(StepError::Internal(
+                                        "Некорректное значение ссылки".to_string(),
+                                    ))
+                                }
                             }
                         }
                     } else {
@@ -519,8 +527,17 @@ impl Vm {
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
             }
-            BytecodeInstr::GlobalProperty { .. } => {
-                Err(self.bsl_message_error("Свойство не найдено"))
+            BytecodeInstr::GlobalProperty { dest, id: _, name } => {
+                let value = match self.runtime.global_property(&name) {
+                    Ok(value) => value,
+                    Err(RuntimeError::UnknownMember(_)) => {
+                        return Err(self.bsl_message_error("Свойство не найдено"))
+                    }
+                    Err(error) => return Err(self.runtime_step_error(error)),
+                };
+                self.frames[frame_index].regs[dest as usize] = value;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
             }
             BytecodeInstr::ModuleRef {
                 dest,
@@ -701,9 +718,20 @@ impl Vm {
                         }
                     }
                     AirCallTarget::Global { id: _, name } => {
-                        let value = match self.runtime.call_builtin(&name, &arg_values) {
-                            Ok(value) => value,
-                            Err(error) => return Err(self.runtime_step_error(error)),
+                        let lower = name.to_lowercase();
+                        let value = match lower.as_str() {
+                            "описаниеошибки" => {
+                                let description = self.current_error_description(frame_index);
+                                self.runtime.alloc_string(&description)
+                            }
+                            "информацияобошибке" => {
+                                let description = self.current_error_description(frame_index);
+                                self.runtime.alloc_error_info(&description)
+                            }
+                            _ => match self.runtime.call_builtin(&name, &arg_values) {
+                                Ok(value) => value,
+                                Err(error) => return Err(self.runtime_step_error(error)),
+                            },
                         };
                         if let Some(dest) = dest {
                             self.frames[frame_index].regs[dest as usize] = value;
@@ -1276,10 +1304,26 @@ impl Vm {
                 push_slot_root(&mut roots, slot);
             }
         }
+        roots.extend(self.runtime.named_global_roots());
+        roots.extend(self.runtime.host_roots());
         for value in &self.transient_roots {
             roots.push(*value);
         }
         roots
+    }
+
+    fn current_error_description(&self, frame_index: usize) -> String {
+        let exception = self.frames.get(frame_index).and_then(|frame| {
+            frame
+                .caught_stack
+                .last()
+                .copied()
+                .or(frame.pending_exception)
+        });
+        match exception {
+            Some(value) => value_to_string(&self.runtime.heap, value).unwrap_or_default(),
+            None => String::new(),
+        }
     }
 }
 

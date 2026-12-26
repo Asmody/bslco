@@ -547,7 +547,9 @@ impl<'a> Binder<'a> {
         }
 
         let target = target.expect("call target resolved");
-        let (bound_args, arg_modes) = self.bind_call_args(args, params.as_deref(), locals);
+        let dynamic = matches!(target, HirCallTarget::Dynamic(_));
+        let (bound_args, arg_modes) =
+            self.bind_call_args(args, params.as_deref(), dynamic, locals);
         HirExpr::Call {
             target,
             args: bound_args,
@@ -560,16 +562,21 @@ impl<'a> Binder<'a> {
         &mut self,
         args: &[Expr],
         params: Option<&[ParamInfo]>,
+        dynamic: bool,
         locals: &HashMap<String, SymbolId>,
     ) -> (Vec<HirExpr>, Vec<HirArgMode>) {
         let mut bound = Vec::with_capacity(args.len());
         let mut modes = Vec::with_capacity(args.len());
         for (index, arg) in args.iter().enumerate() {
             let expr = self.bind_expr(arg, locals);
-            let wants_ref = params
-                .and_then(|p| p.get(index))
-                .map(|p| !p.by_value)
-                .unwrap_or(false);
+            let wants_ref = if dynamic {
+                true
+            } else {
+                params
+                    .and_then(|p| p.get(index))
+                    .map(|p| !p.by_value)
+                    .unwrap_or(false)
+            };
             let mode = if wants_ref
                 && !matches!(arg, Expr::Omitted { .. })
                 && is_assignable_argument(arg, &expr)

@@ -37,6 +37,9 @@ pub enum HeapObject {
     Iterator(IteratorState),
     ModuleRef(u32),
     Host { id: HostId, type_name: String },
+    Type { name: String },
+    Script { source: String },
+    Uuid { bytes: [u8; 16] },
 }
 
 struct Slot {
@@ -220,6 +223,9 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::String(_)
         | HeapObject::Callable(_)
         | HeapObject::ModuleRef(_)
-        | HeapObject::Host { .. } => {}
+        | HeapObject::Host { .. }
+        | HeapObject::Type { .. }
+        | HeapObject::Script { .. }
+        | HeapObject::Uuid { .. } => {}
     }
 }

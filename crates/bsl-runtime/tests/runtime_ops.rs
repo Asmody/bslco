@@ -14,6 +14,14 @@ fn eq(rt: &Runtime, a: Value, b: Value) -> bool {
     values_equal(&rt.heap, a, b).expect("values_equal")
 }
 
+fn type_label(rt: &Runtime, value: Value) -> String {
+    let id = value.as_obj().expect("type value is object");
+    match rt.heap.get(id).expect("type heap object") {
+        HeapObject::Type { name } => name.clone(),
+        other => panic!("expected Type, got {other:?}"),
+    }
+}
+
 fn expect_bound_method(rt: &Runtime, value: Value, receiver: Value, name: &str) {
     let id = value.as_obj().expect("bound method is object");
     match rt.heap.get(id).expect("bound method heap object") {
@@ -281,18 +289,18 @@ fn truthiness_type_names_and_value_to_string() {
 fn array_indexing_and_methods() {
     let mut rt = Runtime::new();
     let array = rt.alloc_array(vec![Value::int(1), Value::int(2)]);
-    assert_eq!(rt.index_get(array, Value::int(1)).unwrap(), Value::int(1));
-    assert_eq!(rt.index_get(array, Value::int(2)).unwrap(), Value::int(2));
+    assert_eq!(rt.index_get(array, Value::int(0)).unwrap(), Value::int(1));
+    assert_eq!(rt.index_get(array, Value::int(1)).unwrap(), Value::int(2));
     assert!(matches!(
-        rt.index_get(array, Value::int(3)),
+        rt.index_get(array, Value::int(2)),
         Err(RuntimeError::IndexOutOfBounds(_))
     ));
     assert!(matches!(
-        rt.index_get(array, Value::int(0)),
+        rt.index_get(array, Value::int(-1)),
         Err(RuntimeError::IndexOutOfBounds(_))
     ));
     let one_decimal = dec(&mut rt, "1.0");
-    assert_eq!(rt.index_get(array, one_decimal).unwrap(), Value::int(1));
+    assert_eq!(rt.index_get(array, one_decimal).unwrap(), Value::int(2));
     let one_string = rt.alloc_string("1");
     assert!(matches!(
         rt.index_get(array, one_string),
@@ -304,10 +312,10 @@ fn array_indexing_and_methods() {
         Err(RuntimeError::TypeMismatch { .. })
     ));
 
-    rt.index_set(array, Value::int(2), Value::int(9)).unwrap();
-    assert_eq!(rt.index_get(array, Value::int(2)).unwrap(), Value::int(9));
+    rt.index_set(array, Value::int(1), Value::int(9)).unwrap();
+    assert_eq!(rt.index_get(array, Value::int(1)).unwrap(), Value::int(9));
     assert!(matches!(
-        rt.index_set(array, Value::int(3), Value::int(1)),
+        rt.index_set(array, Value::int(2), Value::int(1)),
         Err(RuntimeError::IndexOutOfBounds(_))
     ));
 
@@ -326,9 +334,10 @@ fn array_indexing_and_methods() {
         Value::undefined()
     );
     assert_eq!(rt.call_method(array, "Количество", &[]).unwrap(), Value::int(3));
-    assert_eq!(rt.index_get(array, Value::int(3)).unwrap(), Value::int(3));
+    assert_eq!(rt.call_method(array, "ВГраница", &[]).unwrap(), Value::int(2));
+    assert_eq!(rt.index_get(array, Value::int(2)).unwrap(), Value::int(3));
 
-    assert_eq!(rt.call_method(array, "Найти", &[Value::int(9)]).unwrap(), Value::int(2));
+    assert_eq!(rt.call_method(array, "Найти", &[Value::int(9)]).unwrap(), Value::int(1));
     assert_eq!(
         rt.call_method(array, "Найти", &[Value::int(2)]).unwrap(),
         Value::undefined()
@@ -343,23 +352,26 @@ fn array_indexing_and_methods() {
     let needle = rt.alloc_string("два");
     assert_eq!(
         rt.call_method(string_array, "Найти", &[needle]).unwrap(),
-        Value::int(2)
+        Value::int(1)
     );
 
-    // Insert/delete.
-    rt.call_method(array, "Вставить", &[Value::int(2), Value::int(8)]).unwrap();
+    // Insert/delete (0-based, insert accepts 0..=len, delete returns removed).
+    rt.call_method(array, "Вставить", &[Value::int(1), Value::int(8)]).unwrap();
     assert_eq!(rt.call_method(array, "Количество", &[]).unwrap(), Value::int(4));
-    assert_eq!(rt.index_get(array, Value::int(1)).unwrap(), Value::int(1));
-    assert_eq!(rt.index_get(array, Value::int(2)).unwrap(), Value::int(8));
-    assert_eq!(rt.index_get(array, Value::int(3)).unwrap(), Value::int(9));
-    assert_eq!(rt.index_get(array, Value::int(4)).unwrap(), Value::int(3));
+    assert_eq!(rt.index_get(array, Value::int(0)).unwrap(), Value::int(1));
+    assert_eq!(rt.index_get(array, Value::int(1)).unwrap(), Value::int(8));
+    assert_eq!(rt.index_get(array, Value::int(2)).unwrap(), Value::int(9));
+    assert_eq!(rt.index_get(array, Value::int(3)).unwrap(), Value::int(3));
     assert!(matches!(
         rt.call_method(array, "Вставить", &[Value::int(99), Value::int(0)]),
         Err(RuntimeError::IndexOutOfBounds(_))
     ));
-    rt.call_method(array, "Удалить", &[Value::int(2)]).unwrap();
+    assert_eq!(
+        rt.call_method(array, "Удалить", &[Value::int(1)]).unwrap(),
+        Value::int(8)
+    );
     assert_eq!(rt.call_method(array, "Количество", &[]).unwrap(), Value::int(3));
-    assert_eq!(rt.index_get(array, Value::int(2)).unwrap(), Value::int(9));
+    assert_eq!(rt.index_get(array, Value::int(1)).unwrap(), Value::int(9));
     assert!(matches!(
         rt.call_method(array, "Удалить", &[Value::int(99)]),
         Err(RuntimeError::IndexOutOfBounds(_))
@@ -376,8 +388,9 @@ fn array_indexing_and_methods() {
     // Clear.
     rt.call_method(array, "Очистить", &[]).unwrap();
     assert_eq!(rt.call_method(array, "Количество", &[]).unwrap(), Value::int(0));
+    assert_eq!(rt.call_method(array, "ВГраница", &[]).unwrap(), Value::int(-1));
     assert!(matches!(
-        rt.index_get(array, Value::int(1)),
+        rt.index_get(array, Value::int(0)),
         Err(RuntimeError::IndexOutOfBounds(_))
     ));
 
@@ -427,13 +440,20 @@ fn structure_fields_and_methods() {
     assert_eq!(rt.call_method(structure, "Количество", &[]).unwrap(), Value::int(2));
     assert_eq!(
         rt.call_method(structure, "Свойство", &[other_key]).unwrap(),
-        Value::int(9)
+        Value::bool(true)
     );
     let missing_key = rt.alloc_string("Нет");
     assert_eq!(
         rt.call_method(structure, "Свойство", &[missing_key]).unwrap(),
-        Value::undefined()
+        Value::bool(false)
     );
+    let out_ref = Value::ref_value(rt.make_ref_cell(Value::undefined()));
+    assert_eq!(
+        rt.call_method(structure, "Свойство", &[other_key, out_ref])
+            .unwrap(),
+        Value::bool(true)
+    );
+    assert_eq!(rt.ref_get(out_ref).unwrap(), Value::int(9));
     assert_eq!(
         rt.index_get(structure, missing_key).unwrap(),
         Value::undefined()
@@ -456,7 +476,7 @@ fn structure_fields_and_methods() {
     assert_eq!(removed, Value::undefined());
     assert_eq!(
         rt.call_method(structure, "Свойство", &[other_key]).unwrap(),
-        Value::undefined()
+        Value::bool(false)
     );
     assert_eq!(
         rt.call_method(structure, "Удалить", &[other_key]).unwrap(),
@@ -769,11 +789,11 @@ fn refs_cell_member_and_index() {
 
     // Index reference on an array.
     let array = rt.alloc_array(vec![Value::int(1), Value::int(2)]);
-    let index_id = rt.make_ref_index(array, Value::int(2));
+    let index_id = rt.make_ref_index(array, Value::int(1));
     let index_ref = Value::ref_value(index_id);
     assert_eq!(rt.ref_get(index_ref).unwrap(), Value::int(2));
     rt.ref_set(index_ref, Value::int(20)).unwrap();
-    assert_eq!(rt.index_get(array, Value::int(2)).unwrap(), Value::int(20));
+    assert_eq!(rt.index_get(array, Value::int(1)).unwrap(), Value::int(20));
     let out_of_range_id = rt.make_ref_index(array, Value::int(5));
     let out_of_range = Value::ref_value(out_of_range_id);
     assert!(matches!(
@@ -835,7 +855,11 @@ fn new_object_and_builtins() {
     assert_eq!(rt.call_method(array, "Количество", &[]).unwrap(), Value::int(0));
     let array2 = rt.new_object("массив", &[Value::int(1)]).unwrap();
     assert_eq!(type_name(&rt.heap, array2), "Массив");
-    assert_eq!(rt.call_method(array2, "Количество", &[]).unwrap(), Value::int(0));
+    assert_eq!(rt.call_method(array2, "Количество", &[]).unwrap(), Value::int(1));
+    assert_eq!(
+        rt.index_get(array2, Value::int(0)).unwrap(),
+        Value::undefined()
+    );
     let array3 = rt.new_object("ARRAY", &[]).unwrap();
     assert_eq!(type_name(&rt.heap, array3), "Массив");
     let structure = rt.new_object("Структура", &[]).unwrap();
@@ -875,15 +899,25 @@ fn new_object_and_builtins() {
         (map, "Соответствие"),
         (host, "ТестовыйОбъект"),
         (date, "Дата"),
-        (ref_value, "Ссылка"),
     ];
     for (value, expected) in type_of_cases {
         let result = rt.call_builtin("ТипЗнч", &[value]).unwrap();
+        assert_eq!(type_name(&rt.heap, result), "Тип");
+        assert_eq!(type_label(&rt, result), expected);
         assert_eq!(text(&rt, result), expected);
+        let expected_type = rt.new_type(expected);
+        assert!(eq(&rt, result, expected_type));
         // Builtin names are case-insensitive.
         let lower = rt.call_builtin("типзнч", &[value]).unwrap();
+        assert_eq!(type_name(&rt.heap, lower), "Тип");
+        assert_eq!(type_label(&rt, lower), expected);
         assert_eq!(text(&rt, lower), expected);
     }
+    // Builtins dereference reference arguments; type_of inspects the raw Ref value.
+    let deref_ref_type = rt.call_builtin("ТипЗнч", &[ref_value]).unwrap();
+    assert_eq!(type_label(&rt, deref_ref_type), "Число");
+    let raw_ref_type = rt.type_of(ref_value);
+    assert_eq!(type_label(&rt, raw_ref_type), "Ссылка");
 
     let int_result = rt.call_builtin("Строка", &[Value::int(42)]).unwrap();
     assert_eq!(text(&rt, int_result), "42");

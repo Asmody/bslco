@@ -1,7 +1,7 @@
 use crate::error::RuntimeError;
 use crate::heap::{Heap, HeapObject};
 use crate::ops::{
-    decode_string, index_to_i64, one_based_position, values_equal,
+    decode_string, index_to_i64, values_equal, zero_based_position,
 };
 use crate::runtime::Runtime;
 use crate::value::{ObjId, Value};
@@ -9,7 +9,14 @@ use crate::value::{ObjId, Value};
 pub(crate) fn is_array_method(name: &str) -> bool {
     matches!(
         name.to_lowercase().as_str(),
-        "добавить" | "количество" | "очистить" | "скопировать" | "вставить" | "удалить" | "найти"
+        "добавить"
+            | "количество"
+            | "очистить"
+            | "скопировать"
+            | "вставить"
+            | "удалить"
+            | "найти"
+            | "вграница"
     )
 }
 
@@ -97,7 +104,7 @@ pub(crate) fn array_index_get(
         HeapObject::Array(items) => items,
         _ => return Err(RuntimeError::InvalidOperand("Ожидался массив".to_string())),
     };
-    let position = one_based_position(numeric_index, items.len())?;
+    let position = zero_based_position(numeric_index, items.len())?;
     Ok(items[position])
 }
 
@@ -112,7 +119,7 @@ pub(crate) fn array_index_set(
         HeapObject::Array(items) => items,
         _ => return Err(RuntimeError::InvalidOperand("Ожидался массив".to_string())),
     };
-    let position = one_based_position(numeric_index, items.len())?;
+    let position = zero_based_position(numeric_index, items.len())?;
     items[position] = value;
     Ok(())
 }
@@ -143,13 +150,19 @@ pub(crate) fn call_array_method(
     match name.to_lowercase().as_str() {
         "добавить" => {
             expect_args(name, args, 1)?;
-            array_items_mut(runtime, array_id)?.push(args[0]);
+            let value = runtime.deref_value(args[0])?;
+            array_items_mut(runtime, array_id)?.push(value);
             Ok(Value::undefined())
         }
         "количество" => {
             expect_args(name, args, 0)?;
             let len = array_items(runtime, array_id)?.len();
             Ok(Value::int(len as i64))
+        }
+        "вграница" => {
+            expect_args(name, args, 0)?;
+            let len = array_items(runtime, array_id)?.len();
+            Ok(Value::int(len as i64 - 1))
         }
         "очистить" => {
             expect_args(name, args, 0)?;
@@ -163,33 +176,35 @@ pub(crate) fn call_array_method(
         }
         "вставить" => {
             expect_args(name, args, 2)?;
-            let numeric_index = index_to_i64(&runtime.heap, args[0])?;
-            let items = array_items_mut(runtime, array_id)?;
-            let max = items.len() + 1;
-            if numeric_index < 1 || numeric_index as u128 > max as u128 {
+            let index_value = runtime.deref_value(args[0])?;
+            let inserted = runtime.deref_value(args[1])?;
+            let numeric_index = index_to_i64(&runtime.heap, index_value)?;
+            let len = array_items(runtime, array_id)?.len();
+            if numeric_index < 0 || numeric_index as u128 > len as u128 {
                 return Err(RuntimeError::IndexOutOfBounds(format!(
-                    "индекс {numeric_index} вне диапазона 1..={max}"
+                    "индекс {numeric_index} вне диапазона 0..={len}"
                 )));
             }
-            let position = usize::try_from(numeric_index - 1).map_err(|_| {
+            let position = usize::try_from(numeric_index).map_err(|_| {
                 RuntimeError::IndexOutOfBounds(format!(
-                    "индекс {numeric_index} вне диапазона 1..={max}"
+                    "индекс {numeric_index} вне диапазона 0..={len}"
                 ))
             })?;
-            items.insert(position, args[1]);
+            array_items_mut(runtime, array_id)?.insert(position, inserted);
             Ok(Value::undefined())
         }
         "удалить" => {
             expect_args(name, args, 1)?;
-            let numeric_index = index_to_i64(&runtime.heap, args[0])?;
-            let items = array_items_mut(runtime, array_id)?;
-            let position = one_based_position(numeric_index, items.len())?;
-            items.remove(position);
-            Ok(Value::undefined())
+            let index_value = runtime.deref_value(args[0])?;
+            let numeric_index = index_to_i64(&runtime.heap, index_value)?;
+            let len = array_items(runtime, array_id)?.len();
+            let position = zero_based_position(numeric_index, len)?;
+            let removed = array_items_mut(runtime, array_id)?.remove(position);
+            Ok(removed)
         }
         "найти" => {
             expect_args(name, args, 1)?;
-            let needle = args[0];
+            let needle = runtime.deref_value(args[0])?;
             let heap = &runtime.heap;
             let items = match heap.get(array_id)? {
                 HeapObject::Array(items) => items,
@@ -201,7 +216,7 @@ pub(crate) fn call_array_method(
             };
             for (position, item) in items.iter().enumerate() {
                 if values_equal(heap, *item, needle)? {
-                    return Ok(Value::int((position + 1) as i64));
+                    return Ok(Value::int(position as i64));
                 }
             }
             Ok(Value::undefined())
@@ -219,13 +234,16 @@ pub(crate) fn call_structure_method(
     match name.to_lowercase().as_str() {
         "вставить" => {
             expect_args(name, args, 2)?;
-            let key = decode_string(&runtime.heap, args[0])?;
-            structure_set_field(&mut runtime.heap, structure_id, &key, args[1])?;
+            let key_value = runtime.deref_value(args[0])?;
+            let field_value = runtime.deref_value(args[1])?;
+            let key = decode_string(&runtime.heap, key_value)?;
+            structure_set_field(&mut runtime.heap, structure_id, &key, field_value)?;
             Ok(Value::undefined())
         }
         "удалить" => {
             expect_args(name, args, 1)?;
-            let key = decode_string(&runtime.heap, args[0])?;
+            let key_value = runtime.deref_value(args[0])?;
+            let key = decode_string(&runtime.heap, key_value)?;
             let fields = match runtime.heap.get_mut(structure_id)? {
                 HeapObject::Structure(fields) => fields,
                 _ => {
@@ -240,10 +258,24 @@ pub(crate) fn call_structure_method(
             Ok(Value::undefined())
         }
         "свойство" => {
-            expect_args(name, args, 1)?;
-            let key = decode_string(&runtime.heap, args[0])?;
-            Ok(structure_get_field(&runtime.heap, structure_id, &key)?
-                .unwrap_or(Value::undefined()))
+            if args.is_empty() {
+                return Err(RuntimeError::InsufficientArguments(name.to_string()));
+            }
+            if args.len() > 2 {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "1 или 2 аргумента",
+                    actual: args.len().to_string(),
+                });
+            }
+            let key_value = runtime.deref_value(args[0])?;
+            let key = decode_string(&runtime.heap, key_value)?;
+            let found = structure_get_field(&runtime.heap, structure_id, &key)?;
+            let exists = found.is_some();
+            if args.len() == 2 {
+                let value = found.unwrap_or(Value::undefined());
+                runtime.ref_set(args[1], value)?;
+            }
+            Ok(Value::bool(exists))
         }
         "количество" => {
             expect_args(name, args, 0)?;
@@ -330,16 +362,20 @@ pub(crate) fn call_map_method(
     match name.to_lowercase().as_str() {
         "вставить" => {
             expect_args(name, args, 2)?;
-            map_set(&mut runtime.heap, map_id, args[0], args[1])?;
+            let key = runtime.deref_value(args[0])?;
+            let value = runtime.deref_value(args[1])?;
+            map_set(&mut runtime.heap, map_id, key, value)?;
             Ok(Value::undefined())
         }
         "получить" => {
             expect_args(name, args, 1)?;
-            Ok(map_find(&runtime.heap, map_id, args[0])?.unwrap_or(Value::undefined()))
+            let key = runtime.deref_value(args[0])?;
+            Ok(map_find(&runtime.heap, map_id, key)?.unwrap_or(Value::undefined()))
         }
         "удалить" => {
             expect_args(name, args, 1)?;
-            let position = map_position(&runtime.heap, map_id, args[0])?;
+            let key = runtime.deref_value(args[0])?;
+            let position = map_position(&runtime.heap, map_id, key)?;
             let entries = match runtime.heap.get_mut(map_id)? {
                 HeapObject::Map(entries) => entries,
                 _ => {

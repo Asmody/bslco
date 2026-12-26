@@ -16,7 +16,15 @@ pub fn test_registry() -> ContextRegistry {
     registry.register_type("Массив", &["Array"], true);
     registry.register_type("Структура", &["Structure"], true);
     registry.register_type("Соответствие", &["Map"], true);
-    for name in ["ТипЗнч", "Строка", "Число", "СтрДлина"] {
+    registry.register_type("УникальныйИдентификатор", &[], true);
+    for name in [
+        "ТипЗнч",
+        "Тип",
+        "Строка",
+        "Число",
+        "СтрДлина",
+        "ЗагрузитьСценарийИзСтроки",
+    ] {
         registry.register_global_function(
             name,
             &[],
@@ -24,7 +32,11 @@ pub fn test_registry() -> ContextRegistry {
             true,
         );
     }
+    for name in ["ОписаниеОшибки", "ИнформацияОбОшибке"] {
+        registry.register_global_function(name, &[], Vec::new(), true);
+    }
     registry.register_global_property("Курс", &[]);
+    registry.register_global_property("НаправлениеПоиска", &[]);
     registry
 }
 

@@ -1,5 +1,8 @@
+use std::collections::HashMap;
+
 use bsl_semantics::{
-    bind_module, BindResult, ContextRegistry, HirArgMode, HirCallTarget, HirExpr, HirStmt,
+    bind_module, bind_module_with_imports, BindContext, BindResult, ContextRegistry, ExportId,
+    ExportInfo, ExportKind, HirArgMode, HirCallTarget, HirExpr, HirStmt, ModuleExports, ModuleId,
 };
 use bsl_syntax::{parse_module, SourceId, SourceText};
 
@@ -108,6 +111,93 @@ fn non_lvalue_and_omitted_args_fall_back_to_value() {
             assert!(matches!(args[1], HirExpr::Number { .. }));
         }
         other => panic!("expected call, got {other:?}"),
+    }
+}
+
+#[test]
+fn dynamic_call_marks_only_assignable_arguments_by_reference() {
+    let result = bind(
+        "Функция Ф()\n\
+             Возврат 1;\n\
+         КонецФункции\n\
+         Процедура Тест()\n\
+             Х = 1;\n\
+             С = 1;\n\
+             А = 1;\n\
+             С.Метод(Х, 5, , Ф(), ЭтотОбъект, С.Поле, А[0]);\n\
+         КонецПроцедуры",
+    );
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let body = &result.module.methods[1].body;
+    match &body[3] {
+        HirStmt::Expr {
+            expr: HirExpr::Call { target, args, arg_modes, .. },
+            ..
+        } => {
+            assert!(matches!(target, HirCallTarget::Dynamic(_)), "target: {target:?}");
+            assert_eq!(args.len(), 7);
+            assert_eq!(
+                arg_modes,
+                &vec![
+                    HirArgMode::ByRef,
+                    HirArgMode::Value,
+                    HirArgMode::Value,
+                    HirArgMode::Value,
+                    HirArgMode::Value,
+                    HirArgMode::ByRef,
+                    HirArgMode::ByRef,
+                ],
+                "args: {args:?}"
+            );
+        }
+        other => panic!("expected dynamic call, got {other:?}"),
+    }
+}
+
+#[test]
+fn dynamic_call_does_not_mark_imported_variable_as_by_reference() {
+    let text = SourceText::new(
+        SourceId(0),
+        "t.os",
+        "Процедура Тест()\n\
+             С = 1;\n\
+             С.Метод(Мод.Переменная);\n\
+         КонецПроцедуры",
+    );
+    let parsed = parse_module(&text);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let exports = vec![ModuleExports {
+        module: 0 as ModuleId,
+        name: "Мод".to_string(),
+        exports: vec![ExportInfo {
+            id: ExportId(0),
+            module: 0 as ModuleId,
+            name: "Переменная".to_string(),
+            kind: ExportKind::Var,
+            params: Vec::new(),
+            target_symbol: None,
+        }],
+    }];
+    let mut module_objects = HashMap::new();
+    module_objects.insert("мод".to_string(), 0 as ModuleId);
+    let context = BindContext {
+        imports: Vec::new(),
+        module_objects,
+        exports: &exports,
+    };
+    let result = bind_module_with_imports(&parsed.module, &ContextRegistry::new(), &context);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let body = &result.module.methods[0].body;
+    match &body[1] {
+        HirStmt::Expr {
+            expr: HirExpr::Call { target, args, arg_modes, .. },
+            ..
+        } => {
+            assert!(matches!(target, HirCallTarget::Dynamic(_)), "target: {target:?}");
+            assert!(matches!(args[0], HirExpr::ImportedVar { .. }), "args: {args:?}");
+            assert_eq!(arg_modes, &vec![HirArgMode::Value]);
+        }
+        other => panic!("expected dynamic call, got {other:?}"),
     }
 }
 
