@@ -280,10 +280,11 @@ impl Vm {
                 }
                 None => {
                     if param.optional {
-                        if param.default_thunk.is_some() {
-                            return Err(self
-                                .bsl_message_error("Значение параметра по умолчанию не поддерживается"));
-                        }
+                        let value = match param.default_thunk {
+                            Some(thunk_id) => self.eval_default_thunk(module, thunk_id)?,
+                            None => Value::undefined(),
+                        };
+                        slots[slot_index] = SlotStorage::Value(value);
                     } else {
                         return Err(self.bsl_message_error("Недостаточно фактических параметров"));
                     }
@@ -406,12 +407,55 @@ impl Vm {
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
             }
-            BytecodeInstr::RefMakeSlot { .. }
-            | BytecodeInstr::RefMakeMember { .. }
-            | BytecodeInstr::RefMakeIndex { .. }
-            | BytecodeInstr::RefGet { .. }
-            | BytecodeInstr::RefSet { .. } => Err(self
-                .runtime_step_error(RuntimeError::Unsupported("ссылки".to_string()))),
+            BytecodeInstr::RefMakeSlot { dest, slot } => {
+                let result = match slot {
+                    SlotRef::Local(index) => self.ref_make_local_slot(frame_index, index as usize),
+                    SlotRef::Global(index) => {
+                        self.ref_make_global_slot(current_module, index as usize)
+                    }
+                };
+                let value = match result {
+                    Ok(value) => value,
+                    Err(error) => return Err(self.runtime_step_error(error)),
+                };
+                self.frames[frame_index].regs[dest as usize] = value;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::RefMakeMember { dest, object, name } => {
+                let object_value = self.frames[frame_index].regs[object as usize];
+                let id = self.runtime.make_ref_member(object_value, &name);
+                self.frames[frame_index].regs[dest as usize] = Value::ref_value(id);
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::RefMakeIndex { dest, object, index } => {
+                let object_value = self.frames[frame_index].regs[object as usize];
+                let index_value = self.frames[frame_index].regs[index as usize];
+                let id = self.runtime.make_ref_index(object_value, index_value);
+                self.frames[frame_index].regs[dest as usize] = Value::ref_value(id);
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::RefGet { dest, reference } => {
+                let reference_value = self.frames[frame_index].regs[reference as usize];
+                let value = match self.runtime.ref_get(reference_value) {
+                    Ok(value) => value,
+                    Err(error) => return Err(self.runtime_step_error(error)),
+                };
+                self.frames[frame_index].regs[dest as usize] = value;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::RefSet { reference, value } => {
+                let reference_value = self.frames[frame_index].regs[reference as usize];
+                let assigned = self.frames[frame_index].regs[value as usize];
+                if let Err(error) = self.runtime.ref_set(reference_value, assigned) {
+                    return Err(self.runtime_step_error(error));
+                }
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
             BytecodeInstr::This { dest } => {
                 self.frames[frame_index].regs[dest as usize] = Value::undefined();
                 self.advance(frame_index, pc);
@@ -766,15 +810,50 @@ impl Vm {
             | BytecodeInstr::AddHandler { .. }
             | BytecodeInstr::RemoveHandler { .. } => Err(self
                 .runtime_step_error(RuntimeError::Unsupported("Выполнить".to_string()))),
-            BytecodeInstr::IteratorCreate { .. }
-            | BytecodeInstr::IteratorNext { .. }
-            | BytecodeInstr::IteratorClose { .. } => Err(self
-                .runtime_step_error(RuntimeError::Unsupported("итераторы".to_string()))),
+            BytecodeInstr::IteratorCreate { dest, collection } => {
+                let collection_value = self.frames[frame_index].regs[collection as usize];
+                let value = match self.runtime.alloc_iterator(collection_value) {
+                    Ok(value) => value,
+                    Err(error) => return Err(self.runtime_step_error(error)),
+                };
+                self.frames[frame_index].regs[dest as usize] = value;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::IteratorNext {
+                value_dest,
+                done_dest,
+                iterator,
+            } => {
+                let iterator_value = self.frames[frame_index].regs[iterator as usize];
+                let (value, done) = match self.runtime.iterator_next(iterator_value) {
+                    Ok(result) => result,
+                    Err(error) => return Err(self.runtime_step_error(error)),
+                };
+                self.frames[frame_index].regs[value_dest as usize] = value;
+                self.frames[frame_index].regs[done_dest as usize] = Value::bool(done);
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::IteratorClose { iterator } => {
+                let iterator_value = self.frames[frame_index].regs[iterator as usize];
+                if let Err(error) = self.runtime.iterator_close(iterator_value) {
+                    return Err(self.runtime_step_error(error));
+                }
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
             BytecodeInstr::CatchException { dest } => {
-                let value = self.frames[frame_index]
-                    .pending_exception
-                    .take()
-                    .unwrap_or(Value::undefined());
+                let value = {
+                    let frame = &mut self.frames[frame_index];
+                    let mut value = frame.pending_exception.take();
+                    if value.is_none() {
+                        value = frame.caught_stack.pop();
+                    }
+                    let value = value.unwrap_or(Value::undefined());
+                    frame.caught_stack.push(value);
+                    value
+                };
                 self.frames[frame_index].regs[dest as usize] = value;
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
@@ -806,10 +885,14 @@ impl Vm {
             BytecodeInstr::Raise { value } => {
                 let thrown = match value {
                     Some(reg) => self.frames[frame_index].regs[reg as usize],
-                    None => self.frames[frame_index]
-                        .pending_exception
-                        .take()
-                        .unwrap_or(Value::undefined()),
+                    None => {
+                        let frame = &mut self.frames[frame_index];
+                        let mut value = frame.pending_exception.take();
+                        if value.is_none() {
+                            value = frame.caught_stack.pop();
+                        }
+                        value.unwrap_or(Value::undefined())
+                    }
                 };
                 Err(StepError::Bsl(Throw {
                     value: thrown,
@@ -920,6 +1003,130 @@ impl Vm {
             .and_then(|module| module.bytecode.functions.get(func_id as usize))
             .map(|function| function.name.clone())
             .unwrap_or_else(|| format!("function_{func_id}"))
+    }
+
+    fn eval_default_thunk(
+        &mut self,
+        module: ModuleId,
+        thunk_id: FuncId,
+    ) -> Result<Value, StepError> {
+        let (entry_pc, register_count, constants) = {
+            let Some(vm_module) = self.program.module(module) else {
+                return Err(StepError::Internal(format!("Неизвестный модуль: {module}")));
+            };
+            let Some(function) = vm_module.bytecode.functions.get(thunk_id as usize) else {
+                return Err(StepError::Internal(format!(
+                    "Неизвестная функция thunk {thunk_id} в модуле '{}'",
+                    vm_module.name
+                )));
+            };
+            if function.id != thunk_id {
+                return Err(StepError::Internal(format!(
+                    "Идентификатор функции thunk {} не совпадает с {thunk_id} в модуле '{}'",
+                    function.id, vm_module.name
+                )));
+            }
+            (
+                function.entry_pc,
+                function.register_count as usize,
+                function.constants.clone(),
+            )
+        };
+        let mut regs = vec![Value::undefined(); register_count];
+        let mut pc = entry_pc;
+        loop {
+            let Some(instruction) = self.fetch_instr(module, thunk_id, pc) else {
+                return Err(StepError::Internal(format!(
+                    "Инструкция по адресу {pc} вне диапазона thunk {thunk_id} модуля {module}"
+                )));
+            };
+            match instruction {
+                BytecodeInstr::LoadConst { dest, const_index } => {
+                    let Some(constant) = constants.get(const_index as usize) else {
+                        return Err(StepError::Internal(format!(
+                            "Константа {const_index} не найдена в thunk {thunk_id}"
+                        )));
+                    };
+                    let value = self.decode_const(constant)?;
+                    let Some(register) = regs.get_mut(dest as usize) else {
+                        return Err(StepError::Internal(format!(
+                            "Регистр {dest} вне диапазона thunk {thunk_id}"
+                        )));
+                    };
+                    *register = value;
+                    pc += 1;
+                }
+                BytecodeInstr::Unary { dest, op, operand } => {
+                    let Some(operand_value) = regs.get(operand as usize).copied() else {
+                        return Err(StepError::Internal(format!(
+                            "Регистр {operand} вне диапазона thunk {thunk_id}"
+                        )));
+                    };
+                    let value = match self.runtime.unary(runtime_unary_op(op), operand_value) {
+                        Ok(value) => value,
+                        Err(error) => return Err(self.runtime_step_error(error)),
+                    };
+                    let Some(register) = regs.get_mut(dest as usize) else {
+                        return Err(StepError::Internal(format!(
+                            "Регистр {dest} вне диапазона thunk {thunk_id}"
+                        )));
+                    };
+                    *register = value;
+                    pc += 1;
+                }
+                BytecodeInstr::Return { value } => {
+                    return match value {
+                        Some(reg) => regs.get(reg as usize).copied().ok_or_else(|| {
+                            StepError::Internal(format!(
+                                "Регистр {reg} вне диапазона thunk {thunk_id}"
+                            ))
+                        }),
+                        None => Ok(Value::undefined()),
+                    };
+                }
+                _ => {
+                    return Err(StepError::Internal(format!(
+                        "Неподдерживаемая инструкция в thunk значения по умолчанию {thunk_id}"
+                    )));
+                }
+            }
+        }
+    }
+
+    fn ref_make_local_slot(&mut self, frame_index: usize, slot: usize) -> Result<Value, RuntimeError> {
+        let storage = self
+            .frames
+            .get(frame_index)
+            .and_then(|frame| frame.slots.get(slot))
+            .copied()
+            .ok_or_else(|| RuntimeError::InvalidOperand(format!("Локальный слот {slot} не найден")))?;
+        match storage {
+            SlotStorage::Value(value) => {
+                let id = self.runtime.make_ref_cell(value);
+                self.frames[frame_index].slots[slot] = SlotStorage::Alias(id);
+                Ok(Value::ref_value(id))
+            }
+            SlotStorage::Alias(id) => Ok(Value::ref_value(id)),
+        }
+    }
+
+    fn ref_make_global_slot(&mut self, module: ModuleId, slot: usize) -> Result<Value, RuntimeError> {
+        let storage = self
+            .globals
+            .get(module as usize)
+            .and_then(|globals| globals.get(slot))
+            .copied()
+            .ok_or_else(|| {
+                RuntimeError::InvalidOperand(format!("Глобальный слот {slot} не найден"))
+            })?;
+        match storage {
+            SlotStorage::Value(value) => {
+                let id = self.runtime.make_ref_cell(value);
+                self.globals[module as usize][slot] = SlotStorage::Alias(id);
+                Ok(Value::ref_value(id))
+            }
+            SlotStorage::Alias(id) => Ok(Value::ref_value(id)),
+        }
     }
 
     fn handler_for(&self, module: ModuleId, func_id: FuncId, pc: Pc) -> Option<Pc> {

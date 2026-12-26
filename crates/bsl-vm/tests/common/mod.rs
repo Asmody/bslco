@@ -1,0 +1,115 @@
+#![allow(dead_code)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use bsl_ir::{encode_module, lower_program, optimize_module};
+use bsl_runtime::{value_to_string, Runtime, Value};
+use bsl_semantics::{bind_graph, ContextRegistry, ModuleLoader, ParamInfo};
+use bsl_vm::{Vm, VmError, VmProgram};
+
+static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+
+pub fn test_registry() -> ContextRegistry {
+    let mut registry = ContextRegistry::new();
+    registry.register_type("Массив", &["Array"], true);
+    registry.register_type("Структура", &["Structure"], true);
+    registry.register_type("Соответствие", &["Map"], true);
+    for name in ["ТипЗнч", "Строка", "Число", "СтрДлина"] {
+        registry.register_global_function(
+            name,
+            &[],
+            vec![ParamInfo::required("Значение").by_value()],
+            true,
+        );
+    }
+    registry.register_global_property("Курс", &[]);
+    registry
+}
+
+pub fn temp_dir(name: &str) -> PathBuf {
+    let id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
+    let mut path = std::env::temp_dir();
+    path.push(format!("bslc_m2_vm_features_{name}_{}_{id}", std::process::id()));
+    let _ = fs::remove_dir_all(&path);
+    fs::create_dir_all(&path).unwrap();
+    path
+}
+
+pub fn write_file(dir: &Path, name: &str, content: &str) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, content).unwrap();
+    path
+}
+
+pub fn build_vm(files: &[(&str, &str)]) -> Vm {
+    let dir = temp_dir("program");
+    let mut entry: Option<PathBuf> = None;
+    for (name, content) in files {
+        let path = write_file(&dir, name, content);
+        if *name == "main.os" {
+            entry = Some(path);
+        }
+    }
+    let entry = entry.expect("main.os entry file is required");
+    let graph = ModuleLoader::new(Vec::new()).load(&entry).expect("load modules");
+    assert!(
+        graph.diagnostics.is_empty(),
+        "module diagnostics: {:?}",
+        graph.diagnostics
+    );
+    let linked = bind_graph(&graph, &test_registry());
+    assert!(
+        linked.diagnostics.is_empty(),
+        "bind diagnostics: {:?}",
+        linked.diagnostics
+    );
+    let lowered = lower_program(&linked);
+    assert!(
+        lowered.diagnostics.is_empty(),
+        "lower diagnostics: {:?}",
+        lowered.diagnostics
+    );
+    let mut bytecodes = Vec::with_capacity(lowered.modules.len());
+    for module in &lowered.modules {
+        let optimized = optimize_module(module);
+        let bytecode = encode_module(&optimized).expect("encode module");
+        assert_eq!(bytecode.validate(), Ok(()), "{:?}", bytecode.validate());
+        bytecodes.push(bytecode);
+    }
+    let program = VmProgram::from_linked(&linked, bytecodes).expect("build vm program");
+    let _ = fs::remove_dir_all(&dir);
+    Vm::new(program, Runtime::new())
+}
+
+pub fn run_export_vm(
+    files: &[(&str, &str)],
+    module: &str,
+    function: &str,
+    args: Vec<Value>,
+) -> (Vm, Result<Value, VmError>) {
+    let mut vm = build_vm(files);
+    let result = vm.call_export(module, function, args);
+    (vm, result)
+}
+
+pub fn run_export(
+    files: &[(&str, &str)],
+    module: &str,
+    function: &str,
+    args: Vec<Value>,
+) -> Result<Value, VmError> {
+    run_export_vm(files, module, function, args).1
+}
+
+pub fn run_export_text(
+    files: &[(&str, &str)],
+    module: &str,
+    function: &str,
+    args: Vec<Value>,
+) -> Result<String, VmError> {
+    let (vm, result) = run_export_vm(files, module, function, args);
+    let value = result?;
+    Ok(value_to_string(&vm.runtime().heap, value).expect("value_to_string"))
+}
