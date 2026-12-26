@@ -171,6 +171,11 @@ pub(crate) fn canonical_type_name(name: &str) -> String {
             "ИндексыТаблицыЗначений".to_string()
         }
         "tableindex" | "индекстаблицызначений" => "ИндексТаблицыЗначений".to_string(),
+        "valuetree" | "деревозначений" => "ДеревоЗначений".to_string(),
+        "treecolumns" | "колонкидеревазначений" => "КолонкиДереваЗначений".to_string(),
+        "treecolumn" | "колонкадеревазначений" => "КолонкаДереваЗначений".to_string(),
+        "treerow" | "строкадеревазначений" => "СтрокаДереваЗначений".to_string(),
+        "treerows" | "строкидеревазначений" => "СтрокиДереваЗначений".to_string(),
         "object" | "объект" => "Объект".to_string(),
         "ref" | "ссылка" => "Ссылка".to_string(),
         _ => name.to_string(),
@@ -231,6 +236,11 @@ pub fn type_name(heap: &Heap, value: Value) -> String {
                 Ok(HeapObject::TableRow(_)) => "СтрокаТаблицыЗначений".to_string(),
                 Ok(HeapObject::TableIndices(_)) => "ИндексыТаблицыЗначений".to_string(),
                 Ok(HeapObject::TableIndex(_)) => "ИндексТаблицыЗначений".to_string(),
+                Ok(HeapObject::ValueTree(_)) => "ДеревоЗначений".to_string(),
+                Ok(HeapObject::TreeColumns(_)) => "КолонкиДереваЗначений".to_string(),
+                Ok(HeapObject::TreeColumn(_)) => "КолонкаДереваЗначений".to_string(),
+                Ok(HeapObject::TreeRow(_)) => "СтрокаДереваЗначений".to_string(),
+                Ok(HeapObject::TreeRows(_)) => "СтрокиДереваЗначений".to_string(),
                 Ok(HeapObject::Decimal(_))
                 | Ok(HeapObject::String(_))
                 | Ok(HeapObject::Ref(_))
@@ -306,6 +316,11 @@ fn value_to_string_at(
                 HeapObject::TableRow(_) => Ok("СтрокаТаблицыЗначений".to_string()),
                 HeapObject::TableIndices(_) => Ok("ИндексыТаблицыЗначений".to_string()),
                 HeapObject::TableIndex(state) => Ok(state.columns.join(", ")),
+                HeapObject::ValueTree(_) => Ok("ДеревоЗначений".to_string()),
+                HeapObject::TreeColumns(_) => Ok("КолонкиДереваЗначений".to_string()),
+                HeapObject::TreeColumn(_) => Ok("КолонкаДереваЗначений".to_string()),
+                HeapObject::TreeRow(_) => Ok("СтрокаДереваЗначений".to_string()),
+                HeapObject::TreeRows(_) => Ok("СтрокиДереваЗначений".to_string()),
                 HeapObject::Decimal(_)
                 | HeapObject::String(_)
                 | HeapObject::Ref(_)

@@ -69,7 +69,7 @@ pub(crate) fn is_array_method(name: &str) -> bool {
 }
 
 pub(crate) fn is_fixed_array_method(name: &str) -> bool {
-    matches!(name.to_lowercase().as_str(), "количество" | "вграница")
+    matches!(name.to_lowercase().as_str(), "количество" | "вграница" | "найти")
 }
 
 pub(crate) fn is_structure_method(name: &str) -> bool {
@@ -372,6 +372,18 @@ pub(crate) fn call_fixed_array_method(
             expect_args(name, args, 0)?;
             let len = fixed_array_items(&runtime.heap, array_id)?.len();
             Ok(Value::int(len as i64 - 1))
+        }
+        "найти" => {
+            expect_args(name, args, 1)?;
+            let needle = runtime.deref_value(args[0])?;
+            let heap = &runtime.heap;
+            let items = fixed_array_items(heap, array_id)?;
+            for (position, item) in items.iter().enumerate() {
+                if values_equal(heap, *item, needle)? {
+                    return Ok(Value::int(position as i64));
+                }
+            }
+            Ok(Value::undefined())
         }
         _ => Err(RuntimeError::UnknownMethod(name.to_string())),
     }

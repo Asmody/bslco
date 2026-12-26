@@ -27,7 +27,7 @@ fn not_in_table_error() -> RuntimeError {
     RuntimeError::Bsl(NOT_IN_TABLE_MESSAGE.to_string())
 }
 
-fn missing_column_error(name: &str) -> RuntimeError {
+pub(crate) fn missing_column_error(name: &str) -> RuntimeError {
     RuntimeError::Bsl(format!("Колонка не найдена: {name}"))
 }
 
@@ -35,15 +35,15 @@ fn invalid_column_name_error(name: &str) -> RuntimeError {
     RuntimeError::Bsl(format!("Недопустимое имя колонки: {name}"))
 }
 
-fn duplicate_column_error(name: &str) -> RuntimeError {
+pub(crate) fn duplicate_column_error(name: &str) -> RuntimeError {
     RuntimeError::Bsl(format!("Колонка с именем '{name}' уже существует"))
 }
 
-fn names_equal(left: &str, right: &str) -> bool {
+pub(crate) fn names_equal(left: &str, right: &str) -> bool {
     left.to_lowercase() == right.to_lowercase()
 }
 
-fn validate_column_name(name: &str) -> Result<(), RuntimeError> {
+pub(crate) fn validate_column_name(name: &str) -> Result<(), RuntimeError> {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
         return Err(invalid_column_name_error(name));
@@ -241,7 +241,7 @@ fn is_type_description(heap: &Heap, value: Value) -> bool {
         .unwrap_or(false)
 }
 
-fn validate_type_desc(runtime: &Runtime, value: Value) -> Result<Value, RuntimeError> {
+pub(crate) fn validate_type_desc(runtime: &Runtime, value: Value) -> Result<Value, RuntimeError> {
     if matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null) {
         return Ok(Value::undefined());
     }
@@ -251,7 +251,7 @@ fn validate_type_desc(runtime: &Runtime, value: Value) -> Result<Value, RuntimeE
     Ok(value)
 }
 
-fn coerce_cell(
+pub(crate) fn coerce_cell(
     runtime: &mut Runtime,
     type_desc: Value,
     value: Value,
@@ -263,7 +263,7 @@ fn coerce_cell(
     }
 }
 
-fn default_cell(runtime: &mut Runtime, type_desc: Value) -> Result<Value, RuntimeError> {
+pub(crate) fn default_cell(runtime: &mut Runtime, type_desc: Value) -> Result<Value, RuntimeError> {
     coerce_cell(runtime, type_desc, Value::undefined())
 }
 
@@ -643,7 +643,7 @@ pub(crate) fn table_row_index_set(
     set_row_cell(runtime, owner, row_id, column_index, value)
 }
 
-fn parse_index_arg(heap: &Heap, value: Value) -> Result<i64, RuntimeError> {
+pub(crate) fn parse_index_arg(heap: &Heap, value: Value) -> Result<i64, RuntimeError> {
     match value.tag() {
         ValueTag::Int => Ok(value.as_int().unwrap_or(0)),
         ValueTag::Decimal => decimal_from_value(heap, value)?
@@ -663,7 +663,7 @@ fn parse_index_arg(heap: &Heap, value: Value) -> Result<i64, RuntimeError> {
     }
 }
 
-fn parse_strict_index(heap: &Heap, value: Value) -> Result<i64, RuntimeError> {
+pub(crate) fn parse_strict_index(heap: &Heap, value: Value) -> Result<i64, RuntimeError> {
     match value.tag() {
         ValueTag::Int => Ok(value.as_int().unwrap_or(0)),
         ValueTag::Decimal => decimal_from_value(heap, value)?
@@ -1066,7 +1066,7 @@ fn lookup_indexed_row(
     }
 }
 
-fn sum_numeric_values(
+pub(crate) fn sum_numeric_values(
     runtime: &mut Runtime,
     values: &[Value],
     convert_strings: bool,
@@ -1097,7 +1097,7 @@ fn sum_numeric_values(
     Ok(total)
 }
 
-fn type_desc_names(runtime: &Runtime, type_desc: Value) -> Vec<String> {
+pub(crate) fn type_desc_names(runtime: &Runtime, type_desc: Value) -> Vec<String> {
     if let Some(id) = type_desc.as_obj() {
         if let Ok(HeapObject::TypeDescription(state)) = runtime.heap.get(id) {
             return state.types.clone();
@@ -1818,7 +1818,7 @@ fn resolve_row_position(
     }
 }
 
-fn compare_table_values(runtime: &Runtime, left: Value, right: Value) -> Ordering {
+pub(crate) fn compare_table_values(runtime: &Runtime, left: Value, right: Value) -> Ordering {
     if left.tag() == ValueTag::Obj && right.tag() == ValueTag::Obj {
         if let (Some(left_text), Some(right_text)) = (
             runtime.script_presentation(left),

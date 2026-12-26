@@ -10,6 +10,7 @@ use crate::error::RuntimeError;
 use crate::heap::{CallableValue, Heap, HeapObject, HostId, IteratorState, RefTarget};
 use crate::ops;
 use crate::table;
+use crate::tree;
 use crate::value::{ObjId, Value, ValueTag};
 
 /// Implementation of an object provided by the host (for example, a runtime
@@ -448,6 +449,56 @@ impl Runtime {
                     Err(RuntimeError::UnknownMember(name.to_string()))
                 }
             }
+            ObjectKind::ValueTree => {
+                if let Some(value) = tree::tree_get_property(self, object_id, name)? {
+                    return Ok(value);
+                }
+                if tree::is_tree_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::TreeColumns => {
+                if let Some(value) = tree::tree_columns_get_property(self, object_id, name)? {
+                    return Ok(value);
+                }
+                if tree::is_tree_columns_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::TreeColumn => {
+                if let Some(value) = tree::tree_column_get_property(self, object_id, name)? {
+                    return Ok(value);
+                }
+                if tree::is_tree_column_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::TreeRow => {
+                if let Some(value) = tree::tree_row_get_property(self, object_id, name)? {
+                    return Ok(value);
+                }
+                if tree::is_tree_row_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::TreeRows => {
+                if let Some(value) = tree::tree_rows_member_get(self, object_id, name)? {
+                    return Ok(value);
+                }
+                if tree::is_tree_rows_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
             ObjectKind::Host(host_id) => {
                 let found = {
                     let Runtime { heap, hosts, .. } = self;
@@ -506,6 +557,15 @@ impl Runtime {
             ObjectKind::TableIndex => {
                 table::table_index_member_set(self, object_id, name, value)
             }
+            ObjectKind::ValueTree => tree::tree_member_set(self, object_id, name, value),
+            ObjectKind::TreeColumns => {
+                tree::tree_columns_member_set(self, object_id, name, value)
+            }
+            ObjectKind::TreeColumn => {
+                tree::tree_column_member_set(self, object_id, name, value)
+            }
+            ObjectKind::TreeRow => tree::tree_row_member_set(self, object_id, name, value),
+            ObjectKind::TreeRows => tree::tree_rows_member_set(self, object_id, name, value),
             ObjectKind::Host(host_id) => {
                 let Runtime { heap, hosts, .. } = self;
                 let host = hosts.get_mut(host_id as usize).ok_or_else(|| {
@@ -581,7 +641,18 @@ impl Runtime {
                     ObjectKind::TableIndex => {
                         table::table_index_index_get(self, object_id, index)
                     }
-                    ObjectKind::TableColumn
+                    ObjectKind::TreeColumns => {
+                        tree::tree_columns_index_get(self, object_id, index)
+                    }
+                    ObjectKind::TreeRow => {
+                        tree::tree_row_index_get(self, object_id, index)
+                    }
+                    ObjectKind::TreeRows => {
+                        tree::tree_rows_index_get(self, object_id, index)
+                    }
+                    ObjectKind::ValueTree
+                    | ObjectKind::TreeColumn
+                    | ObjectKind::TableColumn
                     | ObjectKind::ValueListItem
                     | ObjectKind::TypeDescription
                     | ObjectKind::NumberQualifiers
@@ -649,6 +720,16 @@ impl Runtime {
                     ObjectKind::TableIndex => {
                         table::table_index_index_set(self, object_id, index, value)
                     }
+                    ObjectKind::TreeRow => {
+                        tree::tree_row_index_set(self, object_id, index, value)
+                    }
+                    ObjectKind::ValueTree
+                    | ObjectKind::TreeColumns
+                    | ObjectKind::TreeColumn
+                    | ObjectKind::TreeRows => Err(RuntimeError::TypeMismatch {
+                        expected: "Массив, Структура или Соответствие",
+                        actual: ops::type_name(&self.heap, object),
+                    }),
                     ObjectKind::TypeDescription
                     | ObjectKind::NumberQualifiers
                     | ObjectKind::StringQualifiers
@@ -727,6 +808,15 @@ impl Runtime {
             ObjectKind::TableIndex => {
                 table::call_table_index_method(self, object_id, name, args)
             }
+            ObjectKind::ValueTree => tree::call_tree_method(self, object_id, name, args),
+            ObjectKind::TreeColumns => {
+                tree::call_tree_columns_method(self, object_id, name, args)
+            }
+            ObjectKind::TreeColumn => {
+                tree::call_tree_column_method(self, object_id, name, args)
+            }
+            ObjectKind::TreeRow => tree::call_tree_row_method(self, object_id, name, args),
+            ObjectKind::TreeRows => tree::call_tree_rows_method(self, object_id, name, args),
             ObjectKind::Host(host_id) => {
                 let deref_args = self.deref_args(args)?;
                 let (result, spawned) = {
@@ -1120,6 +1210,36 @@ impl Runtime {
                             &name,
                         )?
                         .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
+                        ObjectKind::ValueTree => tree::tree_get_property(
+                            self,
+                            object_id,
+                            &name,
+                        )?
+                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
+                        ObjectKind::TreeColumns => tree::tree_columns_get_property(
+                            self,
+                            object_id,
+                            &name,
+                        )?
+                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
+                        ObjectKind::TreeColumn => tree::tree_column_get_property(
+                            self,
+                            object_id,
+                            &name,
+                        )?
+                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
+                        ObjectKind::TreeRow => tree::tree_row_get_property(
+                            self,
+                            object_id,
+                            &name,
+                        )?
+                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
+                        ObjectKind::TreeRows => tree::tree_rows_member_get(
+                            self,
+                            object_id,
+                            &name,
+                        )?
+                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
                         ObjectKind::Host(_) => Err(RuntimeError::Unsupported(
                             "Чтение свойства внешнего объекта по ссылке не поддерживается"
                                 .to_string(),
@@ -1187,7 +1307,18 @@ impl Runtime {
                         ObjectKind::TableIndex => {
                             table::table_index_index_get(self, object_id, index)
                         }
-                        ObjectKind::ValueListItem
+                        ObjectKind::TreeColumns => {
+                            tree::tree_columns_index_get(self, object_id, index)
+                        }
+                        ObjectKind::TreeRow => {
+                            tree::tree_row_index_get(self, object_id, index)
+                        }
+                        ObjectKind::TreeRows => {
+                            tree::tree_rows_index_get(self, object_id, index)
+                        }
+                        ObjectKind::ValueTree
+                        | ObjectKind::TreeColumn
+                        | ObjectKind::ValueListItem
                         | ObjectKind::TableColumn
                         | ObjectKind::TypeDescription
                         | ObjectKind::NumberQualifiers
@@ -1295,6 +1426,7 @@ impl Runtime {
                 Ok(Value::obj(id))
             }
             "таблицазначений" | "valuetable" => Ok(table::new_value_table(self)),
+            "деревозначений" | "valuetree" => Ok(tree::new_value_tree(self)),
             "файл" | "file" => self.new_file_object(&args),
             _ => Err(RuntimeError::UnknownType(type_name.to_string())),
         }
@@ -1588,6 +1720,7 @@ impl Runtime {
                             .map(|name| self.alloc_string(&name))
                             .collect()
                     }
+                    HeapObject::TreeRows(_) => tree::tree_rows_items(self, object_id)?,
                     HeapObject::Decimal(_)
                     | HeapObject::String(_)
                     | HeapObject::Structure(_)
@@ -1612,6 +1745,10 @@ impl Runtime {
                     | HeapObject::TableColumns(_)
                     | HeapObject::TableColumn(_)
                     | HeapObject::TableRow(_)
+                    | HeapObject::ValueTree(_)
+                    | HeapObject::TreeColumns(_)
+                    | HeapObject::TreeColumn(_)
+                    | HeapObject::TreeRow(_)
                     | HeapObject::XmlWriter
                     | HeapObject::ScriptInstance { .. } => {
                         return Err(RuntimeError::Unsupported(format!(
@@ -1732,6 +1869,11 @@ enum ObjectKind {
     TableRow,
     TableIndices,
     TableIndex,
+    ValueTree,
+    TreeColumns,
+    TreeColumn,
+    TreeRow,
+    TreeRows,
     TypeDescription,
     NumberQualifiers,
     StringQualifiers,
@@ -1757,6 +1899,11 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::TableRow(_) => ObjectKind::TableRow,
         HeapObject::TableIndices(_) => ObjectKind::TableIndices,
         HeapObject::TableIndex(_) => ObjectKind::TableIndex,
+        HeapObject::ValueTree(_) => ObjectKind::ValueTree,
+        HeapObject::TreeColumns(_) => ObjectKind::TreeColumns,
+        HeapObject::TreeColumn(_) => ObjectKind::TreeColumn,
+        HeapObject::TreeRow(_) => ObjectKind::TreeRow,
+        HeapObject::TreeRows(_) => ObjectKind::TreeRows,
         HeapObject::TypeDescription(_) => ObjectKind::TypeDescription,
         HeapObject::NumberQualifiers(_) => ObjectKind::NumberQualifiers,
         HeapObject::StringQualifiers(_) => ObjectKind::StringQualifiers,

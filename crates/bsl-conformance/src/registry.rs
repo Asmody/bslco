@@ -25,6 +25,7 @@ pub fn standard_registry() -> ContextRegistry {
         ("КвалификаторыДаты", &[][..]),
         ("ЗаписьXML", &[][..]),
         ("ТаблицаЗначений", &[][..]),
+        ("ДеревоЗначений", &[][..]),
     ] {
         registry.register_type(name, aliases, true);
     }

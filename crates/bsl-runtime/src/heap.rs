@@ -108,6 +108,35 @@ pub struct TableRowState {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct ValueTreeState {
+    pub columns: Vec<Value>,
+    pub rows: Vec<Value>,
+    pub columns_collection: Option<Value>,
+    pub rows_collection: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TreeColumnsState {
+    pub tree: ObjId,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TreeRowState {
+    pub tree: ObjId,
+    pub parent: Option<ObjId>,
+    pub index: usize,
+    pub values: Vec<Value>,
+    pub children: Vec<Value>,
+    pub rows_collection: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TreeRowsState {
+    pub tree: ObjId,
+    pub parent: Option<ObjId>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct TableIndicesState {
     pub table: ObjId,
 }
@@ -156,6 +185,11 @@ pub enum HeapObject {
     TableRow(TableRowState),
     TableIndices(TableIndicesState),
     TableIndex(TableIndexState),
+    ValueTree(ValueTreeState),
+    TreeColumns(TreeColumnsState),
+    TreeColumn(TableColumnState),
+    TreeRow(TreeRowState),
+    TreeRows(TreeRowsState),
     XmlWriter,
 }
 
@@ -421,6 +455,48 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
                         push_value(*row);
                     }
                 }
+            }
+        }
+        HeapObject::ValueTree(state) => {
+            for column in &state.columns {
+                push_value(*column);
+            }
+            for row in &state.rows {
+                push_value(*row);
+            }
+            if let Some(value) = state.columns_collection {
+                push_value(value);
+            }
+            if let Some(value) = state.rows_collection {
+                push_value(value);
+            }
+        }
+        HeapObject::TreeColumns(state) => push_value(Value::obj(state.tree)),
+        HeapObject::TreeColumn(state) => {
+            push_value(state.type_desc);
+            if let Some(owner) = state.owner {
+                push_value(Value::obj(owner));
+            }
+        }
+        HeapObject::TreeRow(state) => {
+            push_value(Value::obj(state.tree));
+            if let Some(parent) = state.parent {
+                push_value(Value::obj(parent));
+            }
+            for value in &state.values {
+                push_value(*value);
+            }
+            for child in &state.children {
+                push_value(*child);
+            }
+            if let Some(value) = state.rows_collection {
+                push_value(value);
+            }
+        }
+        HeapObject::TreeRows(state) => {
+            push_value(Value::obj(state.tree));
+            if let Some(parent) = state.parent {
+                push_value(Value::obj(parent));
             }
         }
         HeapObject::Decimal(_)
