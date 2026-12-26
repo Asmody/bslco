@@ -10,9 +10,9 @@ use crate::ops;
 use crate::value::{ObjId, Value, ValueTag};
 
 /// Implementation of an object provided by the host (for example, a runtime
-/// context or test harness helper). Host objects are GC leaves and must not
-/// store heap `Value`s across calls; any heap values they retain must be
-/// reported through [`HostObject::roots`].
+/// context or test harness helper). Host objects are GC leaves: heap values
+/// they retain across calls are kept alive only when reported through
+/// [`HostObject::roots`].
 pub trait HostObject {
     fn type_name(&self) -> &str;
     fn get_member(&mut self, heap: &mut Heap, name: &str) -> Option<Value>;
@@ -832,7 +832,7 @@ fn array_dimension(value: Value, heap: &Heap, index: usize) -> Result<usize, Run
     match value.tag() {
         ValueTag::Int => {
             let number = value.as_int().unwrap_or(0);
-            if number < 0 {
+            if number <= 0 {
                 return Err(invalid());
             }
             usize::try_from(number).map_err(|_| invalid())
@@ -840,7 +840,7 @@ fn array_dimension(value: Value, heap: &Heap, index: usize) -> Result<usize, Run
         ValueTag::Decimal => {
             let decimal = ops::decimal_from_value(heap, value).map_err(|_| invalid())?;
             match decimal.to_i64_exact() {
-                Some(number) if number >= 0 => usize::try_from(number).map_err(|_| invalid()),
+                Some(number) if number > 0 => usize::try_from(number).map_err(|_| invalid()),
                 _ => Err(invalid()),
             }
         }

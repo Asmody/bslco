@@ -254,9 +254,11 @@ fn lower_literal_value(expr: &HirExpr, ops: &mut Vec<AirOp>, next_value: &mut u3
     }
 }
 
+#[derive(Clone, Copy)]
 struct LoopTargets {
     break_block: BlockId,
     continue_block: BlockId,
+    catch_depth: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -292,7 +294,9 @@ struct FunctionLowerer<'a> {
     cleanup_stack: Vec<CleanupScope>,
     labels: HashMap<String, BlockId>,
     label_depths: HashMap<String, usize>,
+    label_catch_depths: HashMap<String, usize>,
     current_handler: Option<HandlerScope>,
+    catch_depth: usize,
 }
 
 impl<'a> FunctionLowerer<'a> {
@@ -327,7 +331,9 @@ impl<'a> FunctionLowerer<'a> {
             cleanup_stack: Vec::new(),
             labels: HashMap::new(),
             label_depths: HashMap::new(),
+            label_catch_depths: HashMap::new(),
             current_handler: None,
+            catch_depth: 0,
         }
     }
 
@@ -349,6 +355,7 @@ impl<'a> FunctionLowerer<'a> {
         }
         self.predeclare_labels(body);
         self.lower_statements(body);
+        debug_assert_eq!(self.catch_depth, 0);
         if self.current.is_some() {
             self.set_terminator(AirTerminator::Return { value: None });
         }
@@ -497,7 +504,7 @@ impl<'a> FunctionLowerer<'a> {
 
     fn predeclare_labels(&mut self, stmts: &[HirStmt]) {
         let mut seen = HashMap::new();
-        self.collect_labels(stmts, &mut seen, 0);
+        self.collect_labels(stmts, &mut seen, 0, 0);
     }
 
     fn collect_labels(
@@ -505,6 +512,7 @@ impl<'a> FunctionLowerer<'a> {
         stmts: &[HirStmt],
         seen: &mut HashMap<String, BlockId>,
         depth: usize,
+        catch_depth: usize,
     ) {
         for stmt in stmts {
             match stmt {
@@ -520,7 +528,8 @@ impl<'a> FunctionLowerer<'a> {
                         let block = self.new_block();
                         seen.insert(key.clone(), block);
                         self.labels.insert(key.clone(), block);
-                        self.label_depths.insert(key, depth);
+                        self.label_depths.insert(key.clone(), depth);
+                        self.label_catch_depths.insert(key, catch_depth);
                     }
                 }
                 HirStmt::If {
@@ -529,21 +538,21 @@ impl<'a> FunctionLowerer<'a> {
                     ..
                 } => {
                     for (_, body) in branches {
-                        self.collect_labels(body, seen, depth);
+                        self.collect_labels(body, seen, depth, catch_depth);
                     }
                     if let Some(body) = else_branch {
-                        self.collect_labels(body, seen, depth);
+                        self.collect_labels(body, seen, depth, catch_depth);
                     }
                 }
                 HirStmt::While { body, .. } | HirStmt::For { body, .. } => {
-                    self.collect_labels(body, seen, depth);
+                    self.collect_labels(body, seen, depth, catch_depth);
                 }
                 HirStmt::ForEach { body, .. } => {
-                    self.collect_labels(body, seen, depth + 1);
+                    self.collect_labels(body, seen, depth + 1, catch_depth);
                 }
                 HirStmt::Try { body, except_body, .. } => {
-                    self.collect_labels(body, seen, depth);
-                    self.collect_labels(except_body, seen, depth);
+                    self.collect_labels(body, seen, depth, catch_depth);
+                    self.collect_labels(except_body, seen, depth, catch_depth + 1);
                 }
                 _ => {}
             }
@@ -603,20 +612,23 @@ impl<'a> FunctionLowerer<'a> {
             HirStmt::Return { value, .. } => {
                 let value = value.as_ref().map(|v| self.lower_expr(v));
                 self.close_active_iterators();
+                self.emit_end_try(self.catch_depth);
                 self.set_terminator(AirTerminator::Return { value });
             }
             HirStmt::Break { span } => {
-                if let Some(loop_target) = self.loop_stack.last() {
-                    let target = loop_target.break_block;
-                    self.set_terminator(AirTerminator::Jump(target));
+                if let Some(loop_target) = self.loop_stack.last().copied() {
+                    let exits = self.catch_depth.saturating_sub(loop_target.catch_depth);
+                    self.emit_end_try(exits);
+                    self.set_terminator(AirTerminator::Jump(loop_target.break_block));
                 } else {
                     self.diag(*span, "air.break_outside_loop", "Оператор Прервать вне цикла");
                 }
             }
             HirStmt::Continue { span } => {
-                if let Some(loop_target) = self.loop_stack.last() {
-                    let target = loop_target.continue_block;
-                    self.set_terminator(AirTerminator::Jump(target));
+                if let Some(loop_target) = self.loop_stack.last().copied() {
+                    let exits = self.catch_depth.saturating_sub(loop_target.catch_depth);
+                    self.emit_end_try(exits);
+                    self.set_terminator(AirTerminator::Jump(loop_target.continue_block));
                 } else {
                     self.diag(
                         *span,
@@ -645,6 +657,9 @@ impl<'a> FunctionLowerer<'a> {
                             self.push_with_unwind(AirInstr::IteratorClose { iterator }, unwind);
                         }
                     }
+                    let target_catch_depth =
+                        self.label_catch_depths.get(&key).copied().unwrap_or(0);
+                    self.emit_end_try(self.catch_depth.saturating_sub(target_catch_depth));
                     self.set_terminator(AirTerminator::Jump(target));
                 } else {
                     self.diag(*span, "air.unknown_label", format!("Неизвестная метка '{}'", label));
@@ -1145,6 +1160,7 @@ impl<'a> FunctionLowerer<'a> {
         self.loop_stack.push(LoopTargets {
             break_block: exit,
             continue_block: header,
+            catch_depth: self.catch_depth,
         });
         self.lower_statements(body);
         self.loop_stack.pop();
@@ -1216,6 +1232,7 @@ impl<'a> FunctionLowerer<'a> {
         self.loop_stack.push(LoopTargets {
             break_block: exit,
             continue_block: increment,
+            catch_depth: self.catch_depth,
         });
         self.lower_statements(body);
         self.loop_stack.pop();
@@ -1294,6 +1311,7 @@ impl<'a> FunctionLowerer<'a> {
         self.loop_stack.push(LoopTargets {
             break_block: exit_close,
             continue_block: header,
+            catch_depth: self.catch_depth,
         });
         self.lower_statements(body);
         self.loop_stack.pop();
@@ -1312,6 +1330,7 @@ impl<'a> FunctionLowerer<'a> {
     fn lower_try(&mut self, body: &[HirStmt], except_body: &[HirStmt]) {
         let stmt_span = self.current_span;
         let handler = self.new_handler_block();
+        let handler_cleanup = self.new_handler_block();
         let after = self.new_block();
         let outer_handler = self.current_handler;
         self.current_handler = Some(HandlerScope {
@@ -1326,16 +1345,40 @@ impl<'a> FunctionLowerer<'a> {
         self.switch_to(handler);
         self.current_span = stmt_span;
         self.current_handler = outer_handler;
+        let handler_outer_unwind = self.effective_unwind_target();
+        self.current_handler = Some(HandlerScope {
+            block: handler_cleanup,
+            depth: self.cleanup_stack.len(),
+        });
         let exception = self.alloc_value();
         self.push(AirInstr::CatchException { dest: exception });
+        self.catch_depth += 1;
         self.lower_statements(except_body);
+        self.catch_depth -= 1;
         self.current_span = stmt_span;
         if self.current.is_some() {
+            // Normal fallthrough exits the handler and clears its caught exception.
+            self.push(AirInstr::EndTry);
             self.set_terminator(AirTerminator::Jump(after));
         }
+        // Exceptions raised inside the handler clear the handler's caught
+        // exception before propagating to the enclosing target.
+        self.switch_to(handler_cleanup);
+        self.current_span = stmt_span;
+        self.push(AirInstr::EndTry);
+        self.set_terminator(AirTerminator::Raise {
+            value: None,
+            unwind: handler_outer_unwind,
+        });
         self.switch_to(after);
         self.current_span = stmt_span;
         self.current_handler = outer_handler;
+    }
+
+    fn emit_end_try(&mut self, count: usize) {
+        for _ in 0..count {
+            self.push(AirInstr::EndTry);
+        }
     }
 
     fn close_active_iterators(&mut self) {

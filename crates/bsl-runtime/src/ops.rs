@@ -192,7 +192,14 @@ pub fn type_name(heap: &Heap, value: Value) -> String {
                 Ok(HeapObject::Type { .. }) => "Тип".to_string(),
                 Ok(HeapObject::Script { .. }) => "Сценарий".to_string(),
                 Ok(HeapObject::Uuid { .. }) => "УникальныйИдентификатор".to_string(),
-                _ => "Объект".to_string(),
+                Ok(HeapObject::Decimal(_))
+                | Ok(HeapObject::String(_))
+                | Ok(HeapObject::Ref(_))
+                | Ok(HeapObject::BoundMethod { .. })
+                | Ok(HeapObject::Callable(_))
+                | Ok(HeapObject::Iterator(_))
+                | Ok(HeapObject::ModuleRef(_)) => "Объект".to_string(),
+                Err(_) => "Объект".to_string(),
             }
         }
     }
@@ -227,7 +234,13 @@ pub fn value_to_string(heap: &Heap, value: Value) -> Result<String, RuntimeError
                 HeapObject::Type { name } => Ok(canonical_type_name(name)),
                 HeapObject::Script { .. } => Ok("Сценарий".to_string()),
                 HeapObject::Uuid { bytes } => Ok(format_uuid(bytes)),
-                _ => Ok("Объект".to_string()),
+                HeapObject::Decimal(_)
+                | HeapObject::String(_)
+                | HeapObject::Ref(_)
+                | HeapObject::BoundMethod { .. }
+                | HeapObject::Callable(_)
+                | HeapObject::Iterator(_)
+                | HeapObject::ModuleRef(_) => Ok("Объект".to_string()),
             }
         }
         ValueTag::Ref => Ok("Ссылка".to_string()),
@@ -260,16 +273,22 @@ pub fn values_equal(heap: &Heap, a: Value, b: Value) -> Result<bool, RuntimeErro
             if left_id == right_id {
                 return Ok(true);
             }
-            match (heap.get(left_id)?, heap.get(right_id)?) {
-                (HeapObject::Type { name: left }, HeapObject::Type { name: right }) => Ok(
+            let left_object = heap.get(left_id)?;
+            let right_object = heap.get(right_id)?;
+            if let (HeapObject::Type { name: left }, HeapObject::Type { name: right }) =
+                (left_object, right_object)
+            {
+                return Ok(
                     canonical_type_name(left).to_lowercase()
                         == canonical_type_name(right).to_lowercase(),
-                ),
-                (HeapObject::Uuid { bytes: left }, HeapObject::Uuid { bytes: right }) => {
-                    Ok(left == right)
-                }
-                _ => Ok(false),
+                );
             }
+            if let (HeapObject::Uuid { bytes: left }, HeapObject::Uuid { bytes: right }) =
+                (left_object, right_object)
+            {
+                return Ok(left == right);
+            }
+            Ok(false)
         }
         (ValueTag::Ref, ValueTag::Ref) => Ok(a.heap_obj() == b.heap_obj()),
         _ => Ok(false),

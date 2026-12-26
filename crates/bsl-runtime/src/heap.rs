@@ -49,7 +49,8 @@ struct Slot {
 }
 
 /// Arena of heap objects with generation-checked handles and a mark-sweep
-/// collector. Host objects are GC leaves and must not store heap `Value`s.
+/// collector. Host objects are GC leaves; heap values they retain must be
+/// reported through `HostObject::roots`.
 pub struct Heap {
     slots: Vec<Slot>,
     free: Vec<u32>,

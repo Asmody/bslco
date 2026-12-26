@@ -890,6 +890,11 @@ impl Vm {
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
             }
+            BytecodeInstr::EndTry => {
+                self.frames[frame_index].caught_stack.pop();
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
             BytecodeInstr::Jump { target } => {
                 self.frames[frame_index].pc = target;
                 Ok(StepOutcome::Continue)
@@ -921,7 +926,10 @@ impl Vm {
                         let frame = &mut self.frames[frame_index];
                         let mut value = frame.pending_exception.take();
                         if value.is_none() {
-                            value = frame.caught_stack.pop();
+                            // Rethrow the current caught exception without
+                            // removing it: handler-exit cleanup (EndTry or the
+                            // handler cleanup chain) pops the scope.
+                            value = frame.caught_stack.last().copied();
                         }
                         value.unwrap_or(Value::undefined())
                     }

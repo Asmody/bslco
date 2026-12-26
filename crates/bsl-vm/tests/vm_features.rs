@@ -693,7 +693,6 @@ fn date_literals_decode_lexer_accepted_forms() {
 }
 
 #[test]
-#[ignore = "M3: caught_stack is per-frame and not scoped to catch blocks; nested handled exception shadows outer bare rethrow"]
 fn nested_handled_try_then_bare_rethrow_uses_outer_exception_value() {
     let files = [("main.os", NESTED_HANDLED_RETHROW_SOURCE)];
     let error = run_export(&files, "main", "ТестПовторВнешнего", vec![]).unwrap_err();

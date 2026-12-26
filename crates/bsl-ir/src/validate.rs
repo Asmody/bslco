@@ -253,5 +253,6 @@ fn validate_instr(instr: &AirInstr, module: &AirModule, function: &AirFunction, 
             check_value(*iterator, function, errors);
         }
         AirInstr::IteratorClose { iterator } => check_value(*iterator, function, errors),
+        AirInstr::EndTry => {}
     }
 }

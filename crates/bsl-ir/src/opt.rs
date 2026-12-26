@@ -135,7 +135,8 @@ fn instr_uses(instr: &AirInstr, used: &mut HashSet<ValueId>) {
         | AirInstr::ImportedVar { .. }
         | AirInstr::ImportedMethodRef { .. }
         | AirInstr::RefMakeSlot { .. }
-        | AirInstr::CatchException { .. } => {}
+        | AirInstr::CatchException { .. }
+        | AirInstr::EndTry => {}
         AirInstr::SlotGet { .. } => {}
         AirInstr::SlotSet { value, .. } => {
             used.insert(*value);

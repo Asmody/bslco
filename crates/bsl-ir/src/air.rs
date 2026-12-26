@@ -138,6 +138,9 @@ pub enum AirInstr {
     IteratorNext { value_dest: ValueId, done_dest: ValueId, iterator: ValueId },
     IteratorClose { iterator: ValueId },
     CatchException { dest: ValueId },
+    /// Normal exit from a `Попытка ... Исключение` handler: clears the
+    /// current caught exception.
+    EndTry,
 }
 
 #[derive(Debug, Clone, PartialEq)]

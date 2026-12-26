@@ -283,6 +283,17 @@ fn multidimensional_array_constructor_has_distinct_nested_arrays_and_copy() {
         rt.new_object("Массив", &[Value::int(2), Value::int(-4)]),
         2,
     );
+    assert_dimension_error(rt.new_object("Массив", &[Value::int(0)]), 1);
+    assert_dimension_error(
+        rt.new_object("Массив", &[Value::int(2), Value::int(0)]),
+        2,
+    );
+    assert_dimension_error(
+        rt.new_object("Массив", &[Value::int(0), Value::int(0)]),
+        1,
+    );
+    let zero_decimal = dec(&mut rt, "0.0");
+    assert_dimension_error(rt.new_object("Массив", &[zero_decimal]), 1);
     let fractional_dimension = dec(&mut rt, "2.5");
     assert_dimension_error(
         rt.new_object("Массив", &[fractional_dimension]),
@@ -417,7 +428,12 @@ fn type_values_aliases_script_and_uuid() {
         assert_type_of(&mut rt, uuid, "УникальныйИдентификатор");
         let bytes = uuid_bytes(&rt, uuid);
         assert!(seen.insert(bytes), "uuid bytes must be unique");
-        assert!(!text(&rt, uuid).is_empty());
+        let expected = format!(
+            "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+        );
+        assert_eq!(text(&rt, uuid), expected);
     }
     let first_uuid = rt.new_uuid();
     let second_uuid = rt.new_uuid();

@@ -108,6 +108,7 @@ pub enum BytecodeInstr {
     IteratorNext { value_dest: Reg, done_dest: Reg, iterator: Reg },
     IteratorClose { iterator: Reg },
     CatchException { dest: Reg },
+    EndTry,
     Jump { target: Pc },
     Branch { condition: Reg, then_pc: Pc, else_pc: Pc },
     Return { value: Option<Reg> },
@@ -262,6 +263,7 @@ fn encode_instr(instr: &AirInstr, constants: &mut Vec<AirConst>) -> BytecodeInst
         AirInstr::IteratorNext { value_dest, done_dest, iterator } => BytecodeInstr::IteratorNext { value_dest: *value_dest, done_dest: *done_dest, iterator: *iterator },
         AirInstr::IteratorClose { iterator } => BytecodeInstr::IteratorClose { iterator: *iterator },
         AirInstr::CatchException { dest } => BytecodeInstr::CatchException { dest: *dest },
+        AirInstr::EndTry => BytecodeInstr::EndTry,
     }
 }
 
@@ -479,6 +481,7 @@ fn validate_instr(
         BytecodeInstr::Raise { value } => {
             if let Some(value) = value { check_reg(*value, function, errors); }
         }
+        BytecodeInstr::EndTry => {}
         BytecodeInstr::Unreachable => {}
     }
 }
