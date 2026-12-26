@@ -150,6 +150,15 @@ pub(crate) fn canonical_type_name(name: &str) -> String {
         "script" | "сценарий" => "Сценарий".to_string(),
         "uuid" | "уникальныйидентификатор" => "УникальныйИдентификатор".to_string(),
         "jsonreader" | "чтениеjson" => "ЧтениеJSON".to_string(),
+        "valuelist" | "списокзначений" => "СписокЗначений".to_string(),
+        "valuelistelement" | "valuelistitem" | "listitem" | "элементсписказначений" => {
+            "ЭлементСпискаЗначений".to_string()
+        }
+        "typedescription" | "описаниетипов" => "ОписаниеТипов".to_string(),
+        "numberqualifiers" | "квалификаторычисла" => "КвалификаторыЧисла".to_string(),
+        "stringqualifiers" | "квалификаторыстроки" => "КвалификаторыСтроки".to_string(),
+        "datequalifiers" | "квалификаторыдаты" => "КвалификаторыДаты".to_string(),
+        "xmlwriter" | "записьxml" => "ЗаписьXML".to_string(),
         "object" | "объект" => "Объект".to_string(),
         "ref" | "ссылка" => "Ссылка".to_string(),
         _ => name.to_string(),
@@ -197,6 +206,13 @@ pub fn type_name(heap: &Heap, value: Value) -> String {
                 Ok(HeapObject::Uuid { .. }) => "УникальныйИдентификатор".to_string(),
                 Ok(HeapObject::JsonReader { .. }) => "ЧтениеJSON".to_string(),
                 Ok(HeapObject::ScriptInstance { type_name, .. }) => type_name.clone(),
+                Ok(HeapObject::ValueList(_)) => "СписокЗначений".to_string(),
+                Ok(HeapObject::ValueListItem(_)) => "ЭлементСпискаЗначений".to_string(),
+                Ok(HeapObject::TypeDescription(_)) => "ОписаниеТипов".to_string(),
+                Ok(HeapObject::NumberQualifiers(_)) => "КвалификаторыЧисла".to_string(),
+                Ok(HeapObject::StringQualifiers(_)) => "КвалификаторыСтроки".to_string(),
+                Ok(HeapObject::DateQualifiers(_)) => "КвалификаторыДаты".to_string(),
+                Ok(HeapObject::XmlWriter) => "ЗаписьXML".to_string(),
                 Ok(HeapObject::Decimal(_))
                 | Ok(HeapObject::String(_))
                 | Ok(HeapObject::Ref(_))
@@ -213,6 +229,17 @@ pub fn type_name(heap: &Heap, value: Value) -> String {
 /// Converts a value to its string representation for `Строка` and error
 /// messages. Empty date and `Undefined` produce an empty string.
 pub fn value_to_string(heap: &Heap, value: Value) -> Result<String, RuntimeError> {
+    value_to_string_at(heap, value, 0)
+}
+
+fn value_to_string_at(
+    heap: &Heap,
+    value: Value,
+    depth: usize,
+) -> Result<String, RuntimeError> {
+    if depth > 64 {
+        return Ok("...".to_string());
+    }
     match value.tag() {
         ValueTag::Undefined | ValueTag::Omitted => Ok(String::new()),
         ValueTag::Null => Ok("Null".to_string()),
@@ -246,6 +273,15 @@ pub fn value_to_string(heap: &Heap, value: Value) -> Result<String, RuntimeError
                 HeapObject::Uuid { bytes } => Ok(format_uuid(bytes)),
                 HeapObject::JsonReader { .. } => Ok("ЧтениеJSON".to_string()),
                 HeapObject::ScriptInstance { type_name, .. } => Ok(type_name.clone()),
+                HeapObject::ValueList(state) => value_list_to_string(heap, state, depth),
+                HeapObject::ValueListItem(item) => {
+                    value_list_item_to_string(heap, item, depth)
+                }
+                HeapObject::TypeDescription(_) => Ok("ОписаниеТипов".to_string()),
+                HeapObject::NumberQualifiers(_) => Ok("КвалификаторыЧисла".to_string()),
+                HeapObject::StringQualifiers(_) => Ok("КвалификаторыСтроки".to_string()),
+                HeapObject::DateQualifiers(_) => Ok("КвалификаторыДаты".to_string()),
+                HeapObject::XmlWriter => Ok("ЗаписьXML".to_string()),
                 HeapObject::Decimal(_)
                 | HeapObject::String(_)
                 | HeapObject::Ref(_)
@@ -256,6 +292,57 @@ pub fn value_to_string(heap: &Heap, value: Value) -> Result<String, RuntimeError
             }
         }
         ValueTag::Ref => Ok("Ссылка".to_string()),
+    }
+}
+
+fn value_list_to_string(
+    heap: &Heap,
+    state: &crate::heap::ValueListState,
+    depth: usize,
+) -> Result<String, RuntimeError> {
+    let mut parts = Vec::with_capacity(state.items.len());
+    for handle in &state.items {
+        if let Some(id) = handle.as_obj() {
+            match heap.get(id)? {
+                HeapObject::ValueListItem(item) => {
+                    parts.push(value_list_item_to_string(heap, item, depth + 1)?)
+                }
+                _ => parts.push(value_to_string_at(heap, *handle, depth + 1)?),
+            }
+        } else {
+            parts.push(value_to_string_at(heap, *handle, depth + 1)?);
+        }
+    }
+    Ok(parts.join("; "))
+}
+
+fn value_list_item_to_string(
+    heap: &Heap,
+    item: &crate::heap::ValueListItemState,
+    depth: usize,
+) -> Result<String, RuntimeError> {
+    if let Some(presentation) = presentation_text(heap, item.presentation, depth)? {
+        if !presentation.is_empty() {
+            return Ok(presentation);
+        }
+    }
+    match item.value.tag() {
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => {
+            Ok("<Пустое значение>".to_string())
+        }
+        _ => value_to_string_at(heap, item.value, depth + 1),
+    }
+}
+
+fn presentation_text(
+    heap: &Heap,
+    presentation: Value,
+    depth: usize,
+) -> Result<Option<String>, RuntimeError> {
+    match presentation.tag() {
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => Ok(None),
+        ValueTag::Str => Ok(Some(decode_string(heap, presentation)?)),
+        _ => Ok(Some(value_to_string_at(heap, presentation, depth + 1)?)),
     }
 }
 

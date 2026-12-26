@@ -222,6 +222,13 @@ fn standard_registry_covers_m3_matrix() {
         ("УникальныйИдентификатор", &[]),
         ("ЧтениеJSON", &[]),
         ("Файл", &[]),
+        ("СписокЗначений", &[]),
+        ("ЭлементСпискаЗначений", &[]),
+        ("ОписаниеТипов", &[]),
+        ("КвалификаторыЧисла", &[]),
+        ("КвалификаторыСтроки", &[]),
+        ("КвалификаторыДаты", &[]),
+        ("ЗаписьXML", &[]),
     ];
     for (name, aliases) in types.iter().copied() {
         for candidate in std::iter::once(name).chain(aliases.iter().copied()) {
@@ -233,7 +240,7 @@ fn standard_registry_covers_m3_matrix() {
         }
     }
 
-    for name in ["НаправлениеПоиска", "Ожидаем"] {
+    for name in ["НаправлениеПоиска", "НаправлениеСортировки", "Ожидаем"] {
         assert!(
             registry.find_global_property(name).is_some(),
             "global property {name} should be registered"

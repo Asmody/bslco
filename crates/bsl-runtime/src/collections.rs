@@ -1,7 +1,15 @@
+use std::cmp::Ordering;
+
+use crate::decimal::Decimal;
 use crate::error::RuntimeError;
-use crate::heap::{Heap, HeapObject};
+use crate::heap::{
+    DateQualifiersState, Heap, HeapObject, NumberQualifiersState, StringQualifiersState,
+    TypeDescriptionState, ValueListItemState, ValueListState,
+};
 use crate::ops::{
-    decode_string, index_to_i64, values_equal, zero_based_position,
+    canonical_type_name, decimal_from_value, decode_string, index_to_i64, parse_number_text,
+    type_name as value_type_name, value_to_string, values_equal, zero_based_position,
+    ParsedNumber,
 };
 use crate::runtime::Runtime;
 use crate::value::{ObjId, Value, ValueTag};
@@ -10,6 +18,13 @@ pub(crate) const READ_ONLY_COLLECTION_MESSAGE: &str =
     "Индексированное значение доступно только для чтения";
 pub(crate) const FIXED_MAP_MISSING_KEY_MESSAGE: &str =
     "Значение, соответствующее ключу, не задано";
+pub(crate) const INDEX_RANGE_MESSAGE: &str =
+    "Значение индекса выходит за пределы диапазона";
+pub(crate) const ELEMENT_NOT_IN_LIST_MESSAGE: &str =
+    "Элемент не принадлежит списку значений";
+pub(crate) const INVALID_ARGUMENT_TYPE_MESSAGE: &str = "Неверный тип аргумента";
+pub(crate) const SORT_DIRECTION_ASCENDING: i64 = 0;
+pub(crate) const SORT_DIRECTION_DESCENDING: i64 = 1;
 
 pub(crate) fn read_only_error() -> RuntimeError {
     RuntimeError::Bsl(READ_ONLY_COLLECTION_MESSAGE.to_string())
@@ -17,6 +32,26 @@ pub(crate) fn read_only_error() -> RuntimeError {
 
 pub(crate) fn fixed_map_missing_key_error() -> RuntimeError {
     RuntimeError::Bsl(FIXED_MAP_MISSING_KEY_MESSAGE.to_string())
+}
+
+pub(crate) fn index_range_error() -> RuntimeError {
+    RuntimeError::Bsl(INDEX_RANGE_MESSAGE.to_string())
+}
+
+pub(crate) fn element_not_in_list_error() -> RuntimeError {
+    RuntimeError::Bsl(ELEMENT_NOT_IN_LIST_MESSAGE.to_string())
+}
+
+pub(crate) fn invalid_argument_type_error() -> RuntimeError {
+    RuntimeError::Bsl(INVALID_ARGUMENT_TYPE_MESSAGE.to_string())
+}
+
+pub(crate) fn invalid_argument_value_error(index: usize) -> RuntimeError {
+    RuntimeError::Bsl(format!("Неверное значение аргумента номер {}", index + 1))
+}
+
+pub(crate) fn invalid_argument_type_number_error(index: usize) -> RuntimeError {
+    RuntimeError::Bsl(format!("Неверный тип аргумента номер {}", index + 1))
 }
 
 pub(crate) fn is_array_method(name: &str) -> bool {
@@ -662,4 +697,1547 @@ pub(crate) fn fill_properties(
         structure_set_field(heap, receiver_id, &key, value)?;
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// СписокЗначений / ЭлементСпискаЗначений
+// ---------------------------------------------------------------------------
+
+pub(crate) fn is_value_list_method(name: &str) -> bool {
+    matches!(
+        name.to_lowercase().as_str(),
+        "добавить"
+            | "вставить"
+            | "удалить"
+            | "сдвинуть"
+            | "сортироватьпозначению"
+            | "сортироватьпопредставлению"
+            | "найтипозначению"
+            | "индекс"
+            | "получить"
+            | "количество"
+            | "очистить"
+            | "выгрузитьзначения"
+            | "загрузитьзначения"
+    )
+}
+
+pub(crate) fn is_value_list_item_method(name: &str) -> bool {
+    matches!(name.to_lowercase().as_str(), "получитьидентификатор")
+}
+
+fn list_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a ValueListState, RuntimeError> {
+    match heap.get(id)? {
+        HeapObject::ValueList(state) => Ok(state),
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидался список значений".to_string(),
+        )),
+    }
+}
+
+fn list_state_mut<'a>(
+    heap: &'a mut Heap,
+    id: ObjId,
+) -> Result<&'a mut ValueListState, RuntimeError> {
+    match heap.get_mut(id)? {
+        HeapObject::ValueList(state) => Ok(state),
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидался список значений".to_string(),
+        )),
+    }
+}
+
+fn item_state<'a>(
+    heap: &'a Heap,
+    id: ObjId,
+) -> Result<&'a ValueListItemState, RuntimeError> {
+    match heap.get(id)? {
+        HeapObject::ValueListItem(item) => Ok(item),
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидался элемент списка значений".to_string(),
+        )),
+    }
+}
+
+fn item_state_mut<'a>(
+    heap: &'a mut Heap,
+    id: ObjId,
+) -> Result<&'a mut ValueListItemState, RuntimeError> {
+    match heap.get_mut(id)? {
+        HeapObject::ValueListItem(item) => Ok(item),
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидался элемент списка значений".to_string(),
+        )),
+    }
+}
+
+pub(crate) fn value_list_get_property(
+    heap: &Heap,
+    id: ObjId,
+    name: &str,
+) -> Result<Option<Value>, RuntimeError> {
+    let state = list_state(heap, id)?;
+    match name.to_lowercase().as_str() {
+        "типзначения" => Ok(Some(state.type_desc.unwrap_or(Value::undefined()))),
+        "доступныезначения" => Ok(Some(
+            state.available_values.unwrap_or(Value::undefined()),
+        )),
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn value_list_item_get_property(
+    heap: &Heap,
+    id: ObjId,
+    name: &str,
+) -> Result<Option<Value>, RuntimeError> {
+    let item = item_state(heap, id)?;
+    match name.to_lowercase().as_str() {
+        "значение" => Ok(Some(item.value)),
+        "представление" => Ok(Some(item.presentation)),
+        "пометка" => Ok(Some(Value::bool(item.mark))),
+        "картинка" => Ok(Some(item.picture)),
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn value_list_member_set(
+    runtime: &mut Runtime,
+    id: ObjId,
+    name: &str,
+    value: Value,
+) -> Result<(), RuntimeError> {
+    let value = runtime.deref_value(value)?;
+    match name.to_lowercase().as_str() {
+        "типзначения" => {
+            let normalized = if matches!(
+                value.tag(),
+                ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+            ) {
+                None
+            } else {
+                let valid = match value.as_obj() {
+                    Some(object_id) => matches!(
+                        runtime.heap.get(object_id)?,
+                        HeapObject::TypeDescription(_)
+                    ),
+                    None => false,
+                };
+                if !valid {
+                    return Err(invalid_argument_type_error());
+                }
+                Some(value)
+            };
+            list_state_mut(&mut runtime.heap, id)?.type_desc = normalized;
+            Ok(())
+        }
+        "доступныезначения" => {
+            let normalized = if matches!(
+                value.tag(),
+                ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+            ) {
+                None
+            } else {
+                Some(value)
+            };
+            list_state_mut(&mut runtime.heap, id)?.available_values = normalized;
+            Ok(())
+        }
+        _ => Err(RuntimeError::UnknownMember(name.to_string())),
+    }
+}
+
+pub(crate) fn value_list_item_member_set(
+    runtime: &mut Runtime,
+    id: ObjId,
+    name: &str,
+    value: Value,
+) -> Result<(), RuntimeError> {
+    let value = runtime.deref_value(value)?;
+    match name.to_lowercase().as_str() {
+        "значение" => {
+            item_state_mut(&mut runtime.heap, id)?.value = value;
+            Ok(())
+        }
+        "представление" => {
+            let normalized = if matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted) {
+                runtime.alloc_string("")
+            } else {
+                value
+            };
+            item_state_mut(&mut runtime.heap, id)?.presentation = normalized;
+            Ok(())
+        }
+        "пометка" => {
+            let flag = runtime.to_bool(value)?;
+            item_state_mut(&mut runtime.heap, id)?.mark = flag;
+            Ok(())
+        }
+        "картинка" => {
+            item_state_mut(&mut runtime.heap, id)?.picture = value;
+            Ok(())
+        }
+        _ => Err(RuntimeError::UnknownMember(name.to_string())),
+    }
+}
+
+pub(crate) fn alloc_value_list_item(
+    runtime: &mut Runtime,
+    owner: Option<ObjId>,
+    value: Value,
+    presentation: Option<Value>,
+    mark: bool,
+    picture: Value,
+    id: u64,
+) -> Result<Value, RuntimeError> {
+    let presentation = match presentation {
+        Some(value) if !matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted) => value,
+        _ => runtime.alloc_string(""),
+    };
+    let item_id = runtime.heap.alloc(HeapObject::ValueListItem(ValueListItemState {
+        value,
+        presentation,
+        mark,
+        picture,
+        id,
+        owner,
+    }));
+    Ok(Value::obj(item_id))
+}
+
+pub(crate) fn new_value_list_object(
+    runtime: &mut Runtime,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() > 1 {
+        return Err(RuntimeError::Bsl(
+            "Недопустимое количество аргументов конструктора СписокЗначений".to_string(),
+        ));
+    }
+    let mut type_desc = None;
+    if let Some(arg) = args.first().copied() {
+        let ignored = matches!(
+            arg.tag(),
+            ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+        );
+        if !ignored {
+            let valid = match arg.as_obj() {
+                Some(object_id) => matches!(
+                    runtime.heap.get(object_id)?,
+                    HeapObject::TypeDescription(_)
+                ),
+                None => false,
+            };
+            if !valid {
+                return Err(invalid_argument_type_error());
+            }
+            type_desc = Some(arg);
+        }
+    }
+    let id = runtime.heap.alloc(HeapObject::ValueList(ValueListState {
+        items: Vec::new(),
+        next_id: 0,
+        type_desc,
+        available_values: None,
+    }));
+    Ok(Value::obj(id))
+}
+
+pub(crate) fn new_value_list_item_object(
+    runtime: &mut Runtime,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() > 4 {
+        return Err(RuntimeError::Bsl(
+            "Недопустимое количество аргументов конструктора ЭлементСпискаЗначений".to_string(),
+        ));
+    }
+    let mut value = args.first().copied().unwrap_or(Value::undefined());
+    if value.tag() == ValueTag::Omitted {
+        value = Value::undefined();
+    }
+    let presentation = args.get(1).copied();
+    let mark = match args.get(2).copied() {
+        Some(arg) if !matches!(arg.tag(), ValueTag::Undefined | ValueTag::Omitted) => {
+            runtime.to_bool(arg)?
+        }
+        _ => false,
+    };
+    let mut picture = args.get(3).copied().unwrap_or(Value::undefined());
+    if picture.tag() == ValueTag::Omitted {
+        picture = Value::undefined();
+    }
+    alloc_value_list_item(runtime, None, value, presentation, mark, picture, 0)
+}
+
+fn item_value_of(heap: &Heap, item_handle: Value) -> Value {
+    if let Some(id) = item_handle.as_obj() {
+        if let Ok(HeapObject::ValueListItem(item)) = heap.get(id) {
+            return item.value;
+        }
+    }
+    Value::undefined()
+}
+
+fn item_presentation_of(heap: &Heap, item_handle: Value) -> Value {
+    if let Some(id) = item_handle.as_obj() {
+        if let Ok(HeapObject::ValueListItem(item)) = heap.get(id) {
+            return item.presentation;
+        }
+    }
+    Value::undefined()
+}
+
+fn parse_index_string(heap: &Heap, value: Value) -> Result<i64, RuntimeError> {
+    let raw = decode_string(heap, value)?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(invalid_argument_type_error());
+    }
+    trimmed
+        .parse::<i64>()
+        .map_err(|_| invalid_argument_type_error())
+}
+
+fn parse_index_value(
+    heap: &Heap,
+    value: Value,
+    allow_string: bool,
+) -> Result<i64, RuntimeError> {
+    match value.tag() {
+        ValueTag::Int => Ok(value.as_int().unwrap_or(0)),
+        ValueTag::Decimal => decimal_from_value(heap, value)?
+            .to_i64_exact()
+            .ok_or_else(invalid_argument_type_error),
+        ValueTag::Str if allow_string => parse_index_string(heap, value),
+        _ => Err(invalid_argument_type_error()),
+    }
+}
+
+pub(crate) fn value_list_index_get(
+    heap: &Heap,
+    id: ObjId,
+    index: Value,
+) -> Result<Value, RuntimeError> {
+    let numeric = parse_index_value(heap, index, true)?;
+    let items = &list_state(heap, id)?.items;
+    if numeric < 0 || numeric as u128 >= items.len() as u128 {
+        return Err(index_range_error());
+    }
+    Ok(items[numeric as usize])
+}
+
+fn resolve_list_position(
+    runtime: &Runtime,
+    list_id: ObjId,
+    arg: Value,
+) -> Result<usize, RuntimeError> {
+    let len = list_state(&runtime.heap, list_id)?.items.len();
+    match arg.tag() {
+        ValueTag::Obj => {
+            let object_id = arg.as_obj().ok_or_else(invalid_argument_type_error)?;
+            let owner = match runtime.heap.get(object_id)? {
+                HeapObject::ValueListItem(item) => Some(item.owner),
+                _ => None,
+            };
+            let Some(owner) = owner else {
+                return Err(invalid_argument_type_error());
+            };
+            if owner != Some(list_id) {
+                return Err(element_not_in_list_error());
+            }
+            let items = &list_state(&runtime.heap, list_id)?.items;
+            items
+                .iter()
+                .position(|value| *value == arg)
+                .ok_or_else(element_not_in_list_error)
+        }
+        ValueTag::Int | ValueTag::Decimal | ValueTag::Str => {
+            let numeric = parse_index_value(&runtime.heap, arg, true)?;
+            if numeric < 0 || numeric as u128 >= len as u128 {
+                return Err(index_range_error());
+            }
+            Ok(numeric as usize)
+        }
+        _ => Err(invalid_argument_type_error()),
+    }
+}
+
+fn parse_sort_direction(heap: &Heap, value: Value) -> Result<bool, RuntimeError> {
+    match value.tag() {
+        ValueTag::Int => match value.as_int().unwrap_or(0) {
+            SORT_DIRECTION_ASCENDING => Ok(false),
+            SORT_DIRECTION_DESCENDING => Ok(true),
+            _ => Err(invalid_argument_value_error(0)),
+        },
+        ValueTag::Decimal => {
+            let number = decimal_from_value(heap, value)?
+                .to_i64_exact()
+                .ok_or_else(|| invalid_argument_value_error(0))?;
+            match number {
+                SORT_DIRECTION_ASCENDING => Ok(false),
+                SORT_DIRECTION_DESCENDING => Ok(true),
+                _ => Err(invalid_argument_value_error(0)),
+            }
+        }
+        ValueTag::Str => {
+            let text = decode_string(heap, value)?.trim().to_lowercase();
+            match text.as_str() {
+                "возр" => Ok(false),
+                "убыв" => Ok(true),
+                _ => Err(invalid_argument_type_error()),
+            }
+        }
+        ValueTag::Undefined | ValueTag::Omitted => Ok(false),
+        _ => Err(invalid_argument_type_error()),
+    }
+}
+
+pub(crate) fn call_value_list_item_method(
+    runtime: &mut Runtime,
+    item_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let args = runtime.deref_args(args)?;
+    match name.to_lowercase().as_str() {
+        "получитьидентификатор" => {
+            expect_args(name, &args, 0)?;
+            let item = item_state(&runtime.heap, item_id)?;
+            Ok(Value::int(item.id as i64))
+        }
+        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
+    }
+}
+
+pub(crate) fn call_value_list_method(
+    runtime: &mut Runtime,
+    list_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let args = runtime.deref_args(args)?;
+    match name.to_lowercase().as_str() {
+        "добавить" => {
+            if args.len() > 4 {
+                return Err(RuntimeError::Bsl(
+                    "Слишком много фактических параметров".to_string(),
+                ));
+            }
+            let mut value = args.first().copied().unwrap_or(Value::undefined());
+            if value.tag() == ValueTag::Omitted {
+                value = Value::undefined();
+            }
+            let presentation = args.get(1).copied();
+            let mark = match args.get(2).copied() {
+                Some(arg) if !matches!(arg.tag(), ValueTag::Undefined | ValueTag::Omitted) => {
+                    runtime.to_bool(arg)?
+                }
+                _ => false,
+            };
+            let mut picture = args.get(3).copied().unwrap_or(Value::undefined());
+            if picture.tag() == ValueTag::Omitted {
+                picture = Value::undefined();
+            }
+            let (type_desc, available_values, next_id) = {
+                let state = list_state(&runtime.heap, list_id)?;
+                (state.type_desc, state.available_values, state.next_id)
+            };
+            let coerced = coerce_list_value(runtime, type_desc, available_values, value)?;
+            let item = alloc_value_list_item(
+                runtime,
+                Some(list_id),
+                coerced,
+                presentation,
+                mark,
+                picture,
+                next_id,
+            )?;
+            let state = list_state_mut(&mut runtime.heap, list_id)?;
+            state.next_id = next_id + 1;
+            state.items.push(item);
+            Ok(item)
+        }
+        "вставить" => {
+            if args.is_empty() {
+                return Err(RuntimeError::InsufficientArguments(name.to_string()));
+            }
+            if args.len() > 5 {
+                return Err(RuntimeError::Bsl(
+                    "Слишком много фактических параметров".to_string(),
+                ));
+            }
+            let index = parse_index_value(&runtime.heap, args[0], true)?;
+            let len = list_state(&runtime.heap, list_id)?.items.len();
+            if index < 0 || index as u128 > len as u128 {
+                return Err(index_range_error());
+            }
+            let position = index as usize;
+            let mut value = args.get(1).copied().unwrap_or(Value::undefined());
+            if value.tag() == ValueTag::Omitted {
+                value = Value::undefined();
+            }
+            let presentation = args.get(2).copied();
+            let mark = match args.get(3).copied() {
+                Some(arg) if !matches!(arg.tag(), ValueTag::Undefined | ValueTag::Omitted) => {
+                    runtime.to_bool(arg)?
+                }
+                _ => false,
+            };
+            let mut picture = args.get(4).copied().unwrap_or(Value::undefined());
+            if picture.tag() == ValueTag::Omitted {
+                picture = Value::undefined();
+            }
+            let (type_desc, available_values, next_id) = {
+                let state = list_state(&runtime.heap, list_id)?;
+                (state.type_desc, state.available_values, state.next_id)
+            };
+            let coerced = coerce_list_value(runtime, type_desc, available_values, value)?;
+            let item = alloc_value_list_item(
+                runtime,
+                Some(list_id),
+                coerced,
+                presentation,
+                mark,
+                picture,
+                next_id,
+            )?;
+            let state = list_state_mut(&mut runtime.heap, list_id)?;
+            state.next_id = next_id + 1;
+            state.items.insert(position, item);
+            Ok(item)
+        }
+        "удалить" => {
+            expect_args(name, &args, 1)?;
+            let position = resolve_list_position(runtime, list_id, args[0])?;
+            list_state_mut(&mut runtime.heap, list_id)?.items.remove(position);
+            Ok(Value::undefined())
+        }
+        "сдвинуть" => {
+            expect_args(name, &args, 2)?;
+            let source = resolve_list_position(runtime, list_id, args[0])?;
+            let offset = parse_index_value(&runtime.heap, args[1], true)?;
+            let len = list_state(&runtime.heap, list_id)?.items.len();
+            let target = source as i128 + offset as i128;
+            if target < 0 || target >= len as i128 {
+                return Err(invalid_argument_value_error(1));
+            }
+            let target = target as usize;
+            let state = list_state_mut(&mut runtime.heap, list_id)?;
+            let item = state.items.remove(source);
+            state.items.insert(target, item);
+            Ok(Value::undefined())
+        }
+        "сортироватьпозначению" => {
+            if args.len() > 1 {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "не более 1 аргумента",
+                    actual: args.len().to_string(),
+                });
+            }
+            let descending = match args.first().copied() {
+                Some(value) => parse_sort_direction(&runtime.heap, value)?,
+                None => false,
+            };
+            let mut items = list_state(&runtime.heap, list_id)?.items.clone();
+            {
+                let heap = &runtime.heap;
+                items.sort_by(|left, right| {
+                    let left_value = item_value_of(heap, *left);
+                    let right_value = item_value_of(heap, *right);
+                    let ordering = compare_sort_values(heap, left_value, right_value);
+                    if descending {
+                        ordering.reverse()
+                    } else {
+                        ordering
+                    }
+                });
+            }
+            list_state_mut(&mut runtime.heap, list_id)?.items = items;
+            Ok(Value::undefined())
+        }
+        "сортироватьпопредставлению" => {
+            if args.len() > 1 {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "не более 1 аргумента",
+                    actual: args.len().to_string(),
+                });
+            }
+            let descending = match args.first().copied() {
+                Some(value) => parse_sort_direction(&runtime.heap, value)?,
+                None => false,
+            };
+            let mut items = list_state(&runtime.heap, list_id)?.items.clone();
+            {
+                let heap = &runtime.heap;
+                items.sort_by(|left, right| {
+                    let left_text = presentation_sort_text(heap, item_presentation_of(heap, *left));
+                    let right_text =
+                        presentation_sort_text(heap, item_presentation_of(heap, *right));
+                    let ordering = compare_sort_strings(&left_text, &right_text);
+                    if descending {
+                        ordering.reverse()
+                    } else {
+                        ordering
+                    }
+                });
+            }
+            list_state_mut(&mut runtime.heap, list_id)?.items = items;
+            Ok(Value::undefined())
+        }
+        "найтипозначению" => {
+            expect_args(name, &args, 1)?;
+            let needle = args[0];
+            let items = list_state(&runtime.heap, list_id)?.items.clone();
+            for handle in items {
+                let value = item_value_of(&runtime.heap, handle);
+                if values_equal(&runtime.heap, value, needle)? {
+                    return Ok(handle);
+                }
+            }
+            Ok(Value::undefined())
+        }
+        "индекс" => {
+            expect_args(name, &args, 1)?;
+            let target = args[0];
+            let items = &list_state(&runtime.heap, list_id)?.items;
+            if target.tag() != ValueTag::Obj {
+                return Ok(Value::int(-1));
+            }
+            let position = items
+                .iter()
+                .position(|value| *value == target)
+                .map(|position| position as i64)
+                .unwrap_or(-1);
+            Ok(Value::int(position))
+        }
+        "получить" => {
+            expect_args(name, &args, 1)?;
+            value_list_index_get(&runtime.heap, list_id, args[0])
+        }
+        "количество" => {
+            expect_args(name, &args, 0)?;
+            let len = list_state(&runtime.heap, list_id)?.items.len();
+            Ok(Value::int(len as i64))
+        }
+        "очистить" => {
+            expect_args(name, &args, 0)?;
+            list_state_mut(&mut runtime.heap, list_id)?
+                .items
+                .clear();
+            Ok(Value::undefined())
+        }
+        "выгрузитьзначения" => {
+            expect_args(name, &args, 0)?;
+            let items = list_state(&runtime.heap, list_id)?.items.clone();
+            let mut values = Vec::with_capacity(items.len());
+            for handle in items {
+                values.push(item_value_of(&runtime.heap, handle));
+            }
+            Ok(runtime.alloc_array(values))
+        }
+        "загрузитьзначения" => {
+            expect_args(name, &args, 1)?;
+            let source = args[0];
+            let values = if source.tag() == ValueTag::Obj {
+                let object_id = source.as_obj().ok_or(RuntimeError::InvalidHandle)?;
+                match runtime.heap.get(object_id)? {
+                    HeapObject::Array(items) | HeapObject::FixedArray(items) => items.clone(),
+                    _ => return Err(invalid_argument_type_error()),
+                }
+            } else {
+                return Err(invalid_argument_type_error());
+            };
+            let (type_desc, available_values, next_id) = {
+                let state = list_state(&runtime.heap, list_id)?;
+                (state.type_desc, state.available_values, state.next_id)
+            };
+            let mut new_items = Vec::with_capacity(values.len());
+            let mut next = next_id;
+            for value in values {
+                let coerced = coerce_list_value(runtime, type_desc, available_values, value)?;
+                let item =
+                    alloc_value_list_item(runtime, Some(list_id), coerced, None, false, Value::undefined(), next)?;
+                new_items.push(item);
+                next += 1;
+            }
+            let state = list_state_mut(&mut runtime.heap, list_id)?;
+            state.items = new_items;
+            state.next_id = next;
+            Ok(Value::undefined())
+        }
+        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ОписаниеТипов / квалификаторы и приведение значений
+// ---------------------------------------------------------------------------
+
+pub(crate) fn alloc_number_qualifiers(
+    runtime: &mut Runtime,
+    state: NumberQualifiersState,
+) -> Value {
+    let id = runtime.heap.alloc(HeapObject::NumberQualifiers(state));
+    Value::obj(id)
+}
+
+pub(crate) fn alloc_string_qualifiers(
+    runtime: &mut Runtime,
+    state: StringQualifiersState,
+) -> Value {
+    let id = runtime.heap.alloc(HeapObject::StringQualifiers(state));
+    Value::obj(id)
+}
+
+pub(crate) fn alloc_date_qualifiers(runtime: &mut Runtime, state: DateQualifiersState) -> Value {
+    let id = runtime.heap.alloc(HeapObject::DateQualifiers(state));
+    Value::obj(id)
+}
+
+fn qualifier_number_arg(
+    heap: &Heap,
+    value: Value,
+    index: usize,
+) -> Result<i64, RuntimeError> {
+    match value.tag() {
+        ValueTag::Int => Ok(value.as_int().unwrap_or(0)),
+        ValueTag::Decimal => decimal_from_value(heap, value)?
+            .to_i64_exact()
+            .ok_or_else(|| invalid_argument_value_error(index)),
+        ValueTag::Bool => Ok(if value.as_bool().unwrap_or(false) { 1 } else { 0 }),
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => Ok(0),
+        _ => Err(invalid_argument_type_number_error(index)),
+    }
+}
+
+pub(crate) fn new_number_qualifiers(
+    runtime: &mut Runtime,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let mut digits = 0u32;
+    let mut fraction = 0u32;
+    let mut sign = 0i64;
+    for (index, arg) in args.iter().copied().enumerate() {
+        if matches!(
+            arg.tag(),
+            ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+        ) {
+            continue;
+        }
+        let number = qualifier_number_arg(&runtime.heap, arg, index)?;
+        match index {
+            0 => digits = number.max(0) as u32,
+            1 => fraction = number.max(0) as u32,
+            2 => sign = number,
+            _ => {}
+        }
+    }
+    Ok(alloc_number_qualifiers(
+        runtime,
+        NumberQualifiersState {
+            digits,
+            fraction,
+            sign,
+        },
+    ))
+}
+
+pub(crate) fn new_string_qualifiers(
+    runtime: &mut Runtime,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let mut length = 0u32;
+    let mut length_mode = 0i64;
+    for (index, arg) in args.iter().copied().enumerate() {
+        if matches!(
+            arg.tag(),
+            ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+        ) {
+            continue;
+        }
+        let number = qualifier_number_arg(&runtime.heap, arg, index)?;
+        match index {
+            0 => length = number.max(0) as u32,
+            1 => length_mode = number,
+            _ => {}
+        }
+    }
+    Ok(alloc_string_qualifiers(
+        runtime,
+        StringQualifiersState {
+            length,
+            length_mode,
+        },
+    ))
+}
+
+pub(crate) fn new_date_qualifiers(
+    runtime: &mut Runtime,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let mut mode = 0i64;
+    for (index, arg) in args.iter().copied().enumerate() {
+        if matches!(
+            arg.tag(),
+            ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+        ) {
+            continue;
+        }
+        let number = qualifier_number_arg(&runtime.heap, arg, index)?;
+        if index == 0 {
+            mode = number;
+        }
+    }
+    Ok(alloc_date_qualifiers(runtime, DateQualifiersState { mode }))
+}
+
+fn push_unique_type(types: &mut Vec<String>, name: &str) {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let candidate = canonical_type_name(trimmed);
+    let lower = candidate.to_lowercase();
+    if !types.iter().any(|existing| existing.to_lowercase() == lower) {
+        types.push(candidate);
+    }
+}
+
+fn parse_type_list(types: &mut Vec<String>, text: &str) {
+    for segment in text.split(',') {
+        let trimmed = segment.trim();
+        if !trimmed.is_empty() {
+            push_unique_type(types, trimmed);
+        }
+    }
+}
+
+fn add_type_value(heap: &Heap, types: &mut Vec<String>, value: Value) {
+    match value.tag() {
+        ValueTag::Str => {
+            if let Ok(text) = decode_string(heap, value) {
+                parse_type_list(types, &text);
+            }
+        }
+        ValueTag::Obj => {
+            if let Some(object_id) = value.as_obj() {
+                if let Ok(HeapObject::Type { name }) = heap.get(object_id) {
+                    push_unique_type(types, name);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn new_type_description(
+    runtime: &mut Runtime,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    enum TypeArg {
+        Number,
+        String,
+        Date,
+        Description(Vec<String>),
+        ArrayTypes(Vec<Value>),
+        TypeName(String),
+        Other,
+    }
+    let mut types: Vec<String> = Vec::new();
+    let mut number_qualifiers = None;
+    let mut string_qualifiers = None;
+    let mut date_qualifiers = None;
+    for (index, arg) in args.iter().copied().enumerate() {
+        match arg.tag() {
+            ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => continue,
+            ValueTag::Str => {
+                let text = decode_string(&runtime.heap, arg)?;
+                parse_type_list(&mut types, &text);
+            }
+            ValueTag::Obj => {
+                let Some(object_id) = arg.as_obj() else {
+                    return Err(invalid_argument_type_number_error(index));
+                };
+                let kind = match runtime.heap.get(object_id)? {
+                    HeapObject::NumberQualifiers(_) => TypeArg::Number,
+                    HeapObject::StringQualifiers(_) => TypeArg::String,
+                    HeapObject::DateQualifiers(_) => TypeArg::Date,
+                    HeapObject::TypeDescription(state) => {
+                        TypeArg::Description(state.types.clone())
+                    }
+                    HeapObject::Array(items) | HeapObject::FixedArray(items) => {
+                        TypeArg::ArrayTypes(items.clone())
+                    }
+                    HeapObject::Type { name } => TypeArg::TypeName(name.clone()),
+                    _ => TypeArg::Other,
+                };
+                match kind {
+                    TypeArg::Number => number_qualifiers = Some(arg),
+                    TypeArg::String => string_qualifiers = Some(arg),
+                    TypeArg::Date => date_qualifiers = Some(arg),
+                    TypeArg::Description(existing) => {
+                        for name in existing {
+                            push_unique_type(&mut types, &name);
+                        }
+                    }
+                    TypeArg::ArrayTypes(items) => {
+                        for item in items {
+                            add_type_value(&runtime.heap, &mut types, item);
+                        }
+                    }
+                    TypeArg::TypeName(name) => push_unique_type(&mut types, &name),
+                    TypeArg::Other => return Err(invalid_argument_type_number_error(index)),
+                }
+            }
+            _ => return Err(invalid_argument_type_number_error(index)),
+        }
+    }
+    let number_qualifiers = match number_qualifiers {
+        Some(value) => value,
+        None => alloc_number_qualifiers(
+            runtime,
+            NumberQualifiersState {
+                digits: 0,
+                fraction: 0,
+                sign: 0,
+            },
+        ),
+    };
+    let string_qualifiers = match string_qualifiers {
+        Some(value) => value,
+        None => alloc_string_qualifiers(
+            runtime,
+            StringQualifiersState {
+                length: 0,
+                length_mode: 0,
+            },
+        ),
+    };
+    let date_qualifiers = match date_qualifiers {
+        Some(value) => value,
+        None => alloc_date_qualifiers(runtime, DateQualifiersState { mode: 0 }),
+    };
+    let id = runtime.heap.alloc(HeapObject::TypeDescription(TypeDescriptionState {
+        types,
+        number_qualifiers,
+        string_qualifiers,
+        date_qualifiers,
+    }));
+    Ok(Value::obj(id))
+}
+
+pub(crate) fn type_description_get_property(
+    heap: &Heap,
+    id: ObjId,
+    name: &str,
+) -> Result<Option<Value>, RuntimeError> {
+    match heap.get(id)? {
+        HeapObject::TypeDescription(state) => match name.to_lowercase().as_str() {
+            "квалификаторычисла" => Ok(Some(state.number_qualifiers)),
+            "квалификаторыстроки" => Ok(Some(state.string_qualifiers)),
+            "квалификаторыдаты" => Ok(Some(state.date_qualifiers)),
+            _ => Ok(None),
+        },
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидалось описание типов".to_string(),
+        )),
+    }
+}
+
+pub(crate) fn number_qualifiers_get_property(
+    heap: &Heap,
+    id: ObjId,
+    name: &str,
+) -> Result<Option<Value>, RuntimeError> {
+    match heap.get(id)? {
+        HeapObject::NumberQualifiers(state) => match name.to_lowercase().as_str() {
+            "допустимыйзнак" => Ok(Some(Value::int(state.sign))),
+            "разрядность" => Ok(Some(Value::int(state.digits as i64))),
+            "разрядностьдробнойчасти" => Ok(Some(Value::int(state.fraction as i64))),
+            _ => Ok(None),
+        },
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидались квалификаторы числа".to_string(),
+        )),
+    }
+}
+
+pub(crate) fn string_qualifiers_get_property(
+    heap: &Heap,
+    id: ObjId,
+    name: &str,
+) -> Result<Option<Value>, RuntimeError> {
+    match heap.get(id)? {
+        HeapObject::StringQualifiers(state) => match name.to_lowercase().as_str() {
+            "длина" => Ok(Some(Value::int(state.length as i64))),
+            "допустимаядлина" => Ok(Some(Value::int(state.length_mode))),
+            _ => Ok(None),
+        },
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидались квалификаторы строки".to_string(),
+        )),
+    }
+}
+
+pub(crate) fn date_qualifiers_get_property(
+    heap: &Heap,
+    id: ObjId,
+    name: &str,
+) -> Result<Option<Value>, RuntimeError> {
+    match heap.get(id)? {
+        HeapObject::DateQualifiers(state) => match name.to_lowercase().as_str() {
+            "частидаты" => Ok(Some(Value::int(state.mode))),
+            _ => Ok(None),
+        },
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидались квалификаторы даты".to_string(),
+        )),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct NumberQualifiersData {
+    digits: u32,
+    fraction: u32,
+    allow_negative: bool,
+}
+
+#[derive(Clone, Copy)]
+struct StringQualifiersData {
+    length: u32,
+    fixed: bool,
+}
+
+#[derive(Clone, Copy)]
+struct DateQualifiersData {
+    mode: i64,
+}
+
+#[derive(Clone)]
+struct TypeDescriptionData {
+    types: Vec<String>,
+    number: NumberQualifiersData,
+    string: StringQualifiersData,
+    date: DateQualifiersData,
+}
+
+impl Default for NumberQualifiersData {
+    fn default() -> Self {
+        Self {
+            digits: 0,
+            fraction: 0,
+            allow_negative: true,
+        }
+    }
+}
+
+impl Default for StringQualifiersData {
+    fn default() -> Self {
+        Self {
+            length: 0,
+            fixed: false,
+        }
+    }
+}
+
+impl Default for DateQualifiersData {
+    fn default() -> Self {
+        Self { mode: 0 }
+    }
+}
+
+fn read_number_qualifiers(heap: &Heap, value: Value) -> NumberQualifiersData {
+    if let Some(object_id) = value.as_obj() {
+        if let Ok(HeapObject::NumberQualifiers(state)) = heap.get(object_id) {
+            return NumberQualifiersData {
+                digits: state.digits,
+                fraction: state.fraction,
+                allow_negative: state.sign != 1,
+            };
+        }
+    }
+    NumberQualifiersData::default()
+}
+
+fn read_string_qualifiers(heap: &Heap, value: Value) -> StringQualifiersData {
+    if let Some(object_id) = value.as_obj() {
+        if let Ok(HeapObject::StringQualifiers(state)) = heap.get(object_id) {
+            return StringQualifiersData {
+                length: state.length,
+                fixed: state.length_mode != 0,
+            };
+        }
+    }
+    StringQualifiersData::default()
+}
+
+fn read_date_qualifiers(heap: &Heap, value: Value) -> DateQualifiersData {
+    if let Some(object_id) = value.as_obj() {
+        if let Ok(HeapObject::DateQualifiers(state)) = heap.get(object_id) {
+            return DateQualifiersData { mode: state.mode };
+        }
+    }
+    DateQualifiersData::default()
+}
+
+fn read_type_description(heap: &Heap, value: Value) -> Option<TypeDescriptionData> {
+    let object_id = value.as_obj()?;
+    let state = match heap.get(object_id).ok()? {
+        HeapObject::TypeDescription(state) => state,
+        _ => return None,
+    };
+    Some(TypeDescriptionData {
+        types: state.types.clone(),
+        number: read_number_qualifiers(heap, state.number_qualifiers),
+        string: read_string_qualifiers(heap, state.string_qualifiers),
+        date: read_date_qualifiers(heap, state.date_qualifiers),
+    })
+}
+
+fn allowed_values_snapshot(heap: &Heap, value: Value) -> Result<Vec<Value>, RuntimeError> {
+    if value.tag() != ValueTag::Obj {
+        return Ok(Vec::new());
+    }
+    let Some(object_id) = value.as_obj() else {
+        return Ok(Vec::new());
+    };
+    match heap.get(object_id)? {
+        HeapObject::ValueList(state) => {
+            let mut out = Vec::with_capacity(state.items.len());
+            for handle in &state.items {
+                out.push(item_value_of(heap, *handle));
+            }
+            Ok(out)
+        }
+        HeapObject::Array(items) | HeapObject::FixedArray(items) => Ok(items.clone()),
+        _ => Ok(Vec::new()),
+    }
+}
+
+fn coerce_number_from_value(runtime: &Runtime, value: Value) -> Decimal {
+    match value.tag() {
+        ValueTag::Int => Decimal::from_i64(value.as_int().unwrap_or(0)),
+        ValueTag::Decimal => {
+            decimal_from_value(&runtime.heap, value).unwrap_or(Decimal::from_i64(0))
+        }
+        ValueTag::Str => {
+            let text = decode_string(&runtime.heap, value).unwrap_or_default();
+            match parse_number_text(text.trim()) {
+                Ok(ParsedNumber::Int(number)) => Decimal::from_i64(number),
+                Ok(ParsedNumber::Decimal(decimal)) => decimal,
+                Err(_) => Decimal::from_i64(0),
+            }
+        }
+        ValueTag::Bool => Decimal::from_i64(if value.as_bool().unwrap_or(false) { 1 } else { 0 }),
+        _ => Decimal::from_i64(0),
+    }
+}
+
+fn pow10_i128(exp: u32) -> Option<i128> {
+    if exp > 38 {
+        return None;
+    }
+    let mut value: i128 = 1;
+    for _ in 0..exp {
+        value = value.checked_mul(10)?;
+    }
+    Some(value)
+}
+
+fn decimal_to_value(runtime: &mut Runtime, decimal: Decimal) -> Result<Value, RuntimeError> {
+    if decimal.scale() == 0 {
+        if let Some(number) = decimal.to_i64_exact() {
+            return Ok(Value::int(number));
+        }
+    }
+    Ok(runtime.alloc_decimal(decimal))
+}
+
+fn apply_number_qualifiers(
+    runtime: &mut Runtime,
+    decimal: Decimal,
+    qualifiers: &NumberQualifiersData,
+) -> Result<Value, RuntimeError> {
+    let mut mantissa = decimal.mantissa();
+    if !qualifiers.allow_negative && mantissa < 0 {
+        return Ok(Value::int(0));
+    }
+    if qualifiers.digits == 0 && qualifiers.fraction == 0 {
+        return decimal_to_value(runtime, decimal);
+    }
+    let target_scale = qualifiers.fraction.min(28);
+    let mut scale = decimal.scale() as u32;
+    if scale > target_scale {
+        let drop = scale - target_scale;
+        let divisor = pow10_i128(drop).unwrap_or(i128::MAX);
+        let negative = mantissa < 0;
+        let magnitude = mantissa.unsigned_abs();
+        let divisor_u = divisor as u128;
+        let mut quotient = magnitude / divisor_u;
+        let remainder = magnitude % divisor_u;
+        if remainder.saturating_mul(2) >= divisor_u {
+            quotient = quotient.saturating_add(1);
+        }
+        mantissa = if negative {
+            -(quotient.min(i128::MAX as u128) as i128)
+        } else {
+            quotient.min(i128::MAX as u128) as i128
+        };
+        scale = target_scale;
+    } else if scale < target_scale {
+        if let Some(factor) = pow10_i128(target_scale - scale) {
+            mantissa = mantissa.checked_mul(factor).unwrap_or(if mantissa < 0 {
+                i128::MIN + 1
+            } else {
+                i128::MAX
+            });
+        }
+        scale = target_scale;
+    }
+    if qualifiers.digits > 0 {
+        if let Some(max_mantissa) = pow10_i128(qualifiers.digits).and_then(|value| value.checked_sub(1))
+        {
+            if mantissa > max_mantissa {
+                mantissa = max_mantissa;
+            } else if mantissa < -max_mantissa {
+                mantissa = -max_mantissa;
+            }
+        }
+    }
+    let decimal = Decimal::from_parts(mantissa, scale as u8)?;
+    decimal_to_value(runtime, decimal)
+}
+
+fn apply_string_qualifiers(
+    runtime: &mut Runtime,
+    value: Value,
+    qualifiers: &StringQualifiersData,
+) -> Result<Value, RuntimeError> {
+    let text = match value.tag() {
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => String::new(),
+        ValueTag::Str => decode_string(&runtime.heap, value)?,
+        _ => value_to_string(&runtime.heap, value)?,
+    };
+    if qualifiers.length > 0 {
+        let mut units = crate::encode_utf16(&text);
+        let limit = qualifiers.length as usize;
+        if units.len() > limit {
+            units.truncate(limit);
+        } else if qualifiers.fixed && units.len() < limit {
+            units.resize(limit, b' ' as u16);
+        }
+        return Ok(runtime.alloc_string_utf16(units));
+    }
+    if value.tag() == ValueTag::Str {
+        Ok(value)
+    } else {
+        Ok(runtime.alloc_string(&text))
+    }
+}
+
+fn coerce_bool_value(runtime: &Runtime, value: Value) -> Result<Value, RuntimeError> {
+    match value.tag() {
+        ValueTag::Bool => Ok(value),
+        ValueTag::Int => Ok(Value::bool(value.as_int().unwrap_or(0) != 0)),
+        ValueTag::Decimal => {
+            let decimal = decimal_from_value(&runtime.heap, value)?;
+            Ok(Value::bool(!decimal.is_zero()))
+        }
+        ValueTag::Str => {
+            let text = decode_string(&runtime.heap, value)?.trim().to_lowercase();
+            let flag = matches!(text.as_str(), "истина" | "true" | "да");
+            Ok(Value::bool(flag))
+        }
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => Ok(Value::bool(false)),
+        _ => Ok(Value::bool(false)),
+    }
+}
+
+fn type_matches(descriptor_type: &str, value: Value, label: &str) -> bool {
+    match descriptor_type.to_lowercase().as_str() {
+        "число" => matches!(value.tag(), ValueTag::Int | ValueTag::Decimal),
+        "строка" => value.tag() == ValueTag::Str,
+        "булево" => value.tag() == ValueTag::Bool,
+        "дата" => matches!(value.tag(), ValueTag::Date | ValueTag::EmptyDate),
+        "неопределено" => matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted),
+        "null" => value.tag() == ValueTag::Null,
+        other => {
+            other == label.to_lowercase()
+                || canonical_type_name(descriptor_type).to_lowercase() == label.to_lowercase()
+        }
+    }
+}
+
+fn coerce_to_target_type(
+    runtime: &mut Runtime,
+    target: &str,
+    value: Value,
+    description: &TypeDescriptionData,
+) -> Result<Value, RuntimeError> {
+    match target.to_lowercase().as_str() {
+        "число" => {
+            let decimal = coerce_number_from_value(runtime, value);
+            apply_number_qualifiers(runtime, decimal, &description.number)
+        }
+        "строка" => apply_string_qualifiers(runtime, value, &description.string),
+        "булево" => coerce_bool_value(runtime, value),
+        "дата" => {
+            let _parts = description.date.mode;
+            match value.tag() {
+                ValueTag::Date | ValueTag::EmptyDate => Ok(value),
+                ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => {
+                    Ok(Value::empty_date())
+                }
+                _ => Ok(value),
+            }
+        }
+        "неопределено" => Ok(Value::undefined()),
+        "null" => Ok(Value::null()),
+        _ => Ok(value),
+    }
+}
+
+fn apply_qualifiers_for_type(
+    runtime: &mut Runtime,
+    target: &str,
+    value: Value,
+    description: &TypeDescriptionData,
+) -> Result<Value, RuntimeError> {
+    match target.to_lowercase().as_str() {
+        "число" => {
+            let decimal = coerce_number_from_value(runtime, value);
+            apply_number_qualifiers(runtime, decimal, &description.number)
+        }
+        "строка" => apply_string_qualifiers(runtime, value, &description.string),
+        _ => Ok(value),
+    }
+}
+
+fn coerce_to_description(
+    runtime: &mut Runtime,
+    description: &TypeDescriptionData,
+    value: Value,
+) -> Result<Value, RuntimeError> {
+    if description.types.is_empty() {
+        return Ok(value);
+    }
+    let label = value_type_name(&runtime.heap, value);
+    let matching = description
+        .types
+        .iter()
+        .find(|descriptor_type| type_matches(descriptor_type, value, &label));
+    if let Some(target) = matching {
+        return apply_qualifiers_for_type(runtime, target, value, description);
+    }
+    let undefined_like = matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted);
+    let is_null = value.tag() == ValueTag::Null;
+    if undefined_like || is_null {
+        if description.types.len() == 1 {
+            return coerce_to_target_type(runtime, &description.types[0], value, description);
+        }
+        return Ok(value);
+    }
+    if description.types.len() == 1 {
+        return coerce_to_target_type(runtime, &description.types[0], value, description);
+    }
+    coerce_to_target_type(runtime, &description.types[0], value, description)
+}
+
+fn default_for_description(
+    runtime: &mut Runtime,
+    description: &TypeDescriptionData,
+) -> Result<Value, RuntimeError> {
+    if description.types.len() == 1 {
+        coerce_to_target_type(
+            runtime,
+            &description.types[0],
+            Value::undefined(),
+            description,
+        )
+    } else {
+        Ok(Value::undefined())
+    }
+}
+
+pub(crate) fn coerce_list_value(
+    runtime: &mut Runtime,
+    type_desc: Option<Value>,
+    available_values: Option<Value>,
+    value: Value,
+) -> Result<Value, RuntimeError> {
+    let description = type_desc.and_then(|value| read_type_description(&runtime.heap, value));
+    let mut result = match &description {
+        Some(description) => coerce_to_description(runtime, description, value)?,
+        None => value,
+    };
+    if let Some(allowed) = available_values {
+        if !matches!(
+            allowed.tag(),
+            ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+        ) {
+            let allowed_values = allowed_values_snapshot(&runtime.heap, allowed)?;
+            let found = allowed_values
+                .iter()
+                .any(|candidate| values_equal(&runtime.heap, result, *candidate).unwrap_or(false));
+            if !found {
+                result = match &description {
+                    Some(description) => default_for_description(runtime, description)?,
+                    None => Value::undefined(),
+                };
+            }
+        }
+    }
+    Ok(result)
+}
+
+// ---------------------------------------------------------------------------
+// Sorting helpers (shared by lists and later collections)
+// ---------------------------------------------------------------------------
+
+fn normalize_fullwidth(character: char) -> char {
+    let code = character as u32;
+    if (0xFF21..=0xFF3A).contains(&code) {
+        char::from_u32(code - 0xFF21 + 0x41).unwrap_or(character)
+    } else if (0xFF41..=0xFF5A).contains(&code) {
+        char::from_u32(code - 0xFF41 + 0x61).unwrap_or(character)
+    } else {
+        character
+    }
+}
+
+fn char_primary_weight(character: char) -> (u8, u32) {
+    let normalized = normalize_fullwidth(character);
+    let mapped = match normalized {
+        'ё' | 'Ё' => 'е',
+        _ => normalized,
+    };
+    let lower = mapped.to_lowercase().next().unwrap_or(mapped);
+    let category = if lower.is_ascii_digit() {
+        1
+    } else if lower.is_ascii_alphabetic() {
+        2
+    } else if ('\u{0370}'..='\u{03FF}').contains(&lower) {
+        3
+    } else if ('\u{0400}'..='\u{04FF}').contains(&lower) {
+        4
+    } else if lower.is_alphanumeric() {
+        5
+    } else {
+        0
+    };
+    (category, lower as u32)
+}
+
+pub(crate) fn compare_sort_strings(left: &str, right: &str) -> Ordering {
+    let mut left_chars = left.chars();
+    let mut right_chars = right.chars();
+    loop {
+        match (left_chars.next(), right_chars.next()) {
+            (None, None) => break,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(left_char), Some(right_char)) => {
+                let left_weight = char_primary_weight(left_char);
+                let right_weight = char_primary_weight(right_char);
+                if left_weight != right_weight {
+                    return left_weight.cmp(&right_weight);
+                }
+            }
+        }
+    }
+    left.chars().cmp(right.chars())
+}
+
+fn string_value_text(heap: &Heap, value: Value) -> String {
+    match value.tag() {
+        ValueTag::Str => decode_string(heap, value).unwrap_or_default(),
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => String::new(),
+        _ => value_to_string(heap, value).unwrap_or_default(),
+    }
+}
+
+fn presentation_sort_text(heap: &Heap, presentation: Value) -> String {
+    string_value_text(heap, presentation)
+}
+
+fn value_sort_rank(heap: &Heap, value: Value) -> u8 {
+    match value.tag() {
+        ValueTag::Undefined | ValueTag::Omitted => 0,
+        ValueTag::Null => 1,
+        ValueTag::Bool => 2,
+        ValueTag::Int | ValueTag::Decimal => 3,
+        ValueTag::Date | ValueTag::EmptyDate => 4,
+        ValueTag::Str => 5,
+        ValueTag::Obj => {
+            if let Some(object_id) = value.as_obj() {
+                if matches!(heap.get(object_id), Ok(HeapObject::Type { .. })) {
+                    7
+                } else {
+                    6
+                }
+            } else {
+                6
+            }
+        }
+        ValueTag::Ref => 8,
+    }
+}
+
+pub(crate) fn compare_sort_values(heap: &Heap, left: Value, right: Value) -> Ordering {
+    let left_rank = value_sort_rank(heap, left);
+    let right_rank = value_sort_rank(heap, right);
+    if left_rank != right_rank {
+        return left_rank.cmp(&right_rank);
+    }
+    match left_rank {
+        0 | 1 | 8 => Ordering::Equal,
+        2 => left
+            .as_bool()
+            .unwrap_or(false)
+            .cmp(&right.as_bool().unwrap_or(false)),
+        3 => {
+            if let (Some(left_int), Some(right_int)) = (left.as_int(), right.as_int()) {
+                return left_int.cmp(&right_int);
+            }
+            let left_decimal = decimal_from_value(heap, left).unwrap_or(Decimal::from_i64(0));
+            let right_decimal = decimal_from_value(heap, right).unwrap_or(Decimal::from_i64(0));
+            left_decimal.cmp(&right_decimal)
+        }
+        4 => {
+            let left_key = match left.tag() {
+                ValueTag::EmptyDate => (0u8, 0i64),
+                ValueTag::Date => (1u8, left.as_date().unwrap_or(0)),
+                _ => (1, 0),
+            };
+            let right_key = match right.tag() {
+                ValueTag::EmptyDate => (0u8, 0i64),
+                ValueTag::Date => (1u8, right.as_date().unwrap_or(0)),
+                _ => (1, 0),
+            };
+            left_key.cmp(&right_key)
+        }
+        5 => {
+            let left_text = string_value_text(heap, left);
+            let right_text = string_value_text(heap, right);
+            compare_sort_strings(&left_text, &right_text)
+        }
+        6 => {
+            let left_label = value_type_name(heap, left);
+            let right_label = value_type_name(heap, right);
+            compare_sort_strings(&left_label, &right_label)
+        }
+        7 => {
+            let left_name = match left.as_obj().and_then(|id| heap.get(id).ok()) {
+                Some(HeapObject::Type { name }) => canonical_type_name(name),
+                _ => String::new(),
+            };
+            let right_name = match right.as_obj().and_then(|id| heap.get(id).ok()) {
+                Some(HeapObject::Type { name }) => canonical_type_name(name),
+                _ => String::new(),
+            };
+            compare_sort_strings(&left_name, &right_name)
+        }
+        _ => Ordering::Equal,
+    }
 }

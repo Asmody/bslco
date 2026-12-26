@@ -25,6 +25,50 @@ pub struct IteratorState {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct ValueListItemState {
+    pub value: Value,
+    pub presentation: Value,
+    pub mark: bool,
+    pub picture: Value,
+    pub id: u64,
+    pub owner: Option<ObjId>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValueListState {
+    pub items: Vec<Value>,
+    pub next_id: u64,
+    pub type_desc: Option<Value>,
+    pub available_values: Option<Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NumberQualifiersState {
+    pub digits: u32,
+    pub fraction: u32,
+    pub sign: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StringQualifiersState {
+    pub length: u32,
+    pub length_mode: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DateQualifiersState {
+    pub mode: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeDescriptionState {
+    pub types: Vec<String>,
+    pub number_qualifiers: Value,
+    pub string_qualifiers: Value,
+    pub date_qualifiers: Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum HeapObject {
     Decimal(Decimal),
     String(Vec<u16>),
@@ -49,6 +93,13 @@ pub enum HeapObject {
         type_name: String,
         fields: Option<Vec<Value>>,
     },
+    ValueList(ValueListState),
+    ValueListItem(ValueListItemState),
+    TypeDescription(TypeDescriptionState),
+    NumberQualifiers(NumberQualifiersState),
+    StringQualifiers(StringQualifiersState),
+    DateQualifiers(DateQualifiersState),
+    XmlWriter,
 }
 
 struct Slot {
@@ -253,6 +304,27 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
                 push_value(*value);
             }
         }
+        HeapObject::ValueList(state) => {
+            for item in &state.items {
+                push_value(*item);
+            }
+            if let Some(value) = state.type_desc {
+                push_value(value);
+            }
+            if let Some(value) = state.available_values {
+                push_value(value);
+            }
+        }
+        HeapObject::ValueListItem(item) => {
+            push_value(item.value);
+            push_value(item.presentation);
+            push_value(item.picture);
+        }
+        HeapObject::TypeDescription(state) => {
+            push_value(state.number_qualifiers);
+            push_value(state.string_qualifiers);
+            push_value(state.date_qualifiers);
+        }
         HeapObject::Decimal(_)
         | HeapObject::String(_)
         | HeapObject::Callable(_)
@@ -262,6 +334,10 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::Script { .. }
         | HeapObject::Uuid { .. }
         | HeapObject::JsonReader { .. }
+        | HeapObject::NumberQualifiers(_)
+        | HeapObject::StringQualifiers(_)
+        | HeapObject::DateQualifiers(_)
+        | HeapObject::XmlWriter
         | HeapObject::ScriptInstance { fields: None, .. } => {}
     }
 }

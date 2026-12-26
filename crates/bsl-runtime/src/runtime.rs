@@ -177,6 +177,18 @@ impl Runtime {
         ]));
         let direction = Value::obj(direction_id);
         self.set_named_global("НаправлениеПоиска", direction);
+        let sort_direction_id = self.heap.alloc(HeapObject::Structure(vec![
+            (
+                "Возр".to_string(),
+                Value::int(collections::SORT_DIRECTION_ASCENDING),
+            ),
+            (
+                "Убыв".to_string(),
+                Value::int(collections::SORT_DIRECTION_DESCENDING),
+            ),
+        ]));
+        let sort_direction = Value::obj(sort_direction_id);
+        self.set_named_global("НаправлениеСортировки", sort_direction);
     }
 
     pub fn host_roots(&self) -> Vec<Value> {
@@ -195,7 +207,7 @@ impl Runtime {
         }
     }
 
-    fn deref_args(&self, args: &[Value]) -> Result<Vec<Value>, RuntimeError> {
+    pub(crate) fn deref_args(&self, args: &[Value]) -> Result<Vec<Value>, RuntimeError> {
         args.iter().map(|arg| self.deref_value(*arg)).collect()
     }
 
@@ -286,6 +298,66 @@ impl Runtime {
                     Err(RuntimeError::UnknownMember(name.to_string()))
                 }
             }
+            ObjectKind::ValueList => {
+                if let Some(value) =
+                    collections::value_list_get_property(&self.heap, object_id, name)?
+                {
+                    return Ok(value);
+                }
+                if collections::is_value_list_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::ValueListItem => {
+                if let Some(value) =
+                    collections::value_list_item_get_property(&self.heap, object_id, name)?
+                {
+                    return Ok(value);
+                }
+                if collections::is_value_list_item_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::TypeDescription => {
+                if let Some(value) =
+                    collections::type_description_get_property(&self.heap, object_id, name)?
+                {
+                    Ok(value)
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::NumberQualifiers => {
+                if let Some(value) =
+                    collections::number_qualifiers_get_property(&self.heap, object_id, name)?
+                {
+                    Ok(value)
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::StringQualifiers => {
+                if let Some(value) =
+                    collections::string_qualifiers_get_property(&self.heap, object_id, name)?
+                {
+                    Ok(value)
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::DateQualifiers => {
+                if let Some(value) =
+                    collections::date_qualifiers_get_property(&self.heap, object_id, name)?
+                {
+                    Ok(value)
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
             ObjectKind::Host(host_id) => {
                 let found = {
                     let Runtime { heap, hosts, .. } = self;
@@ -324,6 +396,12 @@ impl Runtime {
                 collections::structure_set_field(&mut self.heap, object_id, name, value)
             }
             ObjectKind::FixedStructure => Err(collections::read_only_error()),
+            ObjectKind::ValueList => {
+                collections::value_list_member_set(self, object_id, name, value)
+            }
+            ObjectKind::ValueListItem => {
+                collections::value_list_item_member_set(self, object_id, name, value)
+            }
             ObjectKind::Host(host_id) => {
                 let Runtime { heap, hosts, .. } = self;
                 let host = hosts.get_mut(host_id as usize).ok_or_else(|| {
@@ -331,7 +409,11 @@ impl Runtime {
                 })?;
                 host.set_member(heap, name, value)
             }
-            ObjectKind::Array
+            ObjectKind::TypeDescription
+            | ObjectKind::NumberQualifiers
+            | ObjectKind::StringQualifiers
+            | ObjectKind::DateQualifiers
+            | ObjectKind::Array
             | ObjectKind::FixedArray
             | ObjectKind::Map
             | ObjectKind::FixedMap
@@ -377,7 +459,17 @@ impl Runtime {
                     ObjectKind::FixedMap => {
                         collections::fixed_map_index_get(&self.heap, object_id, index)
                     }
-                    ObjectKind::JsonReader | ObjectKind::Host(_) | ObjectKind::Other => {
+                    ObjectKind::ValueList => {
+                        collections::value_list_index_get(&self.heap, object_id, index)
+                    }
+                    ObjectKind::ValueListItem
+                    | ObjectKind::TypeDescription
+                    | ObjectKind::NumberQualifiers
+                    | ObjectKind::StringQualifiers
+                    | ObjectKind::DateQualifiers
+                    | ObjectKind::JsonReader
+                    | ObjectKind::Host(_)
+                    | ObjectKind::Other => {
                         Err(RuntimeError::TypeMismatch {
                             expected: "Массив, Структура или Соответствие",
                             actual: ops::type_name(&self.heap, object),
@@ -416,7 +508,16 @@ impl Runtime {
                     ObjectKind::Map | ObjectKind::FixedMap => {
                         collections::map_set(&mut self.heap, object_id, index, value)
                     }
-                    ObjectKind::JsonReader | ObjectKind::Host(_) | ObjectKind::Other => {
+                    ObjectKind::ValueList | ObjectKind::ValueListItem => {
+                        Err(collections::read_only_error())
+                    }
+                    ObjectKind::TypeDescription
+                    | ObjectKind::NumberQualifiers
+                    | ObjectKind::StringQualifiers
+                    | ObjectKind::DateQualifiers
+                    | ObjectKind::JsonReader
+                    | ObjectKind::Host(_)
+                    | ObjectKind::Other => {
                         Err(RuntimeError::TypeMismatch {
                             expected: "Массив, Структура или Соответствие",
                             actual: ops::type_name(&self.heap, object),
@@ -464,6 +565,12 @@ impl Runtime {
             ObjectKind::JsonReader => {
                 crate::json::call_reader_method(self, object_id, name, args)
             }
+            ObjectKind::ValueList => {
+                collections::call_value_list_method(self, object_id, name, args)
+            }
+            ObjectKind::ValueListItem => {
+                collections::call_value_list_item_method(self, object_id, name, args)
+            }
             ObjectKind::Host(host_id) => {
                 let deref_args = self.deref_args(args)?;
                 let (result, spawned) = {
@@ -481,7 +588,11 @@ impl Runtime {
                     Ok(result)
                 }
             }
-            ObjectKind::Other => Err(RuntimeError::UnknownMethod(name.to_string())),
+            ObjectKind::TypeDescription
+            | ObjectKind::NumberQualifiers
+            | ObjectKind::StringQualifiers
+            | ObjectKind::DateQualifiers
+            | ObjectKind::Other => Err(RuntimeError::UnknownMethod(name.to_string())),
         }
     }
 
@@ -670,6 +781,52 @@ impl Runtime {
                             )?
                             .ok_or_else(|| RuntimeError::UnknownMember(name.clone()))
                         }
+                        ObjectKind::ValueList => collections::value_list_get_property(
+                            &self.heap,
+                            object_id,
+                            &name,
+                        )?
+                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
+                        ObjectKind::ValueListItem => {
+                            collections::value_list_item_get_property(
+                                &self.heap,
+                                object_id,
+                                &name,
+                            )?
+                            .ok_or_else(|| RuntimeError::UnknownMember(name.clone()))
+                        }
+                        ObjectKind::TypeDescription => {
+                            collections::type_description_get_property(
+                                &self.heap,
+                                object_id,
+                                &name,
+                            )?
+                            .ok_or_else(|| RuntimeError::UnknownMember(name.clone()))
+                        }
+                        ObjectKind::NumberQualifiers => {
+                            collections::number_qualifiers_get_property(
+                                &self.heap,
+                                object_id,
+                                &name,
+                            )?
+                            .ok_or_else(|| RuntimeError::UnknownMember(name.clone()))
+                        }
+                        ObjectKind::StringQualifiers => {
+                            collections::string_qualifiers_get_property(
+                                &self.heap,
+                                object_id,
+                                &name,
+                            )?
+                            .ok_or_else(|| RuntimeError::UnknownMember(name.clone()))
+                        }
+                        ObjectKind::DateQualifiers => {
+                            collections::date_qualifiers_get_property(
+                                &self.heap,
+                                object_id,
+                                &name,
+                            )?
+                            .ok_or_else(|| RuntimeError::UnknownMember(name.clone()))
+                        }
                         ObjectKind::Host(_) => Err(RuntimeError::Unsupported(
                             "Чтение свойства внешнего объекта по ссылке не поддерживается"
                                 .to_string(),
@@ -719,7 +876,17 @@ impl Runtime {
                         ObjectKind::FixedMap => {
                             collections::fixed_map_index_get(&self.heap, object_id, index)
                         }
-                        ObjectKind::JsonReader | ObjectKind::Host(_) | ObjectKind::Other => {
+                        ObjectKind::ValueList => {
+                            collections::value_list_index_get(&self.heap, object_id, index)
+                        }
+                        ObjectKind::ValueListItem
+                        | ObjectKind::TypeDescription
+                        | ObjectKind::NumberQualifiers
+                        | ObjectKind::StringQualifiers
+                        | ObjectKind::DateQualifiers
+                        | ObjectKind::JsonReader
+                        | ObjectKind::Host(_)
+                        | ObjectKind::Other => {
                             Err(RuntimeError::TypeMismatch {
                                 expected: "Массив, Структура или Соответствие",
                                 actual: ops::type_name(&self.heap, object),
@@ -796,6 +963,28 @@ impl Runtime {
             "фиксированноесоответствие" | "fixedmap" => self.new_fixed_map_object(&args),
             "уникальныйидентификатор" | "uuid" => Ok(self.new_uuid()),
             "чтениеjson" | "jsonreader" => Ok(crate::json::new_reader(self)),
+            "списокзначений" | "valuelist" => {
+                collections::new_value_list_object(self, &args)
+            }
+            "элементсписказначений" | "valuelistelement" | "valuelistitem" => {
+                collections::new_value_list_item_object(self, &args)
+            }
+            "описаниетипов" | "typedescription" => {
+                collections::new_type_description(self, &args)
+            }
+            "квалификаторычисла" | "numberqualifiers" => {
+                collections::new_number_qualifiers(self, &args)
+            }
+            "квалификаторыстроки" | "stringqualifiers" => {
+                collections::new_string_qualifiers(self, &args)
+            }
+            "квалификаторыдаты" | "datequalifiers" => {
+                collections::new_date_qualifiers(self, &args)
+            }
+            "записьxml" | "xmlwriter" => {
+                let id = self.heap.alloc(HeapObject::XmlWriter);
+                Ok(Value::obj(id))
+            }
             "файл" | "file" => self.new_file_object(&args),
             _ => Err(RuntimeError::UnknownType(type_name.to_string())),
         }
@@ -1076,6 +1265,7 @@ impl Runtime {
                 let object_id = collection.as_obj().ok_or(RuntimeError::InvalidHandle)?;
                 match self.heap.get(object_id)? {
                     HeapObject::Array(items) | HeapObject::FixedArray(items) => items.clone(),
+                    HeapObject::ValueList(state) => state.items.clone(),
                     HeapObject::Decimal(_)
                     | HeapObject::String(_)
                     | HeapObject::Structure(_)
@@ -1092,6 +1282,12 @@ impl Runtime {
                     | HeapObject::Script { .. }
                     | HeapObject::Uuid { .. }
                     | HeapObject::JsonReader { .. }
+                    | HeapObject::ValueListItem(_)
+                    | HeapObject::TypeDescription(_)
+                    | HeapObject::NumberQualifiers(_)
+                    | HeapObject::StringQualifiers(_)
+                    | HeapObject::DateQualifiers(_)
+                    | HeapObject::XmlWriter
                     | HeapObject::ScriptInstance { .. } => {
                         return Err(RuntimeError::Unsupported(format!(
                             "Итератор не поддерживается для типа {}",
@@ -1203,6 +1399,12 @@ enum ObjectKind {
     Map,
     FixedMap,
     JsonReader,
+    ValueList,
+    ValueListItem,
+    TypeDescription,
+    NumberQualifiers,
+    StringQualifiers,
+    DateQualifiers,
     Host(HostId),
     Other,
 }
@@ -1216,6 +1418,12 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::Map(_) => ObjectKind::Map,
         HeapObject::FixedMap(_) => ObjectKind::FixedMap,
         HeapObject::JsonReader { .. } => ObjectKind::JsonReader,
+        HeapObject::ValueList(_) => ObjectKind::ValueList,
+        HeapObject::ValueListItem(_) => ObjectKind::ValueListItem,
+        HeapObject::TypeDescription(_) => ObjectKind::TypeDescription,
+        HeapObject::NumberQualifiers(_) => ObjectKind::NumberQualifiers,
+        HeapObject::StringQualifiers(_) => ObjectKind::StringQualifiers,
+        HeapObject::DateQualifiers(_) => ObjectKind::DateQualifiers,
         HeapObject::Host { id, .. } => ObjectKind::Host(*id),
         HeapObject::Decimal(_)
         | HeapObject::String(_)
@@ -1227,6 +1435,7 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         | HeapObject::Type { .. }
         | HeapObject::Script { .. }
         | HeapObject::Uuid { .. }
+        | HeapObject::XmlWriter
         | HeapObject::ScriptInstance { .. } => ObjectKind::Other,
     })
 }
