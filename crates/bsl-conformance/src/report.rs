@@ -9,6 +9,10 @@ use bsl_vm::{TraceFrame, Vm, VmError};
 use crate::compile::{compile_file, CompileError};
 use crate::harness::{UnitTestHost, UnitTestState};
 
+/// A single assertion failure or uncaught BSL exception.
+///
+/// `test` is the test method name, or `"<setup>"` for failures raised while
+/// `ПолучитьСписокТестов` builds the test list.
 #[derive(Debug, Clone)]
 pub struct TestFailure {
     pub test: String,
@@ -28,7 +32,7 @@ pub struct TestReport {
 
 impl TestReport {
     pub fn ok(&self) -> bool {
-        self.failed_tests == 0
+        self.failed_tests == 0 && self.failures.is_empty()
     }
 }
 
@@ -71,11 +75,24 @@ pub fn run_test_file(path: &Path) -> Result<TestReport, RunError> {
     let names_value = vm
         .call_export(&module_name, "ПолучитьСписокТестов", vec![host_value])
         .map_err(RunError::Vm)?;
+
+    // Assertions invoked while building the test list are setup failures, not
+    // per-test failures; collect and clear them before the per-test loop.
+    let mut failures = Vec::new();
+    {
+        let mut state = state.borrow_mut();
+        for message in state.failures.drain(..) {
+            failures.push(TestFailure {
+                test: "<setup>".to_string(),
+                message,
+            });
+        }
+    }
+
     let names = extract_test_names(&vm.runtime().heap, names_value)?;
 
     let total_tests = names.len();
     let mut failed_tests = 0usize;
-    let mut failures = Vec::new();
     for name in &names {
         state.borrow_mut().current_test = Some(name.clone());
         let before = state.borrow().failures.len();

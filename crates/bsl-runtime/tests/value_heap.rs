@@ -285,7 +285,7 @@ fn decimal_parse_and_format_round_trip() {
     assert_eq!(Decimal::parse("0.001").unwrap().to_string(), "0.001");
     assert_eq!(Decimal::parse("1000000").unwrap().to_string(), "1000000");
 
-    for bad in ["", "abc", "1.2.3", "1.", ".5", "1e5", " 1", "1 ", "--1", "1..2"] {
+    for bad in ["", "abc", "1.2.3", "1.", ".5", " 1", "1 ", "--1", "1..2"] {
         assert!(Decimal::parse(bad).is_err(), "{bad:?} must be rejected");
     }
     // Scale > 24? No: scale limit is 28.
@@ -293,6 +293,44 @@ fn decimal_parse_and_format_round_trip() {
     assert!(Decimal::parse("0.12345678901234567890123456789").is_err());
     assert!(Decimal::from_parts(1, 29).is_err());
     assert!(Decimal::parse("999999999999999999999999999999999999999999").is_err());
+}
+
+#[test]
+fn decimal_parse_accepts_exponents_safely() {
+    assert_eq!(Decimal::parse("1e3").unwrap(), Decimal::from_i64(1000));
+    assert_eq!(Decimal::parse("1e3").unwrap().to_string(), "1000");
+    assert_eq!(Decimal::parse("1.5e-2").unwrap().to_string(), "0.015");
+    assert_eq!(Decimal::parse("1.5e-2").unwrap().mantissa(), 15);
+    assert_eq!(Decimal::parse("1.5e-2").unwrap().scale(), 3);
+    assert_eq!(Decimal::parse("1.5E+2").unwrap().to_string(), "150");
+    assert_eq!(Decimal::parse("-2.5e1").unwrap().to_string(), "-25");
+    assert_eq!(Decimal::parse("0e10").unwrap().to_string(), "0");
+    assert_eq!(Decimal::parse("1.0e-0").unwrap().to_string(), "1");
+    assert_eq!(Decimal::parse("10e-27").unwrap(), Decimal::parse("1e-26").unwrap());
+    assert_eq!(Decimal::parse("1e-28").unwrap().scale(), 28);
+    assert_eq!(Decimal::parse("1e38").unwrap().mantissa(), 10i128.pow(38));
+
+    for bad in [
+        "1e",
+        "1E",
+        "1e+",
+        "1e-",
+        "e5",
+        "1e2.5",
+        "1e 2",
+        "1.2e",
+        "1e2x",
+        "1.e3",
+        "1ee3",
+        "1e-29",
+        "1e100000",
+        "1e-100000",
+        "1e999999999999999999999999",
+        "1e-999999999999999999999999",
+        "9e38",
+    ] {
+        assert!(Decimal::parse(bad).is_err(), "{bad:?} must be rejected");
+    }
 }
 
 #[test]
@@ -344,6 +382,11 @@ fn decimal_arithmetic_and_comparison() {
     assert!(matches!(max.mul(&Decimal::from_i64(2)), Err(RuntimeError::InvalidOperand(_))));
     let min = Decimal::from_parts(i128::MIN, 0).unwrap();
     assert!(matches!(min.neg(), Err(RuntimeError::InvalidOperand(_))));
+    let min_scaled = Decimal::from_parts(i128::MIN, 12).unwrap();
+    assert!(matches!(
+        min_scaled.div(&Decimal::from_i64(-1)),
+        Err(RuntimeError::InvalidOperand(_))
+    ));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 mod common;
 
-use bsl_runtime::{value_to_string, Value, ValueTag};
+use bsl_runtime::{value_to_string, values_equal, Value, ValueTag};
 use bsl_vm::VmError;
 
 use common::{build_vm, run_export, run_export_text, run_export_vm};
@@ -178,8 +178,17 @@ const FOREACH_SOURCE: &str = "\
 ";
 
 const UNSUPPORTED_SOURCE: &str = "\
+Перем Событие;
+Процедура Обработчик()
+КонецПроцедуры
 Функция ТестВыполнить() Экспорт
     Выполнить(\"Х = 1;\");
+КонецФункции
+Функция ТестДобавитьОбработчик() Экспорт
+    ДобавитьОбработчик Событие, Обработчик;
+КонецФункции
+Функция ТестУдалитьОбработчик() Экспорт
+    УдалитьОбработчик Событие, Обработчик;
 КонецФункции
 Функция ТестЭтотОбъект() Экспорт
     Возврат ЭтотОбъект;
@@ -188,6 +197,127 @@ const UNSUPPORTED_SOURCE: &str = "\
     Возврат Курс;
 КонецФункции
 ";
+
+const EXPONENT_SOURCE: &str = r#"
+Функция Экспонента() Экспорт
+    Возврат 1e3;
+КонецФункции
+Функция ДробнаяЭкспонента() Экспорт
+    Возврат 1.5e-2;
+КонецФункции
+Функция Целое() Экспорт
+    Возврат 1000;
+КонецФункции
+Функция ОгромнаяЭкспонентаВПопытке() Экспорт
+    Попытка
+        Ч = 1e100000;
+    Исключение
+        Возврат "поймано";
+    КонецПопытки;
+    Возврат "нет";
+КонецФункции
+Функция ОгромнаяЭкспонента() Экспорт
+    Возврат 1e100000;
+КонецФункции
+Функция МинимумДелениеВПопытке() Экспорт
+    Попытка
+        М = (-170141183460469231731687303715884105727 - 1) * 0.000000000001;
+        Р = М / -1;
+    Исключение
+        Возврат "поймано";
+    КонецПопытки;
+    Возврат "нет";
+КонецФункции
+Функция МинимумДеление() Экспорт
+    М = (-170141183460469231731687303715884105727 - 1) * 0.000000000001;
+    Возврат М / -1;
+КонецФункции
+"#;
+
+const SLOT_ALIAS_MAY_THROW_SOURCE: &str = r#"
+Функция Прочитать(Парам) Экспорт
+    Попытка
+        Х = Парам;
+    Исключение
+        Возврат "прочитано поймано";
+    КонецПопытки;
+    Возврат "прочитано нет";
+КонецФункции
+Функция Записать(Парам) Экспорт
+    Попытка
+        Парам = 1;
+    Исключение
+        Возврат "записано поймано";
+    КонецПопытки;
+    Возврат "записано нет";
+КонецФункции
+Функция ЦиклСОшибкой(Парам) Экспорт
+    Кол = Новый Массив;
+    Кол.Добавить(1);
+    Попытка
+        Для Каждого Элемент Из Кол Цикл
+            Х = Парам;
+        КонецЦикла;
+    Исключение
+        Возврат "цикл поймано";
+    КонецПопытки;
+    Возврат "цикл нет";
+КонецФункции
+Функция ТестЧтение() Экспорт
+    А = Новый Массив;
+    Возврат Прочитать(А[1]);
+КонецФункции
+Функция ТестЗапись() Экспорт
+    А = Новый Массив;
+    Возврат Записать(А[1]);
+КонецФункции
+Функция ТестЦикл() Экспорт
+    А = Новый Массив;
+    Возврат ЦиклСОшибкой(А[1]);
+КонецФункции
+"#;
+
+const DATE_LITERAL_SOURCE: &str = r#"
+Функция Дата8() Экспорт
+    Возврат '20240101';
+КонецФункции
+Функция Дата12() Экспорт
+    Возврат '202401011200';
+КонецФункции
+Функция Дата14() Экспорт
+    Возврат '20240101120030';
+КонецФункции
+Функция ДатаСловами() Экспорт
+    Возврат '2024 год 01 месяц 01 число 12 часов 00 минут 30 секунд';
+КонецФункции
+Функция ДатаПростая() Экспорт
+    Возврат '20250101120000';
+КонецФункции
+Функция ДатаРазделители() Экспорт
+    Возврат '2024.01.01';
+КонецФункции
+Функция ДатаПустая() Экспорт
+    Возврат '00000000000000';
+КонецФункции
+Функция ДатаПустаяКороткая() Экспорт
+    Возврат '00000000';
+КонецФункции
+"#;
+
+const NESTED_HANDLED_RETHROW_SOURCE: &str = r#"
+Функция ТестПовторВнешнего() Экспорт
+    Попытка
+        ВызватьИсключение "внешняя";
+    Исключение
+        Попытка
+            ВызватьИсключение "внутренняя";
+        Исключение
+        КонецПопытки;
+        ВызватьИсключение;
+    КонецПопытки;
+    Возврат "нет";
+КонецФункции
+"#;
 
 const GC_STRESS_SOURCE: &str = "\
 Функция ТестGC() Экспорт
@@ -434,15 +564,25 @@ fn foreach_iterates_array_closes_on_return_and_on_error() {
 fn unsupported_execute_this_and_global_property_behaviour() {
     let files = [("main.os", UNSUPPORTED_SOURCE)];
 
-    let execute = run_export(&files, "main", "ТестВыполнить", vec![]).unwrap_err();
-    match execute {
-        VmError::BslException { message, .. } => {
-            assert!(
-                message.contains("не поддерживается"),
-                "unexpected message: {message}"
-            );
+    for (function, operator) in [
+        ("ТестВыполнить", "Выполнить"),
+        ("ТестДобавитьОбработчик", "ДобавитьОбработчик"),
+        ("ТестУдалитьОбработчик", "УдалитьОбработчик"),
+    ] {
+        let error = run_export(&files, "main", function, vec![]).unwrap_err();
+        match error {
+            VmError::BslException { message, .. } => {
+                assert!(
+                    message.contains("не поддерживается"),
+                    "unexpected message for {function}: {message}"
+                );
+                assert!(
+                    message.contains(operator),
+                    "message for {function} should mention {operator}: {message}"
+                );
+            }
+            other => panic!("expected BslException, got {other:?}"),
         }
-        other => panic!("expected BslException, got {other:?}"),
     }
 
     let this_value = run_export(&files, "main", "ТестЭтотОбъект", vec![]).unwrap();
@@ -457,6 +597,108 @@ fn unsupported_execute_this_and_global_property_behaviour() {
                 "unexpected message: {message}"
             );
         }
+        other => panic!("expected BslException, got {other:?}"),
+    }
+}
+
+#[test]
+fn exponent_number_literals_decode_and_overflow_as_bsl_errors() {
+    let files = [("main.os", EXPONENT_SOURCE)];
+
+    let (vm, result) = run_export_vm(&files, "main", "Экспонента", vec![]);
+    let value = result.unwrap();
+    assert_eq!(value.tag(), ValueTag::Decimal);
+    assert_eq!(value_to_string(&vm.runtime().heap, value).unwrap(), "1000");
+    assert!(values_equal(&vm.runtime().heap, value, Value::int(1000)).unwrap());
+
+    let (vm, result) = run_export_vm(&files, "main", "ДробнаяЭкспонента", vec![]);
+    let value = result.unwrap();
+    assert_eq!(value.tag(), ValueTag::Decimal);
+    assert_eq!(value_to_string(&vm.runtime().heap, value).unwrap(), "0.015");
+
+    let integer = run_export(&files, "main", "Целое", vec![]).unwrap();
+    assert_eq!(integer.tag(), ValueTag::Int);
+    assert_eq!(integer.as_int(), Some(1000));
+
+    let caught = run_export_text(&files, "main", "ОгромнаяЭкспонентаВПопытке", vec![]).unwrap();
+    assert_eq!(caught, "поймано");
+
+    let error = run_export(&files, "main", "ОгромнаяЭкспонента", vec![]).unwrap_err();
+    match error {
+        VmError::BslException { message, .. } => {
+            assert!(
+                message.contains("Недопустимый операнд"),
+                "unexpected message: {message}"
+            );
+        }
+        other => panic!("expected BslException, got {other:?}"),
+    }
+}
+
+#[test]
+fn decimal_min_div_minus_one_raises_bsl_error_instead_of_panicking() {
+    let files = [("main.os", EXPONENT_SOURCE)];
+
+    let caught = run_export_text(&files, "main", "МинимумДелениеВПопытке", vec![]).unwrap();
+    assert_eq!(caught, "поймано");
+
+    let error = run_export(&files, "main", "МинимумДеление", vec![]).unwrap_err();
+    match error {
+        VmError::BslException { message, .. } => {
+            assert!(
+                message.contains("Переполнение десятичного числа"),
+                "unexpected message: {message}"
+            );
+        }
+        other => panic!("expected BslException, got {other:?}"),
+    }
+}
+
+#[test]
+fn try_catches_alias_slot_errors_in_callee_and_foreach_cleanup() {
+    let files = [("main.os", SLOT_ALIAS_MAY_THROW_SOURCE)];
+
+    let read = run_export_text(&files, "main", "ТестЧтение", vec![]).unwrap();
+    assert_eq!(read, "прочитано поймано");
+
+    let write = run_export_text(&files, "main", "ТестЗапись", vec![]).unwrap();
+    assert_eq!(write, "записано поймано");
+
+    let loop_error = run_export_text(&files, "main", "ТестЦикл", vec![]).unwrap();
+    assert_eq!(loop_error, "цикл поймано");
+}
+
+#[test]
+fn date_literals_decode_lexer_accepted_forms() {
+    let files = [("main.os", DATE_LITERAL_SOURCE)];
+
+    for (function, expected) in [
+        ("Дата8", 1_704_067_200),
+        ("Дата12", 1_704_110_400),
+        ("Дата14", 1_704_110_430),
+        ("ДатаСловами", 1_704_110_430),
+        ("ДатаПростая", 1_735_732_800),
+        ("ДатаРазделители", 1_704_067_200),
+    ] {
+        let value = run_export(&files, "main", function, vec![]).unwrap();
+        assert_eq!(value.tag(), ValueTag::Date, "{function}");
+        assert_eq!(value.as_date(), Some(expected), "{function}");
+    }
+
+    for function in ["ДатаПустая", "ДатаПустаяКороткая"] {
+        let value = run_export(&files, "main", function, vec![]).unwrap();
+        assert_eq!(value.tag(), ValueTag::EmptyDate, "{function}");
+        assert_eq!(value.as_date(), None, "{function}");
+    }
+}
+
+#[test]
+#[ignore = "M3: caught_stack is per-frame and not scoped to catch blocks; nested handled exception shadows outer bare rethrow"]
+fn nested_handled_try_then_bare_rethrow_uses_outer_exception_value() {
+    let files = [("main.os", NESTED_HANDLED_RETHROW_SOURCE)];
+    let error = run_export(&files, "main", "ТестПовторВнешнего", vec![]).unwrap_err();
+    match error {
+        VmError::BslException { message, .. } => assert_eq!(message, "внешняя"),
         other => panic!("expected BslException, got {other:?}"),
     }
 }

@@ -806,10 +806,14 @@ impl Vm {
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
             }
-            BytecodeInstr::Execute { .. }
-            | BytecodeInstr::AddHandler { .. }
-            | BytecodeInstr::RemoveHandler { .. } => Err(self
+            BytecodeInstr::Execute { .. } => Err(self
                 .runtime_step_error(RuntimeError::Unsupported("Выполнить".to_string()))),
+            BytecodeInstr::AddHandler { .. } => Err(self.runtime_step_error(
+                RuntimeError::Unsupported("ДобавитьОбработчик".to_string()),
+            )),
+            BytecodeInstr::RemoveHandler { .. } => Err(self.runtime_step_error(
+                RuntimeError::Unsupported("УдалитьОбработчик".to_string()),
+            )),
             BytecodeInstr::IteratorCreate { dest, collection } => {
                 let collection_value = self.frames[frame_index].regs[collection as usize];
                 let value = match self.runtime.alloc_iterator(collection_value) {
@@ -985,7 +989,8 @@ impl Vm {
 
     fn decode_date_const(&mut self, raw: &str) -> Result<Value, StepError> {
         match parse_date_literal(raw) {
-            Ok(seconds) => Ok(Value::date(seconds)),
+            Ok(DateLiteral::Empty) => Ok(Value::empty_date()),
+            Ok(DateLiteral::Date(seconds)) => Ok(Value::date(seconds)),
             Err(message) => Err(self.bsl_message_error(message)),
         }
     }
@@ -1311,52 +1316,46 @@ fn runtime_unary_op(op: UnaryOp) -> UnOp {
     }
 }
 
-fn parse_date_literal(raw: &str) -> Result<i64, String> {
+enum DateLiteral {
+    Empty,
+    Date(i64),
+}
+
+fn parse_date_literal(raw: &str) -> Result<DateLiteral, String> {
     let trimmed = raw.trim();
     let inner = if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
         &trimmed[1..trimmed.len() - 1]
     } else {
         trimmed
     };
-    let bytes = inner.as_bytes();
-    let (year, month, day, hour, minute, second) =
-        if bytes.len() == 14 && bytes.iter().all(|byte| byte.is_ascii_digit()) {
-            (
-                parse_digits(inner, 0, 4)?,
-                parse_digits(inner, 4, 6)?,
-                parse_digits(inner, 6, 8)?,
-                parse_digits(inner, 8, 10)?,
-                parse_digits(inner, 10, 12)?,
-                parse_digits(inner, 12, 14)?,
-            )
-        } else if bytes.len() == 10 && bytes[4] == b'-' && bytes[7] == b'-' {
-            (
-                parse_digits(inner, 0, 4)?,
-                parse_digits(inner, 5, 7)?,
-                parse_digits(inner, 8, 10)?,
-                0,
-                0,
-                0,
-            )
-        } else if bytes.len() == 19
-            && bytes[4] == b'-'
-            && bytes[7] == b'-'
-            && bytes[10] == b' '
-            && bytes[13] == b':'
-            && bytes[16] == b':'
-        {
-            (
-                parse_digits(inner, 0, 4)?,
-                parse_digits(inner, 5, 7)?,
-                parse_digits(inner, 8, 10)?,
-                parse_digits(inner, 11, 13)?,
-                parse_digits(inner, 14, 16)?,
-                parse_digits(inner, 17, 19)?,
-            )
-        } else {
-            return Err(format!("Некорректный литерал даты: {raw}"));
-        };
-    if !(1..=12).contains(&month)
+    // The lexer ignores separators and words in date literals and only counts
+    // ASCII digits; decoding must accept exactly the same forms.
+    let digits: Vec<u8> = inner
+        .bytes()
+        .filter(|byte| byte.is_ascii_digit())
+        .map(|byte| byte - b'0')
+        .collect();
+    if !matches!(digits.len(), 8 | 12 | 14) {
+        return Err(format!("Некорректный литерал даты: {raw}"));
+    }
+    if digits.iter().all(|&digit| digit == 0) {
+        return Ok(DateLiteral::Empty);
+    }
+    let number = |start: usize, end: usize| -> i64 {
+        digits[start..end]
+            .iter()
+            .fold(0i64, |value, &digit| value * 10 + i64::from(digit))
+    };
+    let year = number(0, 4);
+    let month = number(4, 6);
+    let day = number(6, 8);
+    let (hour, minute, second) = match digits.len() {
+        8 => (0, 0, 0),
+        12 => (number(8, 10), number(10, 12), 0),
+        _ => (number(8, 10), number(10, 12), number(12, 14)),
+    };
+    if year == 0
+        || !(1..=12).contains(&month)
         || day < 1
         || day > days_in_month(year, month)
         || !(0..=23).contains(&hour)
@@ -1366,13 +1365,12 @@ fn parse_date_literal(raw: &str) -> Result<i64, String> {
         return Err(format!("Некорректный литерал даты: {raw}"));
     }
     let days = days_from_civil(year, month, day);
-    Ok(days * 86_400 + hour * 3_600 + minute * 60 + second)
-}
-
-fn parse_digits(text: &str, start: usize, end: usize) -> Result<i64, String> {
-    text.get(start..end)
-        .and_then(|part| part.parse::<i64>().ok())
-        .ok_or_else(|| "Некорректный литерал даты".to_string())
+    let seconds_of_day = hour * 3_600 + minute * 60 + second;
+    let seconds = days
+        .checked_mul(86_400)
+        .and_then(|value| value.checked_add(seconds_of_day))
+        .ok_or_else(|| format!("Некорректный литерал даты: {raw}"))?;
+    Ok(DateLiteral::Date(seconds))
 }
 
 fn days_in_month(year: i64, month: i64) -> i64 {

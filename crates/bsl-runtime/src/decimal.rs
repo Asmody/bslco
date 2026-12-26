@@ -62,8 +62,9 @@ impl Decimal {
         Ok(Decimal { mantissa, scale })
     }
 
-    /// Parses an optional sign, decimal digits, and an optional fractional part
-    /// (`digits` or `digits.digits`). Scale must not exceed 28.
+    /// Parses an optional sign, decimal digits, an optional fractional part
+    /// (`digits` or `digits.digits`), and an optional exponent (`e`/`E` with
+    /// optional sign and digits). The final scale must not exceed 28.
     pub fn parse(text: &str) -> Result<Decimal, RuntimeError> {
         let bytes = text.as_bytes();
         if bytes.is_empty() {
@@ -92,15 +93,12 @@ impl Decimal {
         if pos == int_start {
             return Err(invalid(format!("ожидались цифры в числе {text:?}")));
         }
-        let mut scale = 0u8;
-        if pos < bytes.len() {
-            if bytes[pos] != b'.' {
-                return Err(invalid(format!("недопустимый символ в числе {text:?}")));
-            }
+        let mut scale = 0i128;
+        if pos < bytes.len() && bytes[pos] == b'.' {
             pos += 1;
             let frac_start = pos;
             while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-                if scale == MAX_SCALE {
+                if scale == MAX_SCALE as i128 {
                     return Err(invalid(format!(
                         "Масштаб числа {text:?} превышает максимальный ({MAX_SCALE})"
                     )));
@@ -117,13 +115,66 @@ impl Decimal {
                 return Err(invalid(format!("пустая дробная часть в числе {text:?}")));
             }
         }
+        if pos < bytes.len() && matches!(bytes[pos], b'e' | b'E') {
+            pos += 1;
+            let mut exponent_negative = false;
+            match bytes.get(pos) {
+                Some(b'+') => pos += 1,
+                Some(b'-') => {
+                    exponent_negative = true;
+                    pos += 1;
+                }
+                _ => {}
+            }
+            let exp_start = pos;
+            let mut exponent: i64 = 0;
+            while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+                let digit = i64::from(bytes[pos] - b'0');
+                exponent = exponent
+                    .checked_mul(10)
+                    .and_then(|value| value.checked_add(digit))
+                    .ok_or_else(|| {
+                        if exponent_negative {
+                            invalid(format!(
+                                "Масштаб числа {text:?} превышает максимальный ({MAX_SCALE})"
+                            ))
+                        } else {
+                            overflow()
+                        }
+                    })?;
+                pos += 1;
+            }
+            if pos == exp_start {
+                return Err(invalid(format!("пустая экспонента в числе {text:?}")));
+            }
+            let signed_exponent = if exponent_negative { -exponent } else { exponent };
+            let final_scale = scale - i128::from(signed_exponent);
+            if final_scale < 0 {
+                let extra = (-final_scale) as u128;
+                if mantissa != 0 {
+                    // A non-zero i128 multiplied by 10^39 always overflows.
+                    if extra > 39 {
+                        return Err(overflow());
+                    }
+                    let factor = pow10(extra as u32).ok_or_else(overflow)?;
+                    mantissa = mantissa.checked_mul(factor).ok_or_else(overflow)?;
+                }
+                scale = 0;
+            } else if final_scale > i128::from(MAX_SCALE) {
+                return Err(invalid(format!(
+                    "Масштаб числа {text:?} превышает максимальный ({MAX_SCALE})"
+                )));
+            } else {
+                scale = final_scale;
+            }
+        }
         if pos != bytes.len() {
             return Err(invalid(format!("недопустимый символ в числе {text:?}")));
         }
         if negative {
             mantissa = mantissa.checked_neg().ok_or_else(overflow)?;
         }
-        Decimal::from_parts(mantissa, scale)
+        Decimal::from_parts(mantissa, scale as u8)
     }
 
     /// Canonical formatting: no trailing fractional zeros, no leading zero
@@ -200,7 +251,7 @@ impl Decimal {
             let denominator = other.mantissa.checked_mul(factor).ok_or_else(overflow)?;
             (self.mantissa, denominator)
         };
-        let quotient = numerator / denominator;
+        let quotient = numerator.checked_div(denominator).ok_or_else(overflow)?;
         Decimal::from_parts(quotient, target)
     }
 

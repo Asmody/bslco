@@ -1356,10 +1356,17 @@ impl<'a> FunctionLowerer<'a> {
 /// May-throw contract for AIR: every instruction matched here gets
 /// `AirOp.unwind` set from `effective_unwind_target`; all other instructions are
 /// strictly non-throwing and carry `unwind: None`.
+///
+/// `Const`, `SlotGet` and `SlotSet` are included conservatively: decoding a
+/// number or date literal can fail at runtime, and slot reads/writes may go
+/// through by-reference aliases whose access raises runtime errors.
 fn can_throw(instr: &AirInstr) -> bool {
     matches!(
         instr,
-        AirInstr::ToBool { .. }
+        AirInstr::Const { .. }
+            | AirInstr::SlotGet { .. }
+            | AirInstr::SlotSet { .. }
+            | AirInstr::ToBool { .. }
             | AirInstr::Unary { .. }
             | AirInstr::Binary { .. }
             | AirInstr::MethodRef { .. }

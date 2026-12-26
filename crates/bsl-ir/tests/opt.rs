@@ -54,6 +54,30 @@ fn dce_removes_unused_pure_ops_but_keeps_side_effects_and_throwing_ops() {
 }
 
 #[test]
+fn dce_keeps_may_throw_unused_const_and_slot_get_inside_try() {
+    let module = optimize(
+        "Процедура П(Х)\n\
+             Попытка\n\
+                 1e100000;\n\
+                 Х;\n\
+             Исключение\n\
+             КонецПопытки;\n\
+         КонецПроцедуры",
+    );
+    let function = module.functions.iter().find(|f| f.name == "П").unwrap();
+    let ops: Vec<_> = function.blocks.iter().flat_map(|b| &b.ops).collect();
+    assert!(
+        ops.iter().any(|op| matches!(&op.instr, AirInstr::Const { value: AirConst::Number(raw), .. } if raw == "1e100000")
+            && op.unwind.is_some()),
+        "unused may-throw const must survive DCE: {ops:?}"
+    );
+    assert!(
+        ops.iter().any(|op| matches!(op.instr, AirInstr::SlotGet { .. }) && op.unwind.is_some()),
+        "unused may-throw slot get must survive DCE: {ops:?}"
+    );
+}
+
+#[test]
 fn folds_bool_constants_and_collapses_constant_branches() {
     let module = optimize(
         "Функция Ф()\n\

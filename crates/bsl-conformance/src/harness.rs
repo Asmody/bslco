@@ -52,18 +52,21 @@ impl HostObject for UnitTestHost {
         name: &str,
         args: &[Value],
     ) -> Result<Value, RuntimeError> {
-        self.bump_checks();
         let lower = name.to_lowercase();
         match lower.as_str() {
             "проверить" | "проверитьистину" => {
                 let arg = require_arg(name, args, 0)?;
-                if !to_bool(heap, arg)? {
+                let truthy = to_bool(heap, arg)?;
+                self.bump_checks();
+                if !truthy {
                     self.push_failure("Проверка не пройдена".to_string());
                 }
             }
             "проверитьложь" => {
                 let arg = require_arg(name, args, 0)?;
-                if to_bool(heap, arg)? {
+                let truthy = to_bool(heap, arg)?;
+                self.bump_checks();
+                if truthy {
                     self.push_failure("Ожидалось ложное значение".to_string());
                 }
             }
@@ -72,6 +75,7 @@ impl HostObject for UnitTestHost {
                 let expected = require_arg(name, args, 0)?;
                 let actual = require_arg(name, args, 1)?;
                 let equal = values_equal(heap, expected, actual)?;
+                self.bump_checks();
                 if equal != equality {
                     let label = if equality {
                         "Проверка равенства"

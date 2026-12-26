@@ -88,6 +88,38 @@ fn test_failing_file_exits_one_and_prints_failure() {
 }
 
 #[test]
+fn test_setup_assertion_failure_exits_one() {
+    let script = r#"Перем юТест;
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    юТест.ПроверитьЛожь(Истина);
+    ВсеТесты = Новый Массив;
+    Возврат ВсеТесты;
+КонецФункции
+"#;
+    let dir = temp_dir("setup_failure");
+    let path = write_script(&dir, "setup_failure.os", script);
+    let output = bslc()
+        .args(["test", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("0/0 passed (1 checks)"), "stdout: {stdout}");
+    assert!(stdout.contains("FAIL <setup>"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("Ожидалось ложное значение"),
+        "stdout: {stdout}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn test_directory_collects_os_files_recursively() {
     let passing = r#"Перем юТест;
 Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт

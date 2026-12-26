@@ -243,6 +243,93 @@ fn multiple_tests_count_passed_and_failed_separately() {
 }
 
 #[test]
+fn assertion_failure_during_test_list_setup_fails_report() {
+    let script = r#"Перем юТест;
+
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    юТест.ПроверитьЛожь(Истина);
+    ВсеТесты = Новый Массив;
+    Возврат ВсеТесты;
+КонецФункции
+"#;
+    let (report, dir) = run_script("setup_failure", script);
+    assert_eq!(report.total_tests, 0);
+    assert_eq!(report.passed_tests, 0);
+    assert_eq!(report.failed_tests, 0);
+    assert_eq!(report.checks, 1);
+    assert!(!report.ok(), "setup failure must fail report: {report:?}");
+    assert_eq!(report.failures.len(), 1, "failures: {:?}", report.failures);
+    assert_eq!(report.failures[0].test, "<setup>");
+    assert_eq!(report.failures[0].message, "Ожидалось ложное значение");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn harness_method_names_are_case_insensitive() {
+    let script = r#"Перем юТест;
+
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    ВсеТесты = Новый Массив;
+    ВсеТесты.Добавить("ТестРегистр");
+    Возврат ВсеТесты;
+КонецФункции
+
+Процедура ТестРегистр() Экспорт
+    юТест.ПРОВЕРИТЬРАВЕНСТВО(1, 1);
+КонецПроцедуры
+"#;
+    let (report, dir) = run_script("case_insensitive", script);
+    assert_eq!(report.total_tests, 1);
+    assert_eq!(report.passed_tests, 1);
+    assert_eq!(report.failed_tests, 0);
+    assert_eq!(report.checks, 1);
+    assert!(report.ok(), "report: {report:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unknown_method_and_missing_argument_do_not_increment_checks() {
+    let script = r#"Перем юТест;
+
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    ВсеТесты = Новый Массив;
+    ВсеТесты.Добавить("ТестНеизвестный");
+    ВсеТесты.Добавить("ТестБезАргумента");
+    Возврат ВсеТесты;
+КонецФункции
+
+Процедура ТестНеизвестный() Экспорт
+    юТест.НеизвестныйМетод();
+КонецПроцедуры
+
+Процедура ТестБезАргумента() Экспорт
+    юТест.ПроверитьРавенство(1);
+КонецПроцедуры
+"#;
+    let (report, dir) = run_script("invalid_host_calls", script);
+    assert_eq!(report.total_tests, 2);
+    assert_eq!(report.passed_tests, 0);
+    assert_eq!(report.failed_tests, 2);
+    assert_eq!(report.checks, 0, "invalid host calls must not count checks");
+    assert!(!report.ok());
+    assert_eq!(report.failures.len(), 2, "failures: {:?}", report.failures);
+    assert!(
+        report.failures[0].message.contains("Неизвестный метод"),
+        "message: {}",
+        report.failures[0].message
+    );
+    assert!(
+        report.failures[1].message.contains("Недостаточно аргументов"),
+        "message: {}",
+        report.failures[1].message
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn test_list_with_non_string_content_is_invalid() {
     let script = r#"Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
     ВсеТесты = Новый Массив;

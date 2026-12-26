@@ -85,9 +85,10 @@ pub struct AirBlock {
 /// A single AIR instruction with its source span.
 ///
 /// `unwind` is set for every instruction that may throw (see `lower::can_throw`),
-/// including conversions (`ToBool`), reference/member/index lookups and calls.
-/// Instructions not covered by that predicate are strictly non-throwing and
-/// always carry `unwind: None`.
+/// including literal decoding (`Const`), slot access through by-reference
+/// aliases (`SlotGet`/`SlotSet`), conversions (`ToBool`), reference/member/index
+/// lookups and calls. Instructions not covered by that predicate are strictly
+/// non-throwing and always carry `unwind: None`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AirOp {
     pub instr: AirInstr,

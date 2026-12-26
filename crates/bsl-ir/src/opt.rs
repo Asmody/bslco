@@ -222,9 +222,17 @@ fn eliminate_dead_pure_ops(function: &mut AirFunction) {
         let mut changed = false;
         for block in &mut function.blocks {
             let before = block.ops.len();
-            block.ops.retain(|op| match instr_dest_if_pure(&op.instr) {
-                Some(dest) if !used.contains(&dest) => false,
-                _ => true,
+            block.ops.retain(|op| {
+                // Unused pure ops with an unwind target are may-throw
+                // instructions (literal decoding, aliased slot access), so
+                // dropping them would remove an observable exception.
+                if op.unwind.is_some() {
+                    return true;
+                }
+                match instr_dest_if_pure(&op.instr) {
+                    Some(dest) if !used.contains(&dest) => false,
+                    _ => true,
+                }
             });
             if block.ops.len() != before {
                 changed = true;
