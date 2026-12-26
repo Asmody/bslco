@@ -24,6 +24,7 @@ pub fn standard_registry() -> ContextRegistry {
         ("КвалификаторыСтроки", &[][..]),
         ("КвалификаторыДаты", &[][..]),
         ("ЗаписьXML", &[][..]),
+        ("ТаблицаЗначений", &[][..]),
     ] {
         registry.register_type(name, aliases, true);
     }
@@ -80,6 +81,11 @@ pub fn standard_registry() -> ContextRegistry {
     register("НСтр", &[], 1, 1);
 
     register("ПрочитатьJSON", &[], 1, 1);
+    register("СокрЛП", &[], 1, 0);
+    register("Формат", &[], 1, 1);
+    register("КодСимвола", &[], 1, 1);
+    register("ТекущаяДата", &[], 0, 0);
+    register("ТекущаяУниверсальнаяДатаВМиллисекундах", &[], 0, 0);
 
     registry
 }

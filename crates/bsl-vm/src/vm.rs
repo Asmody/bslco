@@ -858,6 +858,9 @@ impl Vm {
                                         true,
                                     )?
                                 } else {
+                                    if name.to_lowercase() == "сортировать" {
+                                        self.prepare_table_sort_presentations(receiver)?;
+                                    }
                                     match self.runtime.call_method(receiver, &name, &arg_values) {
                                         Ok(value) => value,
                                         Err(error) => {
@@ -1738,7 +1741,7 @@ impl Vm {
     }
 
     fn read_instance_global_raw(
-        &self,
+        &mut self,
         instance_id: ObjId,
         module: ModuleId,
         slot: usize,
@@ -1979,6 +1982,22 @@ impl Vm {
             Ok(()) => Ok(()),
             Err(error) => Err(self.runtime_step_error(error)),
         }
+    }
+
+    fn prepare_table_sort_presentations(&mut self, receiver: Value) -> Result<(), StepError> {
+        let Some(values) = self.runtime.table_cell_values(receiver) else {
+            return Ok(());
+        };
+        self.runtime.clear_script_presentations();
+        for value in values {
+            if self.is_script_instance(value) {
+                let rendered = self.render_script_instance(value)?;
+                let text = value_to_string(&self.runtime.heap, rendered)
+                    .map_err(|error| self.runtime_step_error(error))?;
+                self.runtime.set_script_presentation(value, text);
+            }
+        }
+        Ok(())
     }
 
     fn render_script_instance(&mut self, instance: Value) -> Result<Value, StepError> {

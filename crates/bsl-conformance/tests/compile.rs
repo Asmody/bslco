@@ -229,6 +229,7 @@ fn standard_registry_covers_m3_matrix() {
         ("КвалификаторыСтроки", &[]),
         ("КвалификаторыДаты", &[]),
         ("ЗаписьXML", &[]),
+        ("ТаблицаЗначений", &[]),
     ];
     for (name, aliases) in types.iter().copied() {
         for candidate in std::iter::once(name).chain(aliases.iter().copied()) {
@@ -281,6 +282,11 @@ fn standard_registry_covers_m3_matrix() {
         ("ТекущийСценарий", &[], 0, 0),
         ("ПодробноеПредставлениеОшибки", &[], 1, 0),
         ("ОбъединитьПути", &[], 2, 2),
+        ("СокрЛП", &[], 1, 0),
+        ("Формат", &[], 1, 1),
+        ("КодСимвола", &[], 1, 1),
+        ("ТекущаяДата", &[], 0, 0),
+        ("ТекущаяУниверсальнаяДатаВМиллисекундах", &[], 0, 0),
     ];
     for (name, aliases, required, optional) in functions.iter().copied() {
         let function = registry

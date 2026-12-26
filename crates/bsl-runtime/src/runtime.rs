@@ -1,13 +1,15 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::OnceLock;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::collections;
 use crate::decimal::Decimal;
 use crate::error::RuntimeError;
 use crate::heap::{CallableValue, Heap, HeapObject, HostId, IteratorState, RefTarget};
 use crate::ops;
+use crate::table;
 use crate::value::{ObjId, Value, ValueTag};
 
 /// Implementation of an object provided by the host (for example, a runtime
@@ -46,6 +48,7 @@ pub struct Runtime {
     pub heap: Heap,
     pub(crate) hosts: Vec<Box<dyn HostObject>>,
     pub named_globals: HashMap<String, Value>,
+    pub(crate) script_presentations: HashMap<ObjId, String>,
 }
 
 impl Default for Runtime {
@@ -60,6 +63,7 @@ impl Runtime {
             heap: Heap::new(),
             hosts: Vec::new(),
             named_globals: HashMap::new(),
+            script_presentations: HashMap::new(),
         }
     }
 
@@ -170,6 +174,32 @@ impl Runtime {
         self.named_globals.values().copied().collect()
     }
 
+    pub fn clear_script_presentations(&mut self) {
+        self.script_presentations.clear();
+    }
+
+    pub fn set_script_presentation(&mut self, value: Value, text: String) {
+        if let Some(id) = value.as_obj() {
+            self.script_presentations.insert(id, text);
+        }
+    }
+
+    pub(crate) fn script_presentation(&self, value: Value) -> Option<&str> {
+        let id = value.as_obj()?;
+        self.script_presentations.get(&id).map(String::as_str)
+    }
+
+    pub fn table_cell_values(&self, value: Value) -> Option<Vec<Value>> {
+        if value.tag() != ValueTag::Obj {
+            return None;
+        }
+        let id = value.as_obj()?;
+        if !matches!(self.heap.get(id), Ok(HeapObject::ValueTable(_))) {
+            return None;
+        }
+        table::table_cell_values(self, id).ok()
+    }
+
     pub fn install_standard_globals(&mut self) {
         let direction_id = self.heap.alloc(HeapObject::Structure(vec![
             ("СНачала".to_string(), Value::int(0)),
@@ -199,7 +229,7 @@ impl Runtime {
         roots
     }
 
-    pub fn deref_value(&self, value: Value) -> Result<Value, RuntimeError> {
+    pub fn deref_value(&mut self, value: Value) -> Result<Value, RuntimeError> {
         if value.tag() == ValueTag::Ref {
             self.ref_get(value)
         } else {
@@ -207,7 +237,7 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn deref_args(&self, args: &[Value]) -> Result<Vec<Value>, RuntimeError> {
+    pub(crate) fn deref_args(&mut self, args: &[Value]) -> Result<Vec<Value>, RuntimeError> {
         args.iter().map(|arg| self.deref_value(*arg)).collect()
     }
 
@@ -358,6 +388,66 @@ impl Runtime {
                     Err(RuntimeError::UnknownMember(name.to_string()))
                 }
             }
+            ObjectKind::ValueTable => {
+                if let Some(value) = table::table_get_property(self, object_id, name)? {
+                    return Ok(value);
+                }
+                if table::is_table_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::TableColumns => {
+                if let Some(value) = table::table_columns_get_property(self, object_id, name)? {
+                    return Ok(value);
+                }
+                if table::is_table_columns_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::TableColumn => {
+                if let Some(value) = table::table_column_get_property(self, object_id, name)? {
+                    return Ok(value);
+                }
+                if table::is_table_column_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::TableRow => {
+                if let Some(value) = table::table_row_get_property(self, object_id, name)? {
+                    return Ok(value);
+                }
+                if table::is_table_row_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::TableIndices => {
+                if let Some(value) = table::table_indices_member_get(self, object_id, name)? {
+                    return Ok(value);
+                }
+                if table::is_table_indices_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::TableIndex => {
+                if let Some(value) = table::table_index_member_get(self, object_id, name)? {
+                    return Ok(value);
+                }
+                if table::is_table_index_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
             ObjectKind::Host(host_id) => {
                 let found = {
                     let Runtime { heap, hosts, .. } = self;
@@ -401,6 +491,20 @@ impl Runtime {
             }
             ObjectKind::ValueListItem => {
                 collections::value_list_item_member_set(self, object_id, name, value)
+            }
+            ObjectKind::ValueTable => table::table_member_set(self, object_id, name, value),
+            ObjectKind::TableColumns => {
+                table::table_columns_member_set(self, object_id, name, value)
+            }
+            ObjectKind::TableColumn => {
+                table::table_column_member_set(self, object_id, name, value)
+            }
+            ObjectKind::TableRow => table::table_row_member_set(self, object_id, name, value),
+            ObjectKind::TableIndices => {
+                table::table_indices_member_set(self, object_id, name, value)
+            }
+            ObjectKind::TableIndex => {
+                table::table_index_member_set(self, object_id, name, value)
             }
             ObjectKind::Host(host_id) => {
                 let Runtime { heap, hosts, .. } = self;
@@ -462,7 +566,23 @@ impl Runtime {
                     ObjectKind::ValueList => {
                         collections::value_list_index_get(&self.heap, object_id, index)
                     }
-                    ObjectKind::ValueListItem
+                    ObjectKind::ValueTable => {
+                        table::table_index_get(self, object_id, index)
+                    }
+                    ObjectKind::TableColumns => {
+                        table::table_columns_index_get(self, object_id, index)
+                    }
+                    ObjectKind::TableRow => {
+                        table::table_row_index_get(self, object_id, index)
+                    }
+                    ObjectKind::TableIndices => {
+                        table::table_indices_index_get(self, object_id, index)
+                    }
+                    ObjectKind::TableIndex => {
+                        table::table_index_index_get(self, object_id, index)
+                    }
+                    ObjectKind::TableColumn
+                    | ObjectKind::ValueListItem
                     | ObjectKind::TypeDescription
                     | ObjectKind::NumberQualifiers
                     | ObjectKind::StringQualifiers
@@ -510,6 +630,24 @@ impl Runtime {
                     }
                     ObjectKind::ValueList | ObjectKind::ValueListItem => {
                         Err(collections::read_only_error())
+                    }
+                    ObjectKind::TableRow => {
+                        table::table_row_index_set(self, object_id, index, value)
+                    }
+                    ObjectKind::ValueTable => {
+                        table::table_table_index_set(self, object_id, index, value)
+                    }
+                    ObjectKind::TableColumns => {
+                        table::table_columns_index_set(self, object_id, index, value)
+                    }
+                    ObjectKind::TableColumn => {
+                        table::table_column_index_set(self, object_id, index, value)
+                    }
+                    ObjectKind::TableIndices => {
+                        table::table_indices_index_set(self, object_id, index, value)
+                    }
+                    ObjectKind::TableIndex => {
+                        table::table_index_index_set(self, object_id, index, value)
                     }
                     ObjectKind::TypeDescription
                     | ObjectKind::NumberQualifiers
@@ -570,6 +708,24 @@ impl Runtime {
             }
             ObjectKind::ValueListItem => {
                 collections::call_value_list_item_method(self, object_id, name, args)
+            }
+            ObjectKind::ValueTable => {
+                table::call_table_method(self, object_id, name, args)
+            }
+            ObjectKind::TableColumns => {
+                table::call_table_columns_method(self, object_id, name, args)
+            }
+            ObjectKind::TableColumn => {
+                table::call_table_column_method(self, object_id, name, args)
+            }
+            ObjectKind::TableRow => {
+                table::call_table_row_method(self, object_id, name, args)
+            }
+            ObjectKind::TableIndices => {
+                table::call_table_indices_method(self, object_id, name, args)
+            }
+            ObjectKind::TableIndex => {
+                table::call_table_index_method(self, object_id, name, args)
             }
             ObjectKind::Host(host_id) => {
                 let deref_args = self.deref_args(args)?;
@@ -710,6 +866,107 @@ impl Runtime {
                 let text = self.error_description_text(arg)?;
                 Ok(self.alloc_string(&text))
             }
+            "сокрлп" => {
+                let arg = single_builtin_arg(name, &args)?;
+                let text = match arg.tag() {
+                    ValueTag::Str => ops::decode_string(&self.heap, arg)?,
+                    ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => String::new(),
+                    _ => ops::value_to_string(&self.heap, arg)?,
+                };
+                Ok(self.alloc_string(text.trim()))
+            }
+            "кодсимвола" => {
+                if args.is_empty() {
+                    return Err(RuntimeError::InsufficientArguments(name.to_string()));
+                }
+                if args.len() > 2 {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "1 или 2 аргумента",
+                        actual: args.len().to_string(),
+                    });
+                }
+                if args[0].tag() != ValueTag::Str {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "Строка",
+                        actual: ops::type_name(&self.heap, args[0]),
+                    });
+                }
+                let units = ops::string_units(&self.heap, args[0])?.to_vec();
+                let position = match args.get(1).copied() {
+                    None => 1i64,
+                    Some(value) if matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted) => 1,
+                    Some(value) => ops::index_to_i64(&self.heap, value)?,
+                };
+                if position < 1 || position as usize > units.len() {
+                    return Ok(Value::int(0));
+                }
+                let index = position as usize - 1;
+                let unit = units[index];
+                let code = if (0xD800..=0xDBFF).contains(&unit)
+                    && index + 1 < units.len()
+                    && (0xDC00..=0xDFFF).contains(&units[index + 1])
+                {
+                    0x10000
+                        + ((unit as u32 - 0xD800) << 10)
+                        + (units[index + 1] as u32 - 0xDC00)
+                } else {
+                    unit as u32
+                };
+                Ok(Value::int(code as i64))
+            }
+            "формат" => {
+                if args.is_empty() {
+                    return Err(RuntimeError::InsufficientArguments(name.to_string()));
+                }
+                if args.len() > 2 {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "1 или 2 аргумента",
+                        actual: args.len().to_string(),
+                    });
+                }
+                let value = args[0];
+                match value.tag() {
+                    ValueTag::Str => Ok(value),
+                    ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => {
+                        Ok(self.alloc_string(""))
+                    }
+                    _ => {
+                        let rendered = ops::value_to_string(&self.heap, value)?;
+                        Ok(self.alloc_string(&rendered))
+                    }
+                }
+            }
+            "текущаядата" => {
+                if !args.is_empty() {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "0 аргументов",
+                        actual: args.len().to_string(),
+                    });
+                }
+                let seconds = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|duration| duration.as_secs() as i64)
+                    .unwrap_or(0);
+                Ok(Value::date(seconds))
+            }
+            "текущаяуниверсальнаядатавмиллисекундах" => {
+                if !args.is_empty() {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "0 аргументов",
+                        actual: args.len().to_string(),
+                    });
+                }
+                static CLOCK_BASE: OnceLock<(Instant, i64)> = OnceLock::new();
+                let (start, base_millis) = CLOCK_BASE.get_or_init(|| {
+                    let base = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|duration| duration.as_millis() as i64)
+                        .unwrap_or(0);
+                    (Instant::now(), base)
+                });
+                let millis = base_millis.saturating_add(start.elapsed().as_millis() as i64);
+                Ok(Value::int(millis))
+            }
             _ => Err(RuntimeError::UnknownMethod(name.to_string())),
         }
     }
@@ -747,7 +1004,7 @@ impl Runtime {
         self.heap.alloc(HeapObject::Ref(RefTarget::Index { object, index }))
     }
 
-    pub fn ref_get(&self, reference: Value) -> Result<Value, RuntimeError> {
+    pub fn ref_get(&mut self, reference: Value) -> Result<Value, RuntimeError> {
         if reference.tag() != ValueTag::Ref {
             return Err(RuntimeError::TypeMismatch {
                 expected: "Ссылка",
@@ -827,6 +1084,42 @@ impl Runtime {
                             )?
                             .ok_or_else(|| RuntimeError::UnknownMember(name.clone()))
                         }
+                        ObjectKind::ValueTable => table::table_get_property(
+                            self,
+                            object_id,
+                            &name,
+                        )?
+                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
+                        ObjectKind::TableColumns => table::table_columns_get_property(
+                            self,
+                            object_id,
+                            &name,
+                        )?
+                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
+                        ObjectKind::TableColumn => table::table_column_get_property(
+                            self,
+                            object_id,
+                            &name,
+                        )?
+                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
+                        ObjectKind::TableRow => table::table_row_get_property(
+                            self,
+                            object_id,
+                            &name,
+                        )?
+                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
+                        ObjectKind::TableIndices => table::table_indices_member_get(
+                            self,
+                            object_id,
+                            &name,
+                        )?
+                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
+                        ObjectKind::TableIndex => table::table_index_member_get(
+                            self,
+                            object_id,
+                            &name,
+                        )?
+                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
                         ObjectKind::Host(_) => Err(RuntimeError::Unsupported(
                             "Чтение свойства внешнего объекта по ссылке не поддерживается"
                                 .to_string(),
@@ -879,7 +1172,23 @@ impl Runtime {
                         ObjectKind::ValueList => {
                             collections::value_list_index_get(&self.heap, object_id, index)
                         }
+                        ObjectKind::ValueTable => {
+                            table::table_index_get(self, object_id, index)
+                        }
+                        ObjectKind::TableColumns => {
+                            table::table_columns_index_get(self, object_id, index)
+                        }
+                        ObjectKind::TableRow => {
+                            table::table_row_index_get(self, object_id, index)
+                        }
+                        ObjectKind::TableIndices => {
+                            table::table_indices_index_get(self, object_id, index)
+                        }
+                        ObjectKind::TableIndex => {
+                            table::table_index_index_get(self, object_id, index)
+                        }
                         ObjectKind::ValueListItem
+                        | ObjectKind::TableColumn
                         | ObjectKind::TypeDescription
                         | ObjectKind::NumberQualifiers
                         | ObjectKind::StringQualifiers
@@ -985,6 +1294,7 @@ impl Runtime {
                 let id = self.heap.alloc(HeapObject::XmlWriter);
                 Ok(Value::obj(id))
             }
+            "таблицазначений" | "valuetable" => Ok(table::new_value_table(self)),
             "файл" | "file" => self.new_file_object(&args),
             _ => Err(RuntimeError::UnknownType(type_name.to_string())),
         }
@@ -1266,6 +1576,18 @@ impl Runtime {
                 match self.heap.get(object_id)? {
                     HeapObject::Array(items) | HeapObject::FixedArray(items) => items.clone(),
                     HeapObject::ValueList(state) => state.items.clone(),
+                    HeapObject::ValueTable(_) => table::table_row_iterator_items(self, object_id)?,
+                    HeapObject::TableIndices(state) => {
+                        let table_id = state.table;
+                        table::table_index_items(self, table_id)?
+                    }
+                    HeapObject::TableIndex(state) => {
+                        let names = state.columns.clone();
+                        names
+                            .into_iter()
+                            .map(|name| self.alloc_string(&name))
+                            .collect()
+                    }
                     HeapObject::Decimal(_)
                     | HeapObject::String(_)
                     | HeapObject::Structure(_)
@@ -1287,6 +1609,9 @@ impl Runtime {
                     | HeapObject::NumberQualifiers(_)
                     | HeapObject::StringQualifiers(_)
                     | HeapObject::DateQualifiers(_)
+                    | HeapObject::TableColumns(_)
+                    | HeapObject::TableColumn(_)
+                    | HeapObject::TableRow(_)
                     | HeapObject::XmlWriter
                     | HeapObject::ScriptInstance { .. } => {
                         return Err(RuntimeError::Unsupported(format!(
@@ -1401,6 +1726,12 @@ enum ObjectKind {
     JsonReader,
     ValueList,
     ValueListItem,
+    ValueTable,
+    TableColumns,
+    TableColumn,
+    TableRow,
+    TableIndices,
+    TableIndex,
     TypeDescription,
     NumberQualifiers,
     StringQualifiers,
@@ -1420,6 +1751,12 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::JsonReader { .. } => ObjectKind::JsonReader,
         HeapObject::ValueList(_) => ObjectKind::ValueList,
         HeapObject::ValueListItem(_) => ObjectKind::ValueListItem,
+        HeapObject::ValueTable(_) => ObjectKind::ValueTable,
+        HeapObject::TableColumns(_) => ObjectKind::TableColumns,
+        HeapObject::TableColumn(_) => ObjectKind::TableColumn,
+        HeapObject::TableRow(_) => ObjectKind::TableRow,
+        HeapObject::TableIndices(_) => ObjectKind::TableIndices,
+        HeapObject::TableIndex(_) => ObjectKind::TableIndex,
         HeapObject::TypeDescription(_) => ObjectKind::TypeDescription,
         HeapObject::NumberQualifiers(_) => ObjectKind::NumberQualifiers,
         HeapObject::StringQualifiers(_) => ObjectKind::StringQualifiers,

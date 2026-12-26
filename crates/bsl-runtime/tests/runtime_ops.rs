@@ -870,8 +870,10 @@ fn new_object_and_builtins() {
     assert_eq!(type_name(&rt.heap, map), "Соответствие");
     let map2 = rt.new_object("map", &[]).unwrap();
     assert_eq!(type_name(&rt.heap, map2), "Соответствие");
+    let table = rt.new_object("ТаблицаЗначений", &[]).unwrap();
+    assert_eq!(type_name(&rt.heap, table), "ТаблицаЗначений");
     assert!(matches!(
-        rt.new_object("ТаблицаЗначений", &[]),
+        rt.new_object("НеизвестныйТип", &[]),
         Err(RuntimeError::UnknownType(_))
     ));
 

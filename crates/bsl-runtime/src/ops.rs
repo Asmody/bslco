@@ -159,6 +159,18 @@ pub(crate) fn canonical_type_name(name: &str) -> String {
         "stringqualifiers" | "квалификаторыстроки" => "КвалификаторыСтроки".to_string(),
         "datequalifiers" | "квалификаторыдаты" => "КвалификаторыДаты".to_string(),
         "xmlwriter" | "записьxml" => "ЗаписьXML".to_string(),
+        "valuetable" | "таблицазначений" => "ТаблицаЗначений".to_string(),
+        "tablecolumns" | "колонкитаблицызначений" => {
+            "КолонкиТаблицыЗначений".to_string()
+        }
+        "tablecolumn" | "колонкатаблицызначений" => {
+            "КолонкаТаблицыЗначений".to_string()
+        }
+        "tablerow" | "строкатаблицызначений" => "СтрокаТаблицыЗначений".to_string(),
+        "tableindices" | "индексытаблицызначений" => {
+            "ИндексыТаблицыЗначений".to_string()
+        }
+        "tableindex" | "индекстаблицызначений" => "ИндексТаблицыЗначений".to_string(),
         "object" | "объект" => "Объект".to_string(),
         "ref" | "ссылка" => "Ссылка".to_string(),
         _ => name.to_string(),
@@ -213,6 +225,12 @@ pub fn type_name(heap: &Heap, value: Value) -> String {
                 Ok(HeapObject::StringQualifiers(_)) => "КвалификаторыСтроки".to_string(),
                 Ok(HeapObject::DateQualifiers(_)) => "КвалификаторыДаты".to_string(),
                 Ok(HeapObject::XmlWriter) => "ЗаписьXML".to_string(),
+                Ok(HeapObject::ValueTable(_)) => "ТаблицаЗначений".to_string(),
+                Ok(HeapObject::TableColumns(_)) => "КолонкиТаблицыЗначений".to_string(),
+                Ok(HeapObject::TableColumn(_)) => "КолонкаТаблицыЗначений".to_string(),
+                Ok(HeapObject::TableRow(_)) => "СтрокаТаблицыЗначений".to_string(),
+                Ok(HeapObject::TableIndices(_)) => "ИндексыТаблицыЗначений".to_string(),
+                Ok(HeapObject::TableIndex(_)) => "ИндексТаблицыЗначений".to_string(),
                 Ok(HeapObject::Decimal(_))
                 | Ok(HeapObject::String(_))
                 | Ok(HeapObject::Ref(_))
@@ -282,6 +300,12 @@ fn value_to_string_at(
                 HeapObject::StringQualifiers(_) => Ok("КвалификаторыСтроки".to_string()),
                 HeapObject::DateQualifiers(_) => Ok("КвалификаторыДаты".to_string()),
                 HeapObject::XmlWriter => Ok("ЗаписьXML".to_string()),
+                HeapObject::ValueTable(_) => Ok("ТаблицаЗначений".to_string()),
+                HeapObject::TableColumns(_) => Ok("КолонкиТаблицыЗначений".to_string()),
+                HeapObject::TableColumn(_) => Ok("КолонкаТаблицыЗначений".to_string()),
+                HeapObject::TableRow(_) => Ok("СтрокаТаблицыЗначений".to_string()),
+                HeapObject::TableIndices(_) => Ok("ИндексыТаблицыЗначений".to_string()),
+                HeapObject::TableIndex(state) => Ok(state.columns.join(", ")),
                 HeapObject::Decimal(_)
                 | HeapObject::String(_)
                 | HeapObject::Ref(_)
@@ -498,6 +522,22 @@ fn compare_values(heap: &Heap, left: Value, right: Value) -> Result<Ordering, Ru
     })
 }
 
+fn date_delta(heap: &Heap, value: Value) -> Result<i64, RuntimeError> {
+    match value.tag() {
+        ValueTag::Int => Ok(value.as_int().unwrap_or(0)),
+        ValueTag::Decimal => decimal_from_value(heap, value)?
+            .to_i64_exact()
+            .ok_or_else(|| RuntimeError::TypeMismatch {
+                expected: "целое число",
+                actual: "Число".to_string(),
+            }),
+        _ => Err(RuntimeError::TypeMismatch {
+            expected: "Число",
+            actual: type_name(heap, value),
+        }),
+    }
+}
+
 impl Runtime {
     pub(crate) fn alloc_parsed_number(&mut self, parsed: ParsedNumber) -> Value {
         match parsed {
@@ -583,6 +623,18 @@ impl Runtime {
     }
 
     fn add_values(&mut self, left: Value, right: Value) -> Result<Value, RuntimeError> {
+        if left.tag() == ValueTag::Date && is_numeric(right.tag()) {
+            if let Some(seconds) = left.as_date() {
+                let delta = date_delta(&self.heap, right)?;
+                return Ok(Value::date(seconds.saturating_add(delta)));
+            }
+        }
+        if right.tag() == ValueTag::Date && is_numeric(left.tag()) {
+            if let Some(seconds) = right.as_date() {
+                let delta = date_delta(&self.heap, left)?;
+                return Ok(Value::date(seconds.saturating_add(delta)));
+            }
+        }
         if let (Some(l), Some(r)) = (left.as_int(), right.as_int()) {
             if let Some(sum) = l.checked_add(r) {
                 return Ok(Value::int(sum));
@@ -613,6 +665,17 @@ impl Runtime {
     }
 
     fn sub_values(&mut self, left: Value, right: Value) -> Result<Value, RuntimeError> {
+        if left.tag() == ValueTag::Date && is_numeric(right.tag()) {
+            if let Some(seconds) = left.as_date() {
+                let delta = date_delta(&self.heap, right)?;
+                return Ok(Value::date(seconds.saturating_sub(delta)));
+            }
+        }
+        if left.tag() == ValueTag::Date && right.tag() == ValueTag::Date {
+            if let (Some(l), Some(r)) = (left.as_date(), right.as_date()) {
+                return Ok(Value::int(l.saturating_sub(r)));
+            }
+        }
         if let (Some(l), Some(r)) = (left.as_int(), right.as_int()) {
             if let Some(difference) = l.checked_sub(r) {
                 return Ok(Value::int(difference));

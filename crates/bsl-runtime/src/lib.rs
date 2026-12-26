@@ -7,6 +7,7 @@ pub mod json;
 pub mod ops;
 pub mod runtime;
 pub mod strings;
+pub mod table;
 pub mod value;
 
 pub use decimal::Decimal;

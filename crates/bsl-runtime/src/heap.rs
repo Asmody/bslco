@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::decimal::Decimal;
 use crate::error::RuntimeError;
 use crate::value::{ObjId, Value};
@@ -68,6 +70,55 @@ pub struct TypeDescriptionState {
     pub date_qualifiers: Value,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum IndexKey {
+    Str(Vec<u16>),
+    Int(i64),
+    Bool(bool),
+    Date(i64),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValueTableState {
+    pub columns: Vec<Value>,
+    pub rows: Vec<Value>,
+    pub columns_collection: Option<Value>,
+    pub indices_collection: Option<Value>,
+    pub indices: Vec<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableColumnsState {
+    pub table: ObjId,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableColumnState {
+    pub name: String,
+    pub type_desc: Value,
+    pub width: i64,
+    pub owner: Option<ObjId>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableRowState {
+    pub owner: ObjId,
+    pub index: usize,
+    pub values: Vec<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableIndicesState {
+    pub table: ObjId,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableIndexState {
+    pub table: ObjId,
+    pub columns: Vec<String>,
+    pub map: Option<HashMap<IndexKey, Vec<Value>>>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum HeapObject {
     Decimal(Decimal),
@@ -99,6 +150,12 @@ pub enum HeapObject {
     NumberQualifiers(NumberQualifiersState),
     StringQualifiers(StringQualifiersState),
     DateQualifiers(DateQualifiersState),
+    ValueTable(ValueTableState),
+    TableColumns(TableColumnsState),
+    TableColumn(TableColumnState),
+    TableRow(TableRowState),
+    TableIndices(TableIndicesState),
+    TableIndex(TableIndexState),
     XmlWriter,
 }
 
@@ -324,6 +381,47 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
             push_value(state.number_qualifiers);
             push_value(state.string_qualifiers);
             push_value(state.date_qualifiers);
+        }
+        HeapObject::ValueTable(state) => {
+            for column in &state.columns {
+                push_value(*column);
+            }
+            for row in &state.rows {
+                push_value(*row);
+            }
+            if let Some(value) = state.columns_collection {
+                push_value(value);
+            }
+            if let Some(value) = state.indices_collection {
+                push_value(value);
+            }
+            for index in &state.indices {
+                push_value(*index);
+            }
+        }
+        HeapObject::TableColumns(state) => push_value(Value::obj(state.table)),
+        HeapObject::TableColumn(state) => {
+            push_value(state.type_desc);
+            if let Some(owner) = state.owner {
+                push_value(Value::obj(owner));
+            }
+        }
+        HeapObject::TableRow(state) => {
+            push_value(Value::obj(state.owner));
+            for value in &state.values {
+                push_value(*value);
+            }
+        }
+        HeapObject::TableIndices(state) => push_value(Value::obj(state.table)),
+        HeapObject::TableIndex(state) => {
+            push_value(Value::obj(state.table));
+            if let Some(map) = &state.map {
+                for bucket in map.values() {
+                    for row in bucket {
+                        push_value(*row);
+                    }
+                }
+            }
         }
         HeapObject::Decimal(_)
         | HeapObject::String(_)
