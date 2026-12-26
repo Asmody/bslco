@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use bsl_ir::{AirParam, FuncId};
-use bsl_runtime::{value_to_string, ObjId, RuntimeError, Value};
+use bsl_runtime::{value_to_string, HeapObject, ObjId, RuntimeError, Value};
 use bsl_semantics::ModuleId;
 use bsl_syntax::{
     parse_code_batch, parse_expression, BinaryOp, Diagnostic, Expr, Ident, Severity, SourceId,
@@ -529,17 +529,19 @@ fn schedule_call<'a>(
         }
 
         if let Some(value) = lookup_variable(vm, frame_index, ctx, &ident.name)? {
-            vm.root_push(value);
-            values.push(value);
-            let groups: Vec<Vec<EvalTask<'a>>> = ast_args
-                .iter()
-                .map(|arg| vec![EvalTask::Expr(arg)])
-                .collect();
-            work.push(EvalTask::InvokeDynamic {
-                arg_count: ast_args.len(),
-            });
-            push_task_groups(work, groups);
-            return Ok(());
+            if is_callable_value(vm, value) {
+                vm.root_push(value);
+                values.push(value);
+                let groups: Vec<Vec<EvalTask<'a>>> = ast_args
+                    .iter()
+                    .map(|arg| vec![EvalTask::Expr(arg)])
+                    .collect();
+                work.push(EvalTask::InvokeDynamic {
+                    arg_count: ast_args.len(),
+                });
+                push_task_groups(work, groups);
+                return Ok(());
+            }
         }
 
         let lower = ident.name.to_lowercase();
@@ -632,6 +634,16 @@ fn static_arg_groups<'a>(
     groups
 }
 
+fn is_callable_value(vm: &Vm, value: Value) -> bool {
+    let Some(id) = value.as_obj() else {
+        return false;
+    };
+    matches!(
+        vm.runtime().heap.get(id),
+        Ok(HeapObject::BoundMethod { .. }) | Ok(HeapObject::Callable(_))
+    )
+}
+
 fn is_lvalue_expr(expr: &Expr) -> bool {
     matches!(
         expr,
@@ -662,9 +674,7 @@ fn ref_ident_value(
             Err(error) => Err(vm.runtime_step_error(error)),
         };
     }
-    let cell = vm.runtime_mut().make_ref_cell(Value::undefined());
-    ctx.locals.insert(key, cell);
-    Ok(Value::ref_value(cell))
+    Err(vm.bsl_message_error(format!("Неизвестный идентификатор: {name}")))
 }
 
 fn caught_description(vm: &mut Vm, ctx: &EvalContext) -> Result<String, StepError> {
@@ -891,8 +901,8 @@ fn exec_foreach(
     body: &[Stmt],
 ) -> Result<Flow, StepError> {
     let collection_value = eval_expr(vm, frame_index, ctx, collection)?;
-    let is_script_iterator = vm.is_script_instance(collection_value);
-    let iterator = if is_script_iterator {
+    let collection_is_script = vm.is_script_instance(collection_value);
+    let iterator = if collection_is_script {
         vm.call_instance_method_by_name(collection_value, "ПолучитьИтератор", &[], false)?
     } else {
         match vm.runtime_mut().alloc_iterator(collection_value) {
@@ -900,6 +910,7 @@ fn exec_foreach(
             Err(error) => return Err(vm.runtime_step_error(error)),
         }
     };
+    let is_script_iterator = vm.is_script_instance(iterator);
     vm.root_push(iterator);
     let outcome = foreach_iterations(vm, frame_index, ctx, var, body, iterator, is_script_iterator);
     if is_script_iterator {

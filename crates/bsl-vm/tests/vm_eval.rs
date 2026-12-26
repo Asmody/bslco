@@ -1,7 +1,5 @@
 mod common;
 
-use std::path::Path;
-
 use bsl_runtime::{value_to_string, Value};
 use common::{build_vm, build_vm_keep, run_export, run_export_text};
 
@@ -321,17 +319,88 @@ fn eval_recursive_nested_expressions() {
     assert_eq!(result.as_int(), Some(101));
 }
 
+const DIRECTORY_LIB_MAIN_SOURCE: &str = r#"
+Функция Тест() Экспорт
+    ПодключитьСценарий("src/Тесты/Тест.os", "ТестEvalInLibraries");
+    А = Новый ТестEvalInLibraries();
+    Возврат А.Тест();
+КонецФункции
+"#;
+
+const DIRECTORY_LIB_ENTRY_SOURCE: &str = r#"
+#Использовать ".."
+
+Функция Тест() Экспорт
+    Инструмент.Тест();
+    А = Вычислить("Инструмент");
+    Возврат А.Тест();
+КонецФункции
+"#;
+
+const DIRECTORY_LIB_MODULE_SOURCE: &str = r#"
+Функция Тест() Экспорт
+    Возврат 1;
+КонецФункции
+"#;
+
 #[test]
 fn directory_import_eval_loaded_module_object() {
-    let fixture = "C:/w/onescript/OneScript/tests/eval-in-libraries/src/Тесты/Тест.os";
-    assert!(
-        Path::new(fixture).is_file(),
-        "reference fixture missing: {fixture}"
+    let files = [
+        ("main.os", DIRECTORY_LIB_MAIN_SOURCE),
+        ("src/Тесты/Тест.os", DIRECTORY_LIB_ENTRY_SOURCE),
+        ("src/Модули/Инструмент.os", DIRECTORY_LIB_MODULE_SOURCE),
+    ];
+    let (mut vm, dir) = build_vm_keep(&files);
+    let result = vm.call_export("main", "Тест", vec![]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(result.expect("directory import eval").as_int(), Some(1));
+}
+
+const NONCALLABLE_FALLTHROUGH_SOURCE: &str = r#"
+Функция ТестВстроенная() Экспорт
+    Лев = 42;
+    Возврат Вычислить("Лев(""привет"", 2)");
+КонецФункции
+
+Функция ТестСпециальная() Экспорт
+    Вычислить = 42;
+    Возврат Вычислить("Вычислить(""2 + 2"")");
+КонецФункции
+"#;
+
+#[test]
+fn eval_non_callable_variable_falls_through_to_global_builtin_or_special() {
+    let files = [("main.os", NONCALLABLE_FALLTHROUGH_SOURCE)];
+    assert_eq!(
+        run_export_text(&files, "main", "ТестВстроенная", vec![]).unwrap(),
+        "пр"
     );
-    let source = format!(
-        "Функция Тест() Экспорт\n    ПодключитьСценарий(\"{fixture}\", \"ТестEvalInLibraries\");\n    А = Новый ТестEvalInLibraries();\n    Возврат А.Тест();\nКонецФункции\n"
+    assert_eq!(
+        run_export(&files, "main", "ТестСпециальная", vec![])
+            .unwrap()
+            .as_int(),
+        Some(4)
     );
-    let files = [("main.os", source.as_str())];
+}
+
+const UNKNOWN_BYREF_SOURCE: &str = r#"
+Процедура Проц(Пар)
+    Пар = 1;
+КонецПроцедуры
+
+Функция Тест() Экспорт
+    Попытка
+        Выполнить "Проц(Неизвестная);";
+    Исключение
+        Возврат 1;
+    КонецПопытки;
+    Возврат 0;
+КонецФункции
+"#;
+
+#[test]
+fn eval_byref_argument_to_unknown_identifier_is_an_error() {
+    let files = [("main.os", UNKNOWN_BYREF_SOURCE)];
     let result = run_export(&files, "main", "Тест", vec![]).unwrap();
     assert_eq!(result.as_int(), Some(1));
 }
