@@ -1090,3 +1090,195 @@ fn table_gc_traces_rows_columns_and_cells() {
     assert!(freed > 0);
     assert!(rt.heap.get(table.as_obj().unwrap()).is_err());
 }
+
+
+#[test]
+fn indexed_lookup_handles_key_type_transitions_and_detached_rows() {
+    let mut rt = Runtime::new();
+    let table = new_table(&mut rt);
+    add_column(&mut rt, table, "К");
+    let indices = field(&mut rt, table, "Индексы");
+    let index = call_s(&mut rt, indices, "Добавить", "К");
+    let row = add_row(&mut rt, table);
+    set_cell(&mut rt, row, "К", Value::int(1));
+
+    let col = s(&mut rt, "К");
+    let found = call(&mut rt, table, "Найти", &[Value::int(1), col]);
+    assert!(values_equal(&rt.heap, found, row).unwrap());
+
+    // Int(1) and Decimal(1.0) are equal by values_equal, but Decimal is not
+    // keyable by the fast index. Later transitions must not expose a stale bucket.
+    let decimal = rt.alloc_decimal(Decimal::parse("1.0").unwrap());
+    set_cell(&mut rt, row, "К", decimal);
+    let col = s(&mut rt, "К");
+    let found = call(&mut rt, table, "Найти", &[Value::int(1), col]);
+    assert!(values_equal(&rt.heap, found, row).unwrap());
+
+    set_cell(&mut rt, row, "К", Value::undefined());
+    let col = s(&mut rt, "К");
+    let found = call(&mut rt, table, "Найти", &[Value::int(1), col]);
+    assert_eq!(found, Value::undefined());
+
+    set_cell(&mut rt, row, "К", Value::int(2));
+    let col = s(&mut rt, "К");
+    let stale = call(&mut rt, table, "Найти", &[Value::int(1), col]);
+    assert_eq!(stale, Value::undefined());
+    let col = s(&mut rt, "К");
+    let found = call(&mut rt, table, "Найти", &[Value::int(2), col]);
+    assert!(values_equal(&rt.heap, found, row).unwrap());
+
+    // Mutating a detached row must not pollute the table's index buckets.
+    call(&mut rt, table, "Удалить", &[row]);
+    set_cell(&mut rt, row, "К", Value::int(5));
+    let col = s(&mut rt, "К");
+    let found = call(&mut rt, table, "Найти", &[Value::int(5), col]);
+    assert_eq!(found, Value::undefined());
+
+    let new_row = add_row(&mut rt, table);
+    set_cell(&mut rt, new_row, "К", Value::int(2));
+    let col = s(&mut rt, "К");
+    let found = call(&mut rt, table, "Найти", &[Value::int(2), col]);
+    assert!(values_equal(&rt.heap, found, new_row).unwrap());
+    let _ = index;
+}
+
+#[test]
+fn index_lifecycle_on_table_clear_and_column_delete() {
+    let mut rt = Runtime::new();
+    let table = new_table(&mut rt);
+    add_column(&mut rt, table, "К1");
+    add_column(&mut rt, table, "К2");
+    let indices = field(&mut rt, table, "Индексы");
+    call_s(&mut rt, indices, "Добавить", "К1");
+    call_s(&mut rt, indices, "Добавить", "К1, К2");
+    call_s(&mut rt, indices, "Добавить", "К2");
+    assert_eq!(int_value(&mut rt, indices, "Количество", &[]), 3);
+
+    // Table row clear drops all indexes.
+    call(&mut rt, table, "Очистить", &[]);
+    assert_eq!(row_count(&mut rt, table), 0);
+    assert_eq!(int_value(&mut rt, indices, "Количество", &[]), 0);
+
+    let table2 = new_table(&mut rt);
+    add_column(&mut rt, table2, "К1");
+    add_column(&mut rt, table2, "К2");
+    let indices2 = field(&mut rt, table2, "Индексы");
+    call_s(&mut rt, indices2, "Добавить", "К1");
+    call_s(&mut rt, indices2, "Добавить", "К1, К2");
+    call_s(&mut rt, indices2, "Добавить", "К2");
+    let cols2 = columns(&mut rt, table2);
+    call_s(&mut rt, cols2, "Удалить", "К1");
+    assert_eq!(int_value(&mut rt, indices2, "Количество", &[]), 1);
+    let remaining = rt.index_get(indices2, Value::int(0)).unwrap();
+    assert_eq!(text(&rt, remaining), "К2");
+
+    // Clearing all columns keeps an index with an empty field list,
+    // matching ValueTableIndex.os reference semantics.
+    call(&mut rt, cols2, "Очистить", &[]);
+    assert_eq!(int_value(&mut rt, indices2, "Количество", &[]), 1);
+    let remaining = rt.index_get(indices2, Value::int(0)).unwrap();
+    assert_eq!(text(&rt, remaining), "");
+}
+
+#[test]
+fn find_rows_with_columns_restriction() {
+    let mut rt = Runtime::new();
+    let table = new_table(&mut rt);
+    add_column(&mut rt, table, "A");
+    add_column(&mut rt, table, "B");
+    let r1 = add_row(&mut rt, table);
+    set_cell(&mut rt, r1, "A", Value::int(1));
+    set_cell(&mut rt, r1, "B", Value::int(2));
+    let r2 = add_row(&mut rt, table);
+    set_cell(&mut rt, r2, "A", Value::int(1));
+    set_cell(&mut rt, r2, "B", Value::int(3));
+    let r3 = add_row(&mut rt, table);
+    set_cell(&mut rt, r3, "A", Value::int(2));
+    set_cell(&mut rt, r3, "B", Value::int(2));
+
+    let filter = rt.alloc_structure_with(vec![
+        ("A".to_string(), Value::int(1)),
+        ("B".to_string(), Value::int(2)),
+    ]);
+
+    let all = call(&mut rt, table, "НайтиСтроки", &[filter]);
+    assert_eq!(int_value(&mut rt, all, "Количество", &[]), 1);
+    let first = rt.index_get(all, Value::int(0)).unwrap();
+    assert!(values_equal(&rt.heap, first, r1).unwrap());
+
+    let empty_spec = s(&mut rt, "");
+    let all_explicit = call(&mut rt, table, "НайтиСтроки", &[filter, empty_spec]);
+    assert_eq!(int_value(&mut rt, all_explicit, "Количество", &[]), 1);
+
+    let only_a = s(&mut rt, "A");
+    let matched_a = call(&mut rt, table, "НайтиСтроки", &[filter, only_a]);
+    assert_eq!(int_value(&mut rt, matched_a, "Количество", &[]), 2);
+    let first = rt.index_get(matched_a, Value::int(0)).unwrap();
+    let second = rt.index_get(matched_a, Value::int(1)).unwrap();
+    assert!(values_equal(&rt.heap, first, r1).unwrap());
+    assert!(values_equal(&rt.heap, second, r2).unwrap());
+
+    let only_b = s(&mut rt, "B");
+    let matched_b = call(&mut rt, table, "НайтиСтроки", &[filter, only_b]);
+    assert_eq!(int_value(&mut rt, matched_b, "Количество", &[]), 2);
+    let first = rt.index_get(matched_b, Value::int(0)).unwrap();
+    let second = rt.index_get(matched_b, Value::int(1)).unwrap();
+    assert!(values_equal(&rt.heap, first, r1).unwrap());
+    assert!(values_equal(&rt.heap, second, r3).unwrap());
+
+    let both = s(&mut rt, "A, B");
+    let matched_both = call(&mut rt, table, "НайтиСтроки", &[filter, both]);
+    assert_eq!(int_value(&mut rt, matched_both, "Количество", &[]), 1);
+
+    let bad_spec = s(&mut rt, "Нет");
+    assert!(call_result(&mut rt, table, "НайтиСтроки", &[filter, bad_spec]).is_err());
+    assert!(call_result(&mut rt, table, "НайтиСтроки", &[filter, Value::int(1)]).is_err());
+}
+
+#[test]
+fn table_gc_traces_indices_and_index_bucket_handles() {
+    let mut rt = Runtime::new();
+    let table = new_table(&mut rt);
+    add_column(&mut rt, table, "К");
+    let indices = field(&mut rt, table, "Индексы");
+    let index = call_s(&mut rt, indices, "Добавить", "К");
+    let row = add_row(&mut rt, table);
+    let payload = s(&mut rt, "значение");
+    set_cell(&mut rt, row, "К", payload);
+
+    let table_id = table.as_obj().unwrap();
+    let indices_id = indices.as_obj().unwrap();
+    let index_id = index.as_obj().unwrap();
+    let row_id = row.as_obj().unwrap();
+    let payload_id = payload.heap_obj().unwrap();
+
+    let _ = rt.heap.collect(&[table]);
+    assert!(rt.heap.get(index_id).is_ok());
+    match rt.heap.get(index_id).unwrap() {
+        HeapObject::TableIndex(state) => {
+            let has_bucket_row = state
+                .map
+                .as_ref()
+                .map(|map| map.values().any(|bucket| bucket.contains(&row)))
+                .unwrap_or(false);
+            assert!(has_bucket_row, "index bucket should contain the indexed row");
+        }
+        other => panic!("expected TableIndex, got {other:?}"),
+    }
+
+    // Rooting only the index keeps its table and bucket row alive via GC tracing.
+    let _ = rt.heap.collect(&[index]);
+    assert!(rt.heap.get(table_id).is_ok());
+    assert!(rt.heap.get(row_id).is_ok());
+    assert!(rt.heap.get(payload_id).is_ok());
+
+    // Clearing table rows/indices releases the row, payload, and detached index.
+    call(&mut rt, table, "Очистить", &[]);
+    assert_eq!(int_value(&mut rt, indices, "Количество", &[]), 0);
+    let _ = rt.heap.collect(&[table]);
+    assert!(rt.heap.get(index_id).is_err());
+    assert!(rt.heap.get(row_id).is_err());
+    assert!(rt.heap.get(payload_id).is_err());
+    assert!(rt.heap.get(table_id).is_ok());
+    assert!(rt.heap.get(indices_id).is_ok());
+}

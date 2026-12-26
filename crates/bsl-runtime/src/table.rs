@@ -822,6 +822,42 @@ fn is_skipped_index_value(value: Value) -> bool {
     )
 }
 
+#[derive(PartialEq, Eq)]
+enum IndexValueState {
+    Skipped,
+    Key(IndexKey),
+    Unkeyable,
+}
+
+fn index_value_state(heap: &Heap, value: Value) -> IndexValueState {
+    if is_skipped_index_value(value) {
+        IndexValueState::Skipped
+    } else if let Some(key) = index_key(heap, value) {
+        IndexValueState::Key(key)
+    } else {
+        IndexValueState::Unkeyable
+    }
+}
+
+fn row_belongs_to_table(
+    runtime: &Runtime,
+    table_id: ObjId,
+    row_value: Value,
+) -> Result<bool, RuntimeError> {
+    let Some(id) = row_value.as_obj() else {
+        return Ok(false);
+    };
+    let (owner, index) = match runtime.heap.get(id)? {
+        HeapObject::TableRow(state) => (state.owner, state.index),
+        _ => return Ok(false),
+    };
+    if owner != table_id {
+        return Ok(false);
+    }
+    let table = table_state(&runtime.heap, table_id)?;
+    Ok(table.rows.get(index).copied() == Some(row_value))
+}
+
 fn row_cell_at(heap: &Heap, row_handle: Value, column_index: usize) -> Result<Value, RuntimeError> {
     let id = row_handle.as_obj().ok_or(RuntimeError::InvalidHandle)?;
     let state = row_state(heap, id)?;
@@ -919,22 +955,18 @@ fn update_index_after_cell_change(
     old_value: Value,
     new_value: Value,
 ) -> Result<(), RuntimeError> {
-    if values_equal(&runtime.heap, old_value, new_value)? {
+    // A detached row must not mutate the table's index buckets.
+    if !row_belongs_to_table(runtime, table_id, row_value)? {
+        return Ok(());
+    }
+    let old_state = index_value_state(&runtime.heap, old_value);
+    let new_state = index_value_state(&runtime.heap, new_value);
+    if old_state == new_state {
         return Ok(());
     }
     let column_name = column_name_at(&runtime.heap, table_id, column_index)?;
     let index_handles = table_state(&runtime.heap, table_id)?.indices.clone();
-    let old_key = if is_skipped_index_value(old_value) {
-        None
-    } else {
-        index_key(&runtime.heap, old_value)
-    };
-    let new_key = if is_skipped_index_value(new_value) {
-        None
-    } else {
-        index_key(&runtime.heap, new_value)
-    };
-    let new_unkeyable = !is_skipped_index_value(new_value) && new_key.is_none();
+    let new_unkeyable = matches!(new_state, IndexValueState::Unkeyable);
     for handle in index_handles {
         let Some(index_id) = handle.as_obj() else {
             continue;
@@ -943,26 +975,26 @@ fn update_index_after_cell_change(
         if columns.len() != 1 || !names_equal(&columns[0], &column_name) {
             continue;
         }
-        let old_key_clone = old_key.clone();
-        let new_key_clone = new_key.clone();
         if let HeapObject::TableIndex(state) = runtime.heap.get_mut(index_id)? {
             if new_unkeyable {
+                // Decimals and other non-keyable values require the linear
+                // equality fallback; old buckets must not be consulted.
                 state.map = None;
                 continue;
             }
             let Some(map) = state.map.as_mut() else {
                 continue;
             };
-            if let Some(old_key) = old_key_clone {
-                if let Some(bucket) = map.get_mut(&old_key) {
+            if let IndexValueState::Key(old_key) = &old_state {
+                if let Some(bucket) = map.get_mut(old_key) {
                     bucket.retain(|value| *value != row_value);
                     if bucket.is_empty() {
-                        map.remove(&old_key);
+                        map.remove(old_key);
                     }
                 }
             }
-            if let Some(new_key) = new_key_clone {
-                let bucket = map.entry(new_key).or_default();
+            if let IndexValueState::Key(new_key) = &new_state {
+                let bucket = map.entry(new_key.clone()).or_default();
                 if !bucket.contains(&row_value) {
                     bucket.push(row_value);
                 }
@@ -1010,16 +1042,19 @@ fn lookup_indexed_row(
     if bucket.is_empty() {
         return Ok(Some(Value::undefined()));
     }
-    let rows = row_handles(&runtime.heap, table_id)?;
     let mut best: Option<(usize, Value)> = None;
     for candidate in bucket {
+        if !row_belongs_to_table(runtime, table_id, candidate)? {
+            continue;
+        }
+        let cell = row_cell_at(&runtime.heap, candidate, column_index)?;
+        if !values_equal(&runtime.heap, cell, needle)? {
+            continue;
+        }
         let Some(id) = candidate.as_obj() else {
             continue;
         };
         let index = row_state(&runtime.heap, id)?.index;
-        if rows.get(index).copied() != Some(candidate) {
-            continue;
-        }
         match best {
             Some((best_index, _)) if best_index <= index => {}
             _ => best = Some((index, candidate)),
@@ -1085,10 +1120,10 @@ fn collect_rows_argument(
             match runtime.heap.get(id)? {
                 HeapObject::Array(items) | HeapObject::FixedArray(items) => items.clone(),
                 HeapObject::Structure(fields) => {
-                    return filter_rows_by_structure(runtime, table_id, fields);
+                    return filter_rows_by_structure(runtime, table_id, fields, None);
                 }
                 HeapObject::FixedStructure(fields) => {
-                    return filter_rows_by_structure(runtime, table_id, fields);
+                    return filter_rows_by_structure(runtime, table_id, fields, None);
                 }
                 _ => return Err(invalid_argument_type_error()),
             }
@@ -1117,11 +1152,17 @@ fn filter_rows_by_structure(
     runtime: &Runtime,
     table_id: ObjId,
     fields: &[(String, Value)],
+    allowed_columns: Option<&[usize]>,
 ) -> Result<Vec<Value>, RuntimeError> {
     let mut resolved = Vec::with_capacity(fields.len());
     for (key, value) in fields {
         let column_index = find_column_index(&runtime.heap, table_id, key)?
             .ok_or_else(|| missing_column_error(key))?;
+        if let Some(allowed) = allowed_columns {
+            if !allowed.contains(&column_index) {
+                continue;
+            }
+        }
         resolved.push((column_index, *value));
     }
     let mut rows = Vec::new();
@@ -1301,8 +1342,18 @@ pub(crate) fn call_table_method(
                     "Слишком много фактических параметров".to_string(),
                 ));
             }
-            table_state_mut(&mut runtime.heap, table_id)?.rows.clear();
-            rebuild_index_maps(runtime, table_id)?;
+            let removed_indices = {
+                let state = table_state_mut(&mut runtime.heap, table_id)?;
+                state.rows.clear();
+                std::mem::take(&mut state.indices)
+            };
+            for handle in removed_indices {
+                if let Some(index_id) = handle.as_obj() {
+                    if let HeapObject::TableIndex(state) = runtime.heap.get_mut(index_id)? {
+                        state.map = None;
+                    }
+                }
+            }
             Ok(Value::undefined())
         }
         "индекс" => {
@@ -1502,7 +1553,7 @@ pub(crate) fn call_table_method(
                 }
                 _ => return Err(invalid_argument_type_error()),
             };
-            if args.len() == 2
+            let selected_columns = if args.len() == 2
                 && !matches!(
                     args[1].tag(),
                     ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
@@ -1512,9 +1563,21 @@ pub(crate) fn call_table_method(
                     return Err(invalid_argument_type_error());
                 }
                 let text = decode_string(&runtime.heap, args[1])?;
-                let _ = parse_column_spec_list(runtime, table_id, &text)?;
-            }
-            let rows = filter_rows_by_structure(runtime, table_id, &fields)?;
+                let list = parse_column_spec_list(runtime, table_id, &text)?;
+                if list.is_empty() {
+                    None
+                } else {
+                    Some(list)
+                }
+            } else {
+                None
+            };
+            let rows = filter_rows_by_structure(
+                runtime,
+                table_id,
+                &fields,
+                selected_columns.as_deref(),
+            )?;
             Ok(runtime.alloc_array(rows))
         }
         "сортировать" => {
@@ -2010,15 +2073,24 @@ pub(crate) fn call_table_columns_method(
                 }
             }
             let index_handles = table_state(&runtime.heap, table_id)?.indices.clone();
+            let mut kept_indices = Vec::new();
             for handle in index_handles {
-                if let Some(index_id) = handle.as_obj() {
+                let Some(index_id) = handle.as_obj() else {
+                    continue;
+                };
+                let uses_removed_column = index_state(&runtime.heap, index_id)?
+                    .columns
+                    .iter()
+                    .any(|column| names_equal(column, &removed_name));
+                if uses_removed_column {
                     if let HeapObject::TableIndex(state) = runtime.heap.get_mut(index_id)? {
-                        state
-                            .columns
-                            .retain(|column| !names_equal(column, &removed_name));
+                        state.map = None;
                     }
+                } else {
+                    kept_indices.push(handle);
                 }
             }
+            table_state_mut(&mut runtime.heap, table_id)?.indices = kept_indices;
             rebuild_index_maps(runtime, table_id)?;
             Ok(Value::undefined())
         }
@@ -2263,9 +2335,14 @@ pub(crate) fn call_table_indices_method(
                     let Some(position) = indices.iter().position(|handle| *handle == args[0]) else {
                         return Err(invalid_argument_type_error());
                     };
-                    table_state_mut(&mut runtime.heap, table_id)?
+                    let removed = table_state_mut(&mut runtime.heap, table_id)?
                         .indices
                         .remove(position);
+                    if let Some(index_id) = removed.as_obj() {
+                        if let HeapObject::TableIndex(state) = runtime.heap.get_mut(index_id)? {
+                            state.map = None;
+                        }
+                    }
                 }
                 ValueTag::Int | ValueTag::Decimal => {
                     let position = parse_strict_index(&runtime.heap, args[0])?;
@@ -2273,9 +2350,14 @@ pub(crate) fn call_table_indices_method(
                     if position < 0 || position as u128 >= len as u128 {
                         return Err(index_range_error());
                     }
-                    table_state_mut(&mut runtime.heap, table_id)?
+                    let removed = table_state_mut(&mut runtime.heap, table_id)?
                         .indices
                         .remove(position as usize);
+                    if let Some(index_id) = removed.as_obj() {
+                        if let HeapObject::TableIndex(state) = runtime.heap.get_mut(index_id)? {
+                            state.map = None;
+                        }
+                    }
                 }
                 _ => return Err(invalid_argument_type_error()),
             }
@@ -2297,7 +2379,17 @@ pub(crate) fn call_table_indices_method(
                     "Слишком много фактических параметров".to_string(),
                 ));
             }
-            table_state_mut(&mut runtime.heap, table_id)?.indices.clear();
+            let removed = {
+                let state = table_state_mut(&mut runtime.heap, table_id)?;
+                std::mem::take(&mut state.indices)
+            };
+            for handle in removed {
+                if let Some(index_id) = handle.as_obj() {
+                    if let HeapObject::TableIndex(state) = runtime.heap.get_mut(index_id)? {
+                        state.map = None;
+                    }
+                }
+            }
             Ok(Value::undefined())
         }
         _ => Err(RuntimeError::UnknownMethod(name.to_string())),
