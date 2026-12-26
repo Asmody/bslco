@@ -35,6 +35,16 @@ fn assert_read_only(result: Result<(), RuntimeError>) {
     }
 }
 
+fn assert_constructor_not_found(result: Result<Value, RuntimeError>, type_name: &str) {
+    match result {
+        Err(RuntimeError::Bsl(message)) => assert_eq!(
+            message,
+            format!("Конструктор не найден ({type_name})")
+        ),
+        other => panic!("expected missing constructor error for {type_name}, got {other:?}"),
+    }
+}
+
 macro_rules! call {
     ($rt:ident, $obj:expr, $name:expr $(, $arg:expr)* $(,)?) => {{
         let args = vec![$($arg),*];
@@ -114,7 +124,7 @@ fn fixed_collection_heap_variants_type_names_and_gc() {
     }
     let array_type = rt.type_of(fixed_array);
     assert_eq!(type_label(&rt, array_type), "ФиксированныйМассив");
-    let fixed_alias = new_obj!(rt, "fixedarray", ).unwrap();
+    let fixed_alias = new_obj!(rt, "fixedarray", source_array).unwrap();
     assert_eq!(
         type_label_of!(rt, rt.type_of(fixed_alias)),
         "ФиксированныйМассив"
@@ -170,7 +180,7 @@ fn fixed_collection_heap_variants_type_names_and_gc() {
         type_label_of!(rt, rt.type_of(fixed_map)),
         "ФиксированноеСоответствие"
     );
-    let fixed_map_alias = new_obj!(rt, "fixedmap", ).unwrap();
+    let fixed_map_alias = new_obj!(rt, "fixedmap", map).unwrap();
     assert_eq!(
         type_label_of!(rt, rt.type_of(fixed_map_alias)),
         "ФиксированноеСоответствие"
@@ -683,8 +693,10 @@ fn fixed_structure_constructor_validation_immutability_and_methods() {
         rt.member_get(defaults, "Ключ3").unwrap(),
         Value::undefined()
     );
-    let empty = new_obj!(rt, "ФиксированнаяСтруктура", ).unwrap();
-    assert_eq!(count(&mut rt, empty), 0);
+    assert_constructor_not_found(
+        rt.new_object("ФиксированнаяСтруктура", &[]),
+        "ФиксированнаяСтруктура",
+    );
 
     // Snapshot from a mutable Structure is independent from later mutations.
     let source = new_obj!(
@@ -902,7 +914,12 @@ fn fixed_array_snapshot_reads_immutability_and_absent_methods() {
         rt.index_get(fixed_copy, Value::int(0)).unwrap(),
         Value::int(10)
     );
-    let empty = new_obj!(rt, "ФиксированныйМассив", ).unwrap();
+    assert_constructor_not_found(
+        rt.new_object("ФиксированныйМассив", &[]),
+        "ФиксированныйМассив",
+    );
+    let empty_source = rt.alloc_array(Vec::new());
+    let empty = new_obj!(rt, "ФиксированныйМассив", empty_source).unwrap();
     assert_eq!(count(&mut rt, empty), 0);
     assert_eq!(
         call!(rt, empty, "ВГраница").unwrap(),
@@ -1051,7 +1068,12 @@ fn fixed_map_snapshot_reads_missing_errors_and_immutability() {
 
     let fixed_copy = new_obj!(rt, "ФиксированноеСоответствие", fixed).unwrap();
     assert_eq!(count(&mut rt, fixed_copy), 2);
-    let empty = new_obj!(rt, "ФиксированноеСоответствие", ).unwrap();
+    assert_constructor_not_found(
+        rt.new_object("ФиксированноеСоответствие", &[]),
+        "ФиксированноеСоответствие",
+    );
+    let empty_source_map = new_obj!(rt, "Соответствие", ).unwrap();
+    let empty = new_obj!(rt, "ФиксированноеСоответствие", empty_source_map).unwrap();
     assert_eq!(count(&mut rt, empty), 0);
     assert_eq!(
         call!(rt, empty, "Получить", s(&mut rt, "Нет")).unwrap(),
@@ -1405,7 +1427,8 @@ fn fill_properties_copies_structure_and_fixed_structure_fields() {
         assert!(result.is_err(), "source {bad_source:?}");
         assert_eq!(count(&mut rt, receiver2), receiver_before);
     }
-    let fixed_array = new_obj!(rt, "ФиксированныйМассив", ).unwrap();
+    let empty_array = rt.alloc_array(Vec::new());
+    let fixed_array = new_obj!(rt, "ФиксированныйМассив", empty_array).unwrap();
     assert!(
         builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver2, fixed_array).is_err()
     );
@@ -1525,4 +1548,137 @@ fn array_constructors_multidim_search_and_fixed_snapshot() {
         let actual = rt.index_get(back, Value::int(index)).unwrap();
         assert_eq!(txt!(rt, actual), txt!(rt, expected));
     }
+}
+
+#[test]
+fn structure_constructor_duplicate_keys_use_last_value() {
+    let mut rt = Runtime::new();
+
+    let both_values = new_obj!(
+        rt,
+        "Структура",
+        s(&mut rt, "А,А"),
+        Value::int(1),
+        Value::int(2)
+    )
+    .unwrap();
+    assert_eq!(count(&mut rt, both_values), 1);
+    assert_eq!(rt.member_get(both_values, "А").unwrap(), Value::int(2));
+
+    let missing_value = new_obj!(
+        rt,
+        "Структура",
+        s(&mut rt, "А,А"),
+        Value::int(1)
+    )
+    .unwrap();
+    assert_eq!(count(&mut rt, missing_value), 1);
+    assert_eq!(
+        rt.member_get(missing_value, "А").unwrap(),
+        Value::undefined()
+    );
+
+    let omitted_value = new_obj!(
+        rt,
+        "Структура",
+        s(&mut rt, "А,А"),
+        Value::int(1),
+        Value::omitted()
+    )
+    .unwrap();
+    assert_eq!(count(&mut rt, omitted_value), 1);
+    assert_eq!(
+        rt.member_get(omitted_value, "А").unwrap(),
+        Value::undefined()
+    );
+
+    let case_insensitive = new_obj!(
+        rt,
+        "Структура",
+        s(&mut rt, "Ключ,ключ"),
+        Value::int(1),
+        Value::int(3)
+    )
+    .unwrap();
+    assert_eq!(count(&mut rt, case_insensitive), 1);
+    assert_eq!(
+        rt.member_get(case_insensitive, "КЛЮЧ").unwrap(),
+        Value::int(3)
+    );
+
+    let fixed = new_obj!(
+        rt,
+        "ФиксированнаяСтруктура",
+        s(&mut rt, "А,А"),
+        Value::int(1),
+        Value::int(2)
+    )
+    .unwrap();
+    assert_eq!(count(&mut rt, fixed), 1);
+    assert_eq!(rt.member_get(fixed, "А").unwrap(), Value::int(2));
+
+    let fixed_missing = new_obj!(
+        rt,
+        "ФиксированнаяСтруктура",
+        s(&mut rt, "А,А"),
+        Value::int(1)
+    )
+    .unwrap();
+    assert_eq!(count(&mut rt, fixed_missing), 1);
+    assert_eq!(
+        rt.member_get(fixed_missing, "А").unwrap(),
+        Value::undefined()
+    );
+}
+
+#[test]
+fn structure_mutations_validate_keys_and_allow_keywords_and_unicode() {
+    let mut rt = Runtime::new();
+    let structure = new_obj!(rt, "Структура", ).unwrap();
+
+    for invalid in ["1йКлюч", "Ключ-1", "Ключ 1", "Ключ.1"] {
+        let key = s(&mut rt, invalid);
+        match call!(rt, structure, "Вставить", key, Value::int(1)) {
+            Err(RuntimeError::Bsl(message)) => assert!(message.contains(invalid), "{message}"),
+            other => panic!("expected BSL error for Вставить {invalid:?}, got {other:?}"),
+        }
+        match index_set!(rt, structure, key, Value::int(1)) {
+            Err(RuntimeError::Bsl(message)) => assert!(message.contains(invalid), "{message}"),
+            other => panic!("expected BSL error for index set {invalid:?}, got {other:?}"),
+        }
+        match member_set!(rt, structure, invalid, Value::int(1)) {
+            Err(RuntimeError::Bsl(message)) => assert!(message.contains(invalid), "{message}"),
+            other => panic!("expected BSL error for member set {invalid:?}, got {other:?}"),
+        }
+        assert_eq!(
+            count(&mut rt, structure),
+            0,
+            "invalid key {invalid:?} created a field"
+        );
+    }
+
+    call!(rt, structure, "Вставить", s(&mut rt, "И"), Value::int(1)).unwrap();
+    let psi = s(&mut rt, "ψ");
+    index_set!(rt, structure, psi, Value::int(2)).unwrap();
+    member_set!(rt, structure, "НЕ", Value::int(3)).unwrap();
+    member_set!(rt, structure, "Имя", Value::int(4)).unwrap();
+    assert_eq!(count(&mut rt, structure), 4);
+    assert_eq!(rt.member_get(structure, "и").unwrap(), Value::int(1));
+    assert_eq!(rt.index_get(structure, psi).unwrap(), Value::int(2));
+    assert_eq!(rt.member_get(structure, "не").unwrap(), Value::int(3));
+    assert_eq!(rt.member_get(structure, "имя").unwrap(), Value::int(4));
+
+    let invalid_source_id = rt
+        .heap
+        .alloc(HeapObject::Structure(vec![(
+            "1йКлюч".to_string(),
+            Value::int(7),
+        )]));
+    let invalid_source = Value::obj(invalid_source_id);
+    let receiver = new_obj!(rt, "Структура", ).unwrap();
+    match builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, invalid_source) {
+        Err(RuntimeError::Bsl(message)) => assert!(message.contains("1йКлюч"), "{message}"),
+        other => panic!("expected BSL error from fill properties, got {other:?}"),
+    }
+    assert_eq!(count(&mut rt, receiver), 0);
 }

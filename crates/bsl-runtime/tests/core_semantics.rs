@@ -906,3 +906,35 @@ fn mixed_string_number_add_concatenates_utf16() {
         Err(RuntimeError::TypeMismatch { .. })
     ));
 }
+
+#[test]
+fn array_constructor_rejects_huge_and_excessive_dimensions_without_panicking() {
+    let mut rt = Runtime::new();
+
+    fn assert_invalid_dimension(result: Result<Value, RuntimeError>, number: usize) {
+        match result {
+            Err(RuntimeError::Bsl(message)) => assert!(
+                message.contains(&format!("Неверное значение аргумента номер {number}")),
+                "unexpected message: {message}"
+            ),
+            other => panic!("expected Bsl dimension error for arg {number}, got {other:?}"),
+        }
+    }
+
+    assert_invalid_dimension(rt.new_object("Массив", &[Value::int(i64::MAX)]), 1);
+    assert_invalid_dimension(
+        rt.new_object("Массив", &[Value::int(i64::MAX), Value::int(2)]),
+        1,
+    );
+    assert_invalid_dimension(
+        rt.new_object("Массив", &[Value::int(2), Value::int(i64::MAX)]),
+        2,
+    );
+    assert_invalid_dimension(
+        rt.new_object("Массив", &[Value::int(1_000_000), Value::int(2)]),
+        2,
+    );
+
+    let excessive_dimensions = vec![Value::int(1); 128];
+    assert_invalid_dimension(rt.new_object("Массив", &excessive_dimensions), 33);
+}

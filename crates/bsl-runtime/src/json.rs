@@ -17,6 +17,7 @@ const LBRACKET: u16 = 0x5B;
 const RBRACKET: u16 = 0x5D;
 const STAR: u16 = 0x2A;
 const LF: u16 = 0x0A;
+const MAX_NESTING_DEPTH: usize = 256;
 
 fn json_error(message: impl Into<String>) -> RuntimeError {
     RuntimeError::Bsl(format!("Недопустимый формат JSON: {}", message.into()))
@@ -91,7 +92,14 @@ fn read_json(rt: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
     let mut parser = JsonParser {
         source: &source,
         pos: start_pos,
+        depth: 0,
     };
+    if start_pos > 0 {
+        parser.skip_trivia()?;
+        if parser.peek() == Some(COMMA) {
+            parser.pos += 1;
+        }
+    }
     let value = parser.parse_value(rt, as_map)?;
     let final_pos = parser.pos;
     match rt.heap.get_mut(id)? {
@@ -164,6 +172,7 @@ pub(crate) fn call_reader_method(
 struct JsonParser<'a> {
     source: &'a [u16],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> JsonParser<'a> {
@@ -216,8 +225,19 @@ impl<'a> JsonParser<'a> {
             .peek()
             .ok_or_else(|| json_error("неожиданный конец данных"))?;
         match unit {
-            LBRACE => self.parse_object(rt, as_map),
-            LBRACKET => self.parse_array(rt, as_map),
+            LBRACE | LBRACKET => {
+                if self.depth >= MAX_NESTING_DEPTH {
+                    return Err(json_error("превышена допустимая глубина вложенности"));
+                }
+                self.depth += 1;
+                let result = if unit == LBRACE {
+                    self.parse_object(rt, as_map)
+                } else {
+                    self.parse_array(rt, as_map)
+                };
+                self.depth -= 1;
+                result
+            }
             QUOTE => self.parse_string_value(rt),
             0x74 => self.parse_keyword("true", Value::bool(true)),
             0x66 => self.parse_keyword("false", Value::bool(false)),

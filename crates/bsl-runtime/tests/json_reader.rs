@@ -652,3 +652,158 @@ fn rejects_malformed_json_tokens_without_panicking() {
         expect_bsl_error(parse_result(&mut rt, case), case);
     }
 }
+
+#[test]
+fn continues_reading_comma_separated_top_level_values() {
+    let mut rt = Runtime::new();
+
+    let reader = new_reader(&mut rt);
+    set_source(&mut rt, reader, r#"[1,2], /* gap */ {"а":3}, 4"#);
+    let first = rt
+        .call_builtin("ПрочитатьJSON", &[reader])
+        .expect("first value");
+    let second = rt
+        .call_builtin("ПрочитатьJSON", &[reader])
+        .expect("second value");
+    let third = rt
+        .call_builtin("ПрочитатьJSON", &[reader])
+        .expect("third value");
+    expect_bsl_error(
+        rt.call_builtin("ПрочитатьJSON", &[reader]),
+        "read after comma-separated stream",
+    );
+    rt.call_method(reader, "Закрыть", &[]).expect("Закрыть");
+
+    assert_eq!(type_label(&rt, first), "Массив");
+    assert_eq!(collection_count(&mut rt, first), 2);
+    assert_eq!(type_label(&rt, second), "Структура");
+    assert_eq!(expect_int(structure_field(&mut rt, second, "а")), 3);
+    assert_eq!(expect_int(third), 4);
+
+    let objects_reader = new_reader(&mut rt);
+    set_source(&mut rt, objects_reader, r#"{"а":1},{"б":2}"#);
+    let first = rt
+        .call_builtin("ПрочитатьJSON", &[objects_reader])
+        .expect("first object");
+    let second = rt
+        .call_builtin("ПрочитатьJSON", &[objects_reader, Value::bool(true)])
+        .expect("second object as map");
+    rt.call_method(objects_reader, "Закрыть", &[]).expect("Закрыть");
+
+    assert_eq!(type_label(&rt, first), "Структура");
+    assert_eq!(collection_count(&mut rt, first), 1);
+    assert_eq!(type_label(&rt, second), "Соответствие");
+    assert_eq!(collection_count(&mut rt, second), 1);
+    assert_eq!(expect_int(map_item(&mut rt, second, "б")), 2);
+}
+
+#[test]
+fn rejects_leading_and_trailing_top_level_commas() {
+    let mut rt = Runtime::new();
+
+    for source in [",1", "/* lead */, 1", ",", " ", ""] {
+        expect_bsl_error(parse_result(&mut rt, source), source);
+    }
+
+    let reader = new_reader(&mut rt);
+    set_source(&mut rt, reader, "1,");
+    let first = rt
+        .call_builtin("ПрочитатьJSON", &[reader])
+        .expect("first value before trailing comma");
+    assert_eq!(expect_int(first), 1);
+    expect_bsl_error(
+        rt.call_builtin("ПрочитатьJSON", &[reader]),
+        "trailing comma at EOF",
+    );
+    rt.call_method(reader, "Закрыть", &[]).expect("Закрыть");
+
+    let reader = new_reader(&mut rt);
+    set_source(&mut rt, reader, "1,,2");
+    let first = rt
+        .call_builtin("ПрочитатьJSON", &[reader])
+        .expect("first value before double comma");
+    assert_eq!(expect_int(first), 1);
+    expect_bsl_error(
+        rt.call_builtin("ПрочитатьJSON", &[reader]),
+        "double comma between top-level values",
+    );
+    rt.call_method(reader, "Закрыть", &[]).expect("Закрыть");
+
+    let reader = new_reader(&mut rt);
+    set_source(&mut rt, reader, "1, /* trailing */");
+    let first = rt
+        .call_builtin("ПрочитатьJSON", &[reader])
+        .expect("first value before trailing comment");
+    assert_eq!(expect_int(first), 1);
+    expect_bsl_error(
+        rt.call_builtin("ПрочитатьJSON", &[reader]),
+        "trailing comma before comment at EOF",
+    );
+    rt.call_method(reader, "Закрыть", &[]).expect("Закрыть");
+}
+
+#[test]
+fn rejects_excessively_deep_json_without_stack_overflow() {
+    let mut rt = Runtime::new();
+
+    let depth = 50_000;
+    let mut array_source = String::with_capacity(depth * 2);
+    for _ in 0..depth {
+        array_source.push('[');
+    }
+    for _ in 0..depth {
+        array_source.push(']');
+    }
+    expect_bsl_error(
+        parse_result(&mut rt, &array_source),
+        "deeply nested array",
+    );
+
+    let object_source = format!("{}1{}", r#"{"a":"#.repeat(1000), "}".repeat(1000));
+    expect_bsl_error(
+        parse_result(&mut rt, &object_source),
+        "deeply nested object",
+    );
+}
+
+#[test]
+fn handles_malformed_truncated_and_lone_surrogate_escapes_without_panicking() {
+    let mut rt = Runtime::new();
+
+    for case in [
+        r#""\u""#,
+        r#""\u1""#,
+        r#""\u12""#,
+        r#""\u123""#,
+        r#""\u12G4""#,
+        r#""\uD800\u""#,
+        r#""\uD800\u12""#,
+        r#""\uD800\u12G4""#,
+    ] {
+        expect_bsl_error(parse_result(&mut rt, case), case);
+    }
+
+    for (literal, expected_unit) in [
+        (r#""\uD800""#, 0xD800u16),
+        (r#""\uDC00""#, 0xDC00u16),
+    ] {
+        let value = parse_result(&mut rt, literal)
+            .unwrap_or_else(|error| panic!("{literal}: {error}"));
+        assert_eq!(value.tag(), ValueTag::Str, "{literal}");
+        let id = value.heap_obj().expect("string heap handle");
+        match rt.heap.get(id).expect("string heap object") {
+            HeapObject::String(units) => assert_eq!(units, &vec![expected_unit], "{literal}"),
+            other => panic!("expected String for {literal}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn duplicate_json_object_keys_use_last_value() {
+    let mut rt = Runtime::new();
+    let value = parse(&mut rt, r#"{"А":1,"А":2,"а":3}"#);
+
+    assert_eq!(type_label(&rt, value), "Структура");
+    assert_eq!(collection_count(&mut rt, value), 1);
+    assert_eq!(expect_int(structure_field(&mut rt, value, "А")), 3);
+}

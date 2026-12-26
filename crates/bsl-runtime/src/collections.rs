@@ -147,6 +147,21 @@ pub(crate) fn fixed_structure_get_field(
     Ok(lookup_field(fields, name))
 }
 
+/// Validates a Structure field key and inserts or replaces it
+/// case-insensitively. Existing key spelling is preserved on replacement.
+pub(crate) fn insert_structure_field(
+    fields: &mut Vec<(String, Value)>,
+    name: &str,
+    value: Value,
+) -> Result<(), RuntimeError> {
+    validate_structure_key(name)?;
+    match find_field_index(fields, name) {
+        Some(position) => fields[position].1 = value,
+        None => fields.push((name.to_string(), value)),
+    }
+    Ok(())
+}
+
 pub(crate) fn structure_set_field(
     heap: &mut Heap,
     id: ObjId,
@@ -161,11 +176,7 @@ pub(crate) fn structure_set_field(
             ))
         }
     };
-    match find_field_index(fields, name) {
-        Some(position) => fields[position].1 = value,
-        None => fields.push((name.to_string(), value)),
-    }
-    Ok(())
+    insert_structure_field(fields, name, value)
 }
 
 pub(crate) fn array_index_get(

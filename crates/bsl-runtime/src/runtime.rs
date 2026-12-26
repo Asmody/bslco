@@ -740,6 +740,9 @@ impl Runtime {
         fixed: bool,
     ) -> Result<Vec<(String, Value)>, RuntimeError> {
         if args.is_empty() {
+            if fixed {
+                return Err(missing_constructor_error("ФиксированнаяСтруктура"));
+            }
             return Ok(Vec::new());
         }
         let first = args[0];
@@ -753,7 +756,7 @@ impl Runtime {
                 let text = ops::decode_string(&self.heap, first)?;
                 let keys = collections::parse_structure_keys(&text)?;
                 let provided = &args[1..];
-                let mut fields = Vec::with_capacity(keys.len());
+                let mut fields = Vec::new();
                 for (position, key) in keys.into_iter().enumerate() {
                     let value = provided
                         .get(position)
@@ -764,7 +767,7 @@ impl Runtime {
                     } else {
                         value
                     };
-                    fields.push((key, value));
+                    collections::insert_structure_field(&mut fields, &key, value)?;
                 }
                 Ok(fields)
             }
@@ -793,19 +796,42 @@ impl Runtime {
                 return Ok(self.alloc_array(items));
             }
             let dimension = array_dimension(args[0], &self.heap, 0)?;
-            return Ok(self.alloc_array(vec![Value::undefined(); dimension]));
+            if dimension > MAX_ARRAY_ELEMENTS {
+                return Err(invalid_array_dimension(0));
+            }
+            let mut items = Vec::new();
+            items
+                .try_reserve_exact(dimension)
+                .map_err(|_| invalid_array_dimension(0))?;
+            items.resize(dimension, Value::undefined());
+            return Ok(self.alloc_array(items));
+        }
+        if args.len() > MAX_ARRAY_DIMENSIONS {
+            return Err(invalid_array_dimension(MAX_ARRAY_DIMENSIONS));
         }
         let mut dimensions = Vec::with_capacity(args.len());
         for (index, arg) in args.iter().enumerate() {
             dimensions.push(array_dimension(*arg, &self.heap, index)?);
         }
-        Ok(self.alloc_array_dimensions(&dimensions))
+        let mut total_elements = 0usize;
+        let mut level_elements = 1usize;
+        for (index, dimension) in dimensions.iter().copied().enumerate() {
+            level_elements = level_elements
+                .checked_mul(dimension)
+                .ok_or_else(|| invalid_array_dimension(index))?;
+            total_elements = total_elements
+                .checked_add(level_elements)
+                .ok_or_else(|| invalid_array_dimension(index))?;
+            if total_elements > MAX_ARRAY_ELEMENTS {
+                return Err(invalid_array_dimension(index));
+            }
+        }
+        self.alloc_array_dimensions(&dimensions)
     }
 
     fn new_fixed_array_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
         if args.is_empty() {
-            let id = self.heap.alloc(HeapObject::FixedArray(Vec::new()));
-            return Ok(Value::obj(id));
+            return Err(missing_constructor_error("ФиксированныйМассив"));
         }
         if args.len() > 1 {
             return Err(RuntimeError::Bsl(
@@ -852,8 +878,7 @@ impl Runtime {
 
     fn new_fixed_map_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
         if args.is_empty() {
-            let id = self.heap.alloc(HeapObject::FixedMap(Vec::new()));
-            return Ok(Value::obj(id));
+            return Err(missing_constructor_error("ФиксированноеСоответствие"));
         }
         if args.len() > 1 {
             return Err(RuntimeError::Bsl(
@@ -905,17 +930,25 @@ impl Runtime {
         }
     }
 
-    fn alloc_array_dimensions(&mut self, dimensions: &[usize]) -> Value {
+    fn alloc_array_dimensions(&mut self, dimensions: &[usize]) -> Result<Value, RuntimeError> {
         let items = if dimensions.len() == 1 {
-            vec![Value::undefined(); dimensions[0]]
+            let mut items = Vec::new();
+            items
+                .try_reserve_exact(dimensions[0])
+                .map_err(|_| invalid_array_dimension(0))?;
+            items.resize(dimensions[0], Value::undefined());
+            items
         } else {
-            let mut items = Vec::with_capacity(dimensions[0]);
+            let mut items = Vec::new();
+            items
+                .try_reserve_exact(dimensions[0])
+                .map_err(|_| invalid_array_dimension(0))?;
             for _ in 0..dimensions[0] {
-                items.push(self.alloc_array_dimensions(&dimensions[1..]));
+                items.push(self.alloc_array_dimensions(&dimensions[1..])?);
             }
             items
         };
-        self.alloc_array(items)
+        Ok(self.alloc_array(items))
     }
 
     pub fn alloc_iterator(&mut self, collection: Value) -> Result<Value, RuntimeError> {
@@ -1084,6 +1117,10 @@ fn constructor_type_error(heap: &Heap, label: &str, value: Value) -> RuntimeErro
     ))
 }
 
+fn missing_constructor_error(type_name: &str) -> RuntimeError {
+    RuntimeError::Bsl(format!("Конструктор не найден ({type_name})"))
+}
+
 fn single_builtin_arg(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
     if args.is_empty() {
         return Err(RuntimeError::InsufficientArguments(name.to_string()));
@@ -1097,8 +1134,15 @@ fn single_builtin_arg(name: &str, args: &[Value]) -> Result<Value, RuntimeError>
     Ok(args[0])
 }
 
+const MAX_ARRAY_DIMENSIONS: usize = 32;
+const MAX_ARRAY_ELEMENTS: usize = 1_000_000;
+
+fn invalid_array_dimension(index: usize) -> RuntimeError {
+    RuntimeError::Bsl(format!("Неверное значение аргумента номер {}", index + 1))
+}
+
 fn array_dimension(value: Value, heap: &Heap, index: usize) -> Result<usize, RuntimeError> {
-    let invalid = || RuntimeError::Bsl(format!("Неверное значение аргумента номер {}", index + 1));
+    let invalid = || invalid_array_dimension(index);
     match value.tag() {
         ValueTag::Int => {
             let number = value.as_int().unwrap_or(0);
