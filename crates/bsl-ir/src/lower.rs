@@ -4,7 +4,7 @@ use bsl_semantics::{
     HirArgMode, HirCallTarget, HirExpr, HirModule, HirNewType, HirStmt, LinkedProgram, ModuleId,
     SymbolId,
 };
-use bsl_syntax::{Annotation, BinaryOp, Diagnostic, DiagnosticBag, Span};
+use bsl_syntax::{Annotation, BinaryOp, Diagnostic, DiagnosticBag, Span, UnaryOp};
 
 use crate::air::*;
 
@@ -24,6 +24,14 @@ struct LowerParam {
     by_value: bool,
     optional: bool,
     annotations: Vec<Annotation>,
+    default_thunk: Option<FuncId>,
+}
+
+struct PendingDefaultThunk {
+    id: FuncId,
+    name: String,
+    expr: HirExpr,
+    span: Span,
 }
 
 /// Lowers a single bound HIR module to AIR. The resulting module has
@@ -95,18 +103,34 @@ fn lower_module_into(
         diagnostics,
     );
     functions.push(entry.lower(&[], &hir.body, hir.span));
+
+    let mut pending_thunks: Vec<PendingDefaultThunk> = Vec::new();
+    let mut next_thunk_id = functions.len() as FuncId + hir.methods.len() as FuncId;
     for method in &hir.methods {
-        let params: Vec<LowerParam> = method
-            .params
-            .iter()
-            .map(|p| LowerParam {
-                symbol: p.symbol,
-                name: p.name.clone(),
-                by_value: p.by_value,
-                optional: p.default.is_some(),
-                annotations: p.annotations.clone(),
-            })
-            .collect();
+        let mut params = Vec::with_capacity(method.params.len());
+        for param in &method.params {
+            let default_thunk = if let Some(default) = &param.default {
+                let id = next_thunk_id;
+                next_thunk_id += 1;
+                pending_thunks.push(PendingDefaultThunk {
+                    id,
+                    name: format!("$default_{}_{}", method.name, param.name),
+                    expr: default.clone(),
+                    span: param.span,
+                });
+                Some(id)
+            } else {
+                None
+            };
+            params.push(LowerParam {
+                symbol: param.symbol,
+                name: param.name.clone(),
+                by_value: param.by_value,
+                optional: param.default.is_some(),
+                annotations: param.annotations.clone(),
+                default_thunk,
+            });
+        }
         let func_id = functions.len() as FuncId;
         let lowerer = FunctionLowerer::new(
             hir,
@@ -120,6 +144,15 @@ fn lower_module_into(
         );
         functions.push(lowerer.lower(&params, &method.body, method.span));
     }
+    for job in pending_thunks {
+        functions.push(lower_default_thunk(
+            job.id,
+            job.name,
+            &job.expr,
+            job.span,
+            diagnostics,
+        ));
+    }
 
     AirModule {
         name: module_name.to_string(),
@@ -127,6 +160,97 @@ fn lower_module_into(
         span: hir.span,
         globals,
         functions,
+    }
+}
+
+fn lower_default_thunk(
+    id: FuncId,
+    name: String,
+    expr: &HirExpr,
+    span: Span,
+    diagnostics: &mut DiagnosticBag,
+) -> AirFunction {
+    let mut ops = Vec::new();
+    let mut next_value = 0u32;
+    let result = match lower_literal_value(expr, &mut ops, &mut next_value) {
+        Some(value) => value,
+        None => {
+            diagnostics.error(
+                expr.span(),
+                "air.non_literal_default",
+                "Значение параметра по умолчанию должно быть литералом",
+            );
+            let dest = next_value;
+            next_value += 1;
+            ops.push(AirOp {
+                instr: AirInstr::Const {
+                    dest,
+                    value: AirConst::Undefined,
+                },
+                unwind: None,
+                span: expr.span(),
+            });
+            dest
+        }
+    };
+    let block = AirBlock {
+        id: 0,
+        handler: false,
+        ops,
+        terminator: AirTerminator::Return { value: Some(result) },
+        span,
+    };
+    AirFunction {
+        id,
+        name,
+        symbol: None,
+        annotations: Vec::new(),
+        params: Vec::new(),
+        slots: Vec::new(),
+        value_count: next_value,
+        entry: 0,
+        blocks: vec![block],
+        span,
+    }
+}
+
+fn lower_literal_value(expr: &HirExpr, ops: &mut Vec<AirOp>, next_value: &mut u32) -> Option<ValueId> {
+    let push_const = |value: AirConst, next_value: &mut u32, ops: &mut Vec<AirOp>| -> ValueId {
+        let dest = *next_value;
+        *next_value += 1;
+        ops.push(AirOp {
+            instr: AirInstr::Const { dest, value },
+            unwind: None,
+            span: expr.span(),
+        });
+        dest
+    };
+    match expr {
+        HirExpr::Number { raw, .. } => Some(push_const(AirConst::Number(raw.clone()), next_value, ops)),
+        HirExpr::String { raw, .. } => Some(push_const(AirConst::String(raw.clone()), next_value, ops)),
+        HirExpr::Date { raw, .. } => Some(push_const(AirConst::Date(raw.clone()), next_value, ops)),
+        HirExpr::Bool { value, .. } => Some(push_const(AirConst::Bool(*value), next_value, ops)),
+        HirExpr::Undefined { .. } => Some(push_const(AirConst::Undefined, next_value, ops)),
+        HirExpr::Null { .. } => Some(push_const(AirConst::Null, next_value, ops)),
+        HirExpr::Unary { op, operand, .. }
+            if matches!(op, UnaryOp::Plus | UnaryOp::Minus)
+                && matches!(operand.as_ref(), HirExpr::Number { .. }) =>
+        {
+            let operand_value = lower_literal_value(operand, ops, next_value)?;
+            let dest = *next_value;
+            *next_value += 1;
+            ops.push(AirOp {
+                instr: AirInstr::Unary {
+                    dest,
+                    op: *op,
+                    operand: operand_value,
+                },
+                unwind: None,
+                span: expr.span(),
+            });
+            Some(dest)
+        }
+        _ => None,
     }
 }
 
@@ -220,6 +344,7 @@ impl<'a> FunctionLowerer<'a> {
                 annotations: param.annotations.clone(),
                 by_value: param.by_value,
                 optional: param.optional,
+                default_thunk: param.default_thunk,
             });
         }
         self.predeclare_labels(body);

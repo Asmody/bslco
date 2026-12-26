@@ -50,6 +50,9 @@ pub struct AirParam {
     pub annotations: Vec<Annotation>,
     pub by_value: bool,
     pub optional: bool,
+    /// ID of the zero-argument literal thunk function for an optional default value.
+    /// `None` for required params and optional params without a literal default.
+    pub default_thunk: Option<FuncId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,7 +109,6 @@ pub enum AirInstr {
     /// By-reference argument operations. Callee slot binding and copy-in/out are
     /// runtime (M2) responsibilities driven by `AirParam::by_value` together with
     /// reference values; `RefGet`/`RefSet` are provided for the runtime/backend.
-    /// Default-value thunks remain M1c.
     RefMakeSlot { dest: ValueId, slot: SlotRef },
     RefMakeMember { dest: ValueId, object: ValueId, name: String },
     RefMakeIndex { dest: ValueId, object: ValueId, index: ValueId },

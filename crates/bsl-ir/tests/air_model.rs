@@ -35,6 +35,7 @@ fn valid_module() -> AirModule {
                 annotations: vec![],
                 by_value: true,
                 optional: false,
+                default_thunk: None,
             }],
             slots: vec![AirSlot {
                 name: "А".to_string(),
