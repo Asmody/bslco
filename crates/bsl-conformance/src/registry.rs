@@ -38,6 +38,7 @@ pub fn standard_registry() -> ContextRegistry {
     ] {
         registry.register_global_property(name, &[]);
     }
+    registry.register_global_property("Символы", &["Chars"]);
 
     let mut register = |name: &str, aliases: &[&str], required: usize, optional: usize| {
         let mut params = Vec::with_capacity(required + optional);
@@ -84,7 +85,11 @@ pub fn standard_registry() -> ContextRegistry {
     register("СтрНайти", &[], 2, 3);
     register("Найти", &[], 2, 1);
     register("Сред", &[], 3, 0);
+    register("Лев", &["Left"], 2, 0);
+    register("СтрЗаменить", &[], 3, 0);
     register("НСтр", &[], 1, 1);
+    register("Вычислить", &["Eval"], 1, 0);
+    register("Сообщить", &[], 1, 1);
 
     register("ПрочитатьJSON", &[], 1, 1);
     register("СокрЛП", &[], 1, 0);

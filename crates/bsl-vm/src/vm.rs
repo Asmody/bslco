@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use bsl_ir::{
-    AirCallTarget, AirConst, AirNewType, BytecodeInstr, BytecodeModule, FuncId, GlobalId, Pc,
-    SlotRef,
+    AirCallTarget, AirConst, AirNewType, AirParam, BytecodeInstr, BytecodeModule, FuncId, GlobalId,
+    Pc, SlotRef,
 };
 use bsl_runtime::{
     decode_string_literal, decode_utf16, value_to_string, BinOp, CallableValue, Decimal, HeapObject,
@@ -24,20 +24,20 @@ enum ModuleState {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum SlotStorage {
+pub(crate) enum SlotStorage {
     Value(Value),
     Alias(ObjId),
 }
 
-struct Frame {
-    module: ModuleId,
-    func_id: FuncId,
-    pc: Pc,
-    regs: Vec<Value>,
-    slots: Vec<SlotStorage>,
-    this: Option<Value>,
-    pending_exception: Option<Value>,
-    caught_stack: Vec<Value>,
+pub(crate) struct Frame {
+    pub(crate) module: ModuleId,
+    pub(crate) func_id: FuncId,
+    pub(crate) pc: Pc,
+    pub(crate) regs: Vec<Value>,
+    pub(crate) slots: Vec<SlotStorage>,
+    pub(crate) this: Option<Value>,
+    pub(crate) pending_exception: Option<Value>,
+    pub(crate) caught_stack: Vec<Value>,
 }
 
 enum DynamicCall {
@@ -50,12 +50,12 @@ enum StepOutcome {
     Return(Value),
 }
 
-struct Throw {
-    value: Value,
-    trace: Vec<TraceFrame>,
+pub(crate) struct Throw {
+    pub(crate) value: Value,
+    pub(crate) trace: Vec<TraceFrame>,
 }
 
-enum StepError {
+pub(crate) enum StepError {
     Bsl(Throw),
     Internal(String),
 }
@@ -186,12 +186,12 @@ impl Vm {
         }
     }
 
-    fn runtime_step_error(&mut self, error: RuntimeError) -> StepError {
+    pub(crate) fn runtime_step_error(&mut self, error: RuntimeError) -> StepError {
         let message = error.to_string();
         self.bsl_message_error(message)
     }
 
-    fn bsl_message_error(&mut self, message: impl Into<String>) -> StepError {
+    pub(crate) fn bsl_message_error(&mut self, message: impl Into<String>) -> StepError {
         let message = message.into();
         let value = self.runtime.alloc_string(&message);
         StepError::Bsl(Throw {
@@ -255,7 +255,7 @@ impl Vm {
         self.call_function_with_this(module, func_id, args, None)
     }
 
-    fn call_function_with_this(
+    pub(crate) fn call_function_with_this(
         &mut self,
         module: ModuleId,
         func_id: FuncId,
@@ -548,48 +548,7 @@ impl Vm {
             } => {
                 let left_value = self.frames[frame_index].regs[left as usize];
                 let right_value = self.frames[frame_index].regs[right as usize];
-                let result = if op == BinaryOp::Add
-                    && (self.is_script_instance(left_value)
-                        || self.is_script_instance(right_value))
-                {
-                    let root_start = self.transient_roots.len();
-                    let mut rendered_left = left_value;
-                    if self.is_script_instance(left_value) {
-                        match self.render_script_instance(left_value) {
-                            Ok(value) => rendered_left = value,
-                            Err(error) => {
-                                self.transient_roots.truncate(root_start);
-                                return Err(error);
-                            }
-                        }
-                    }
-                    self.transient_roots.push(rendered_left);
-                    let mut rendered_right = right_value;
-                    if self.is_script_instance(right_value) {
-                        match self.render_script_instance(right_value) {
-                            Ok(value) => rendered_right = value,
-                            Err(error) => {
-                                self.transient_roots.truncate(root_start);
-                                return Err(error);
-                            }
-                        }
-                    }
-                    self.transient_roots.push(rendered_right);
-                    let result = self.runtime.binary(
-                        runtime_binary_op(op),
-                        rendered_left,
-                        rendered_right,
-                    );
-                    self.transient_roots.truncate(root_start);
-                    result
-                } else {
-                    self.runtime
-                        .binary(runtime_binary_op(op), left_value, right_value)
-                };
-                let value = match result {
-                    Ok(value) => value,
-                    Err(error) => return Err(self.runtime_step_error(error)),
-                };
+                let value = self.binary_values(op, left_value, right_value)?;
                 self.frames[frame_index].regs[dest as usize] = value;
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
@@ -682,60 +641,7 @@ impl Vm {
             }
             BytecodeInstr::MemberGet { dest, object, name } => {
                 let object_value = self.frames[frame_index].regs[object as usize];
-                let module_ref = if let Some(object_id) = object_value.as_obj() {
-                    let inspected = self.runtime.heap.get(object_id).map(|heap_object| {
-                        match heap_object {
-                            HeapObject::ModuleRef(module) => Some(*module),
-                            _ => None,
-                        }
-                    });
-                    match inspected {
-                        Ok(module) => module,
-                        Err(error) => return Err(self.runtime_step_error(error)),
-                    }
-                } else {
-                    None
-                };
-                let value = if let Some(target_module) = module_ref {
-                    let export = self
-                        .program
-                        .export_by_name(target_module, &name)
-                        .cloned();
-                    let Some(export) = export else {
-                        return Err(self.runtime_step_error(RuntimeError::UnknownMember(name)));
-                    };
-                    match export.kind {
-                        VmExportKind::Var => {
-                            self.ensure_module_ready(target_module)?;
-                            let global_id = export
-                                .target_symbol
-                                .and_then(|symbol| self.global_for_symbol(target_module, symbol));
-                            let Some(global_id) = global_id else {
-                                return Err(
-                                    self.runtime_step_error(RuntimeError::UnknownMember(name))
-                                );
-                            };
-                            match self.read_global_storage(target_module, global_id as usize) {
-                                Ok(value) => value,
-                                Err(error) => return Err(self.runtime_step_error(error)),
-                            }
-                        }
-                        VmExportKind::Method => {
-                            self.runtime.alloc_callable(CallableValue::ExportMethod {
-                                module: target_module,
-                                export: export.id.0,
-                                name: export.name,
-                            })
-                        }
-                    }
-                } else if self.is_script_instance(object_value) {
-                    self.script_instance_member_get(object_value, &name)?
-                } else {
-                    match self.runtime.member_get(object_value, &name) {
-                        Ok(value) => value,
-                        Err(error) => return Err(self.runtime_step_error(error)),
-                    }
-                };
+                let value = self.get_member_value(frame_index, object_value, &name)?;
                 self.frames[frame_index].regs[dest as usize] = value;
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
@@ -847,79 +753,7 @@ impl Vm {
                     }
                     AirCallTarget::Dynamic(callee_reg) => {
                         let callee = self.frames[frame_index].regs[callee_reg as usize];
-                        let dynamic = self.resolve_dynamic_call(callee)?;
-                        let value = match dynamic {
-                            DynamicCall::BoundMethod { receiver, name } => {
-                                if self.is_script_instance(receiver) {
-                                    self.call_instance_method_by_name(
-                                        receiver,
-                                        &name,
-                                        &arg_values,
-                                        true,
-                                    )?
-                                } else {
-                                    if name.to_lowercase() == "сортировать" {
-                                        self.prepare_sort_presentations(receiver, &arg_values)?;
-                                    }
-                                    match self.runtime.call_method(receiver, &name, &arg_values) {
-                                        Ok(value) => value,
-                                        Err(error) => {
-                                            return Err(self.runtime_step_error(error))
-                                        }
-                                    }
-                                }
-                            }
-                            DynamicCall::Callable(callable) => match callable {
-                                CallableValue::ModuleMethod {
-                                    module,
-                                    symbol,
-                                    name,
-                                } => {
-                                    let Some(func_id) =
-                                        self.program.function_for_symbol(module, symbol)
-                                    else {
-                                        return Err(self.bsl_message_error(format!(
-                                            "Функция не найдена: {name}"
-                                        )));
-                                    };
-                                    let inherited_this = if module == current_module {
-                                        self.frames[frame_index].this
-                                    } else {
-                                        Some(self.default_instance(module)?)
-                                    };
-                                    self.call_function_with_this(
-                                        module,
-                                        func_id,
-                                        arg_values,
-                                        inherited_this,
-                                    )?
-                                }
-                                CallableValue::ExportMethod {
-                                    module,
-                                    export,
-                                    name,
-                                } => {
-                                    self.ensure_module_ready(module)?;
-                                    let Some(func_id) =
-                                        self.imported_function(module, ExportId(export))
-                                    else {
-                                        return Err(self.bsl_message_error(format!(
-                                            "Неизвестный экспорт: {name}"
-                                        )));
-                                    };
-                                    let target_this = self.default_instance(module)?;
-                                    self.call_function_with_this(
-                                        module,
-                                        func_id,
-                                        arg_values,
-                                        Some(target_this),
-                                    )?
-                                }
-                                CallableValue::Builtin { id: _, name } => {
-                                    self.call_global(frame_index, &name, &arg_values)?
-                                }
-                            },
-                        };
+                        let value = self.invoke_dynamic_callee(frame_index, callee, &arg_values)?;
                         if let Some(dest) = dest {
                             self.frames[frame_index].regs[dest as usize] = value;
                         }
@@ -950,8 +784,13 @@ impl Vm {
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
             }
-            BytecodeInstr::Execute { .. } => Err(self
-                .runtime_step_error(RuntimeError::Unsupported("Выполнить".to_string()))),
+            BytecodeInstr::Execute { code } => {
+                let code_value = self.frames[frame_index].regs[code as usize];
+                let source = self.eval_source_text(code_value, "Выполнить")?;
+                self.execute_code_text(frame_index, &source)?;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
             BytecodeInstr::AddHandler { .. } => Err(self.runtime_step_error(
                 RuntimeError::Unsupported("ДобавитьОбработчик".to_string()),
             )),
@@ -1153,7 +992,7 @@ impl Vm {
         }
     }
 
-    fn decode_number_const(&mut self, raw: &str) -> Result<Value, StepError> {
+    pub(crate) fn decode_number_const(&mut self, raw: &str) -> Result<Value, StepError> {
         let text = raw.trim();
         let plain_integer = !text.contains('.') && !text.contains('e') && !text.contains('E');
         if plain_integer {
@@ -1167,14 +1006,14 @@ impl Vm {
         }
     }
 
-    fn decode_string_const(&mut self, raw: &str) -> Result<Value, StepError> {
+    pub(crate) fn decode_string_const(&mut self, raw: &str) -> Result<Value, StepError> {
         match decode_string_literal(raw) {
             Ok(text) => Ok(self.runtime.alloc_string(&text)),
             Err(error) => Err(self.runtime_step_error(error)),
         }
     }
 
-    fn decode_date_const(&mut self, raw: &str) -> Result<Value, StepError> {
+    pub(crate) fn decode_date_const(&mut self, raw: &str) -> Result<Value, StepError> {
         match parse_date_literal(raw) {
             Ok(DateLiteral::Empty) => Ok(Value::empty_date()),
             Ok(DateLiteral::Date(seconds)) => Ok(Value::date(seconds)),
@@ -1285,7 +1124,7 @@ impl Vm {
         }
     }
 
-    fn ref_make_local_slot(&mut self, frame_index: usize, slot: usize) -> Result<Value, RuntimeError> {
+    pub(crate) fn ref_make_local_slot(&mut self, frame_index: usize, slot: usize) -> Result<Value, RuntimeError> {
         let storage = self
             .frames
             .get(frame_index)
@@ -1342,7 +1181,7 @@ impl Vm {
         }
     }
 
-    fn ref_make_global_slot_for_frame(
+    pub(crate) fn ref_make_global_slot_for_frame(
         &mut self,
         frame_index: usize,
         module: ModuleId,
@@ -1430,7 +1269,7 @@ impl Vm {
             .copied()
     }
 
-    fn read_local_slot(&mut self, frame_index: usize, slot: usize) -> Result<Value, RuntimeError> {
+    pub(crate) fn read_local_slot(&mut self, frame_index: usize, slot: usize) -> Result<Value, RuntimeError> {
         let storage = self
             .frames
             .get(frame_index)
@@ -1443,7 +1282,7 @@ impl Vm {
         }
     }
 
-    fn write_local_slot(
+    pub(crate) fn write_local_slot(
         &mut self,
         frame_index: usize,
         slot: usize,
@@ -1479,7 +1318,7 @@ impl Vm {
         }
     }
 
-    fn read_global_slot_for_frame(
+    pub(crate) fn read_global_slot_for_frame(
         &mut self,
         frame_index: usize,
         module: ModuleId,
@@ -1532,7 +1371,7 @@ impl Vm {
         }
     }
 
-    fn write_global_slot_for_frame(
+    pub(crate) fn write_global_slot_for_frame(
         &mut self,
         frame_index: usize,
         module: ModuleId,
@@ -1599,7 +1438,7 @@ impl Vm {
         Ok(value)
     }
 
-    fn is_script_instance(&self, value: Value) -> bool {
+    pub(crate) fn is_script_instance(&self, value: Value) -> bool {
         if value.tag() != ValueTag::Obj {
             return false;
         }
@@ -1612,7 +1451,7 @@ impl Vm {
         )
     }
 
-    fn script_instance_parts(&self, value: Value) -> Option<(ObjId, ModuleId, String)> {
+    pub(crate) fn script_instance_parts(&self, value: Value) -> Option<(ObjId, ModuleId, String)> {
         if value.tag() != ValueTag::Obj {
             return None;
         }
@@ -1625,7 +1464,7 @@ impl Vm {
         }
     }
 
-    fn find_module_function(&self, module: ModuleId, name: &str) -> Option<FuncId> {
+    pub(crate) fn find_module_function(&self, module: ModuleId, name: &str) -> Option<FuncId> {
         self.program
             .module(module)?
             .bytecode
@@ -1639,7 +1478,7 @@ impl Vm {
         self.find_module_function(module, "ПриСозданииОбъекта")
     }
 
-    fn construct_new_object(&mut self, type_name: &str, args: &[Value]) -> Result<Value, StepError> {
+    pub(crate) fn construct_new_object(&mut self, type_name: &str, args: &[Value]) -> Result<Value, StepError> {
         let registered = self.class_registry.get(&type_name.to_lowercase()).copied();
         if let Some(module) = registered {
             return self.instantiate_script(module, type_name, args);
@@ -1702,7 +1541,7 @@ impl Vm {
         Ok(instance)
     }
 
-    fn call_instance_method_by_name(
+    pub(crate) fn call_instance_method_by_name(
         &mut self,
         instance: Value,
         name: &str,
@@ -1843,7 +1682,7 @@ impl Vm {
         }
     }
 
-    fn script_instance_member_get(
+    pub(crate) fn script_instance_member_get(
         &mut self,
         instance: Value,
         name: &str,
@@ -1879,7 +1718,7 @@ impl Vm {
         }
     }
 
-    fn script_instance_ref_member(
+    pub(crate) fn script_instance_ref_member(
         &mut self,
         instance: Value,
         name: &str,
@@ -1955,7 +1794,7 @@ impl Vm {
         }
     }
 
-    fn script_instance_member_set(
+    pub(crate) fn script_instance_member_set(
         &mut self,
         instance: Value,
         name: &str,
@@ -2049,7 +1888,7 @@ impl Vm {
         Ok(self.runtime.alloc_string(&type_name))
     }
 
-    fn call_global(
+    pub(crate) fn call_global(
         &mut self,
         frame_index: usize,
         name: &str,
@@ -2083,7 +1922,327 @@ impl Vm {
                 self.expect_arg_count(name, args, 1)?;
                 self.runtime_call_builtin(name, args)
             }
+            "вычислить" | "eval" => {
+                self.expect_arg_count(name, args, 1)?;
+                let source = self.eval_source_text(args[0], name)?;
+                self.eval_expression_text(frame_index, &source)
+            }
             _ => self.runtime_call_builtin(name, args),
+        }
+    }
+
+    pub(crate) fn root_mark(&self) -> usize {
+        self.transient_roots.len()
+    }
+
+    pub(crate) fn root_push(&mut self, value: Value) {
+        self.transient_roots.push(value);
+    }
+
+    pub(crate) fn roots_truncate(&mut self, mark: usize) {
+        self.transient_roots.truncate(mark);
+    }
+
+    pub(crate) fn frame_module(&self, frame_index: usize) -> Result<ModuleId, StepError> {
+        self.frames
+            .get(frame_index)
+            .map(|frame| frame.module)
+            .ok_or_else(|| StepError::Internal("Кадр вызова не найден".to_string()))
+    }
+
+    pub(crate) fn frame_this(&self, frame_index: usize) -> Option<Value> {
+        self.frames.get(frame_index).and_then(|frame| frame.this)
+    }
+
+    pub(crate) fn find_frame_local_slot(&self, frame_index: usize, name: &str) -> Option<usize> {
+        let frame = self.frames.get(frame_index)?;
+        let function = self
+            .program
+            .module(frame.module)?
+            .bytecode
+            .functions
+            .get(frame.func_id as usize)?;
+        let key = name.to_lowercase();
+        function
+            .slots
+            .iter()
+            .enumerate()
+            .find_map(|(index, slot)| {
+                if slot.name.starts_with('$') {
+                    return None;
+                }
+                (slot.name.to_lowercase() == key).then_some(index)
+            })
+    }
+
+    pub(crate) fn find_module_global_slot(&self, module: ModuleId, name: &str) -> Option<usize> {
+        let key = name.to_lowercase();
+        self.program
+            .module(module)?
+            .bytecode
+            .globals
+            .iter()
+            .position(|global| global.name.to_lowercase() == key)
+    }
+
+    pub(crate) fn imported_module_id(&self, module: ModuleId, name: &str) -> Option<ModuleId> {
+        self.program
+            .module(module)?
+            .module_objects
+            .get(&name.to_lowercase())
+            .copied()
+    }
+
+    pub(crate) fn find_callable_module_function(
+        &self,
+        module: ModuleId,
+        name: &str,
+    ) -> Option<FuncId> {
+        self.program
+            .module(module)?
+            .bytecode
+            .functions
+            .iter()
+            .find(|function| {
+                !function.name.starts_with('$') && names_equal(&function.name, name)
+            })
+            .map(|function| function.id)
+    }
+
+    pub(crate) fn function_params(
+        &self,
+        module: ModuleId,
+        func_id: FuncId,
+    ) -> Option<Vec<AirParam>> {
+        self.program
+            .module(module)?
+            .bytecode
+            .functions
+            .get(func_id as usize)
+            .filter(|function| function.id == func_id)
+            .map(|function| function.params.clone())
+    }
+
+    pub(crate) fn decode_string_value(
+        &mut self,
+        value: Value,
+        context: &str,
+    ) -> Result<String, StepError> {
+        let value = self.deref_arg(value)?;
+        if value.tag() != ValueTag::Str {
+            let actual = bsl_runtime::type_name(&self.runtime.heap, value);
+            return Err(self.bsl_message_error(format!(
+                "Неверный тип аргумента {context}: ожидался Строка, получен {actual}"
+            )));
+        }
+        let Some(id) = value.heap_obj() else {
+            return Err(self.bsl_message_error("Повреждённое строковое значение"));
+        };
+        let units = match self.runtime.heap.get(id) {
+            Ok(HeapObject::String(units)) => units.clone(),
+            Ok(_) => return Err(self.bsl_message_error("Повреждённое строковое значение")),
+            Err(error) => return Err(self.runtime_step_error(error)),
+        };
+        Ok(decode_utf16(&units))
+    }
+
+    pub(crate) fn eval_source_text(
+        &mut self,
+        value: Value,
+        context: &str,
+    ) -> Result<String, StepError> {
+        let value = self.deref_arg(value)?;
+        if value.tag() == ValueTag::Str {
+            return self.decode_string_value(value, context);
+        }
+        match value_to_string(&self.runtime.heap, value) {
+            Ok(text) => Ok(text),
+            Err(error) => Err(self.runtime_step_error(error)),
+        }
+    }
+
+    pub(crate) fn binary_values(
+        &mut self,
+        op: BinaryOp,
+        left: Value,
+        right: Value,
+    ) -> Result<Value, StepError> {
+        let root_start = self.transient_roots.len();
+        self.transient_roots.push(left);
+        self.transient_roots.push(right);
+        let outcome = if op == BinaryOp::Add
+            && (self.is_script_instance(left) || self.is_script_instance(right))
+        {
+            let rendered_left = if self.is_script_instance(left) {
+                match self.render_script_instance(left) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        self.transient_roots.truncate(root_start);
+                        return Err(error);
+                    }
+                }
+            } else {
+                left
+            };
+            self.transient_roots.push(rendered_left);
+            let rendered_right = if self.is_script_instance(right) {
+                match self.render_script_instance(right) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        self.transient_roots.truncate(root_start);
+                        return Err(error);
+                    }
+                }
+            } else {
+                right
+            };
+            self.transient_roots.push(rendered_right);
+            let outcome = self
+                .runtime
+                .binary(runtime_binary_op(op), rendered_left, rendered_right);
+            self.transient_roots.truncate(root_start);
+            outcome
+        } else {
+            let outcome = self.runtime.binary(runtime_binary_op(op), left, right);
+            self.transient_roots.truncate(root_start);
+            outcome
+        };
+        match outcome {
+            Ok(value) => Ok(value),
+            Err(error) => Err(self.runtime_step_error(error)),
+        }
+    }
+
+    pub(crate) fn get_member_value(
+        &mut self,
+        _frame_index: usize,
+        object_value: Value,
+        name: &str,
+    ) -> Result<Value, StepError> {
+        let module_ref = if let Some(object_id) = object_value.as_obj() {
+            let inspected = self.runtime.heap.get(object_id).map(|heap_object| {
+                match heap_object {
+                    HeapObject::ModuleRef(module) => Some(*module),
+                    _ => None,
+                }
+            });
+            match inspected {
+                Ok(module) => module,
+                Err(error) => return Err(self.runtime_step_error(error)),
+            }
+        } else {
+            None
+        };
+        if let Some(target_module) = module_ref {
+            let export = self
+                .program
+                .export_by_name(target_module, name)
+                .cloned();
+            let Some(export) = export else {
+                return Err(self.runtime_step_error(RuntimeError::UnknownMember(
+                    name.to_string(),
+                )));
+            };
+            match export.kind {
+                VmExportKind::Var => {
+                    self.ensure_module_ready(target_module)?;
+                    let global_id = export
+                        .target_symbol
+                        .and_then(|symbol| self.global_for_symbol(target_module, symbol));
+                    let Some(global_id) = global_id else {
+                        return Err(self.runtime_step_error(RuntimeError::UnknownMember(
+                            name.to_string(),
+                        )));
+                    };
+                    match self.read_global_storage(target_module, global_id as usize) {
+                        Ok(value) => Ok(value),
+                        Err(error) => Err(self.runtime_step_error(error)),
+                    }
+                }
+                VmExportKind::Method => Ok(self.runtime.alloc_callable(
+                    CallableValue::ExportMethod {
+                        module: target_module,
+                        export: export.id.0,
+                        name: export.name,
+                    },
+                )),
+            }
+        } else if self.is_script_instance(object_value) {
+            self.script_instance_member_get(object_value, name)
+        } else {
+            match self.runtime.member_get(object_value, name) {
+                Ok(value) => Ok(value),
+                Err(error) => Err(self.runtime_step_error(error)),
+            }
+        }
+    }
+
+    pub(crate) fn invoke_dynamic_callee(
+        &mut self,
+        frame_index: usize,
+        callee: Value,
+        args: &[Value],
+    ) -> Result<Value, StepError> {
+        let root_start = self.transient_roots.len();
+        self.transient_roots.push(callee);
+        self.transient_roots.extend_from_slice(args);
+        let result = self.invoke_dynamic_callee_inner(frame_index, callee, args);
+        self.transient_roots.truncate(root_start);
+        result
+    }
+
+    fn invoke_dynamic_callee_inner(
+        &mut self,
+        frame_index: usize,
+        callee: Value,
+        args: &[Value],
+    ) -> Result<Value, StepError> {
+        let dynamic = self.resolve_dynamic_call(callee)?;
+        match dynamic {
+            DynamicCall::BoundMethod { receiver, name } => {
+                if self.is_script_instance(receiver) {
+                    self.call_instance_method_by_name(receiver, &name, args, true)
+                } else {
+                    if name.to_lowercase() == "сортировать" {
+                        self.prepare_sort_presentations(receiver, args)?;
+                    }
+                    match self.runtime.call_method(receiver, &name, args) {
+                        Ok(value) => Ok(value),
+                        Err(error) => Err(self.runtime_step_error(error)),
+                    }
+                }
+            }
+            DynamicCall::Callable(callable) => match callable {
+                CallableValue::ModuleMethod {
+                    module,
+                    symbol,
+                    name,
+                } => {
+                    let Some(func_id) = self.program.function_for_symbol(module, symbol) else {
+                        return Err(self.bsl_message_error(format!("Функция не найдена: {name}")));
+                    };
+                    let current_module = self.frames.get(frame_index).map(|frame| frame.module);
+                    let inherited_this = if current_module == Some(module) {
+                        self.frames.get(frame_index).and_then(|frame| frame.this)
+                    } else {
+                        Some(self.default_instance(module)?)
+                    };
+                    self.call_function_with_this(module, func_id, args.to_vec(), inherited_this)
+                }
+                CallableValue::ExportMethod {
+                    module,
+                    export,
+                    name,
+                } => {
+                    self.ensure_module_ready(module)?;
+                    let Some(func_id) = self.imported_function(module, ExportId(export)) else {
+                        return Err(self.bsl_message_error(format!("Неизвестный экспорт: {name}")));
+                    };
+                    let target_this = self.default_instance(module)?;
+                    self.call_function_with_this(module, func_id, args.to_vec(), Some(target_this))
+                }
+                CallableValue::Builtin { id: _, name } => self.call_global(frame_index, &name, args),
+            },
         }
     }
 
@@ -2191,7 +2350,12 @@ impl Vm {
     }
 
     fn resolve_dynamic_path(&self, frame_index: usize, raw: &str) -> PathBuf {
-        let raw_path = PathBuf::from(raw);
+        let normalized = if cfg!(windows) {
+            raw.replace('/', "\\")
+        } else {
+            raw.to_string()
+        };
+        let raw_path = PathBuf::from(normalized);
         if raw_path.is_absolute() {
             return raw_path;
         }
@@ -2367,7 +2531,7 @@ impl Vm {
         roots
     }
 
-    fn current_error_description(&self, frame_index: usize) -> String {
+    pub(crate) fn current_error_description(&self, frame_index: usize) -> String {
         let exception = self.frames.get(frame_index).and_then(|frame| {
             frame
                 .caught_stack
@@ -2435,7 +2599,7 @@ fn runtime_binary_op(op: BinaryOp) -> BinOp {
     }
 }
 
-fn runtime_unary_op(op: UnaryOp) -> UnOp {
+pub(crate) fn runtime_unary_op(op: UnaryOp) -> UnOp {
     match op {
         UnaryOp::Plus => UnOp::Plus,
         UnaryOp::Minus => UnOp::Minus,

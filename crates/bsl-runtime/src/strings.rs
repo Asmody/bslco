@@ -19,6 +19,8 @@ pub(crate) fn call_builtin(
         "стрсоединить" => join(rt, args, name),
         "стрнайти" | "найти" => find(rt, args, name),
         "сред" => substring(rt, args, name),
+        "лев" | "left" => left(rt, args, name),
+        "стрзаменить" => replace_all(rt, args, name),
         "нстр" => localize(rt, args, name),
         _ => return None,
     };
@@ -419,6 +421,46 @@ fn substring(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, Runt
             .min(available)
     };
     Ok(rt.alloc_string_utf16(source[start..start + take].to_vec()))
+}
+
+fn left(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
+    expect_args(name, args, 2, 2)?;
+    let source = units_or_empty(&rt.heap, args[0])?;
+    let requested_length = match args[1].tag() {
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => 0,
+        _ => integer_arg(&rt.heap, args[1], "длина")?,
+    };
+    if requested_length <= 0 {
+        return Ok(rt.alloc_string_utf16(Vec::new()));
+    }
+    let take = usize::try_from(requested_length)
+        .unwrap_or(usize::MAX)
+        .min(source.len());
+    Ok(rt.alloc_string_utf16(source[..take].to_vec()))
+}
+
+fn replace_all(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
+    expect_args(name, args, 3, 3)?;
+    let source = units_or_empty(&rt.heap, args[0])?;
+    let search = units_or_empty(&rt.heap, args[1])?;
+    let replacement = units_or_empty(&rt.heap, args[2])?;
+    if source.is_empty() || search.is_empty() {
+        return Ok(rt.alloc_string_utf16(source));
+    }
+    let mut output = Vec::with_capacity(source.len());
+    let mut index = 0usize;
+    while index < source.len() {
+        if index + search.len() <= source.len()
+            && source[index..index + search.len()] == search[..]
+        {
+            output.extend_from_slice(&replacement);
+            index += search.len();
+        } else {
+            output.push(source[index]);
+            index += 1;
+        }
+    }
+    Ok(rt.alloc_string_utf16(output))
 }
 
 fn localize(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {

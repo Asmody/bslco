@@ -235,6 +235,20 @@ impl Runtime {
         ]));
         let date_parts = Value::obj(date_parts_id);
         self.set_named_global("ЧастиДаты", date_parts);
+        let line_feed = self.alloc_string("\n");
+        let carriage_return = self.alloc_string("\r");
+        let tab = self.alloc_string("\t");
+        let symbols_id = self.heap.alloc(HeapObject::Structure(vec![
+            ("ПС".to_string(), line_feed),
+            ("LF".to_string(), line_feed),
+            ("ВК".to_string(), carriage_return),
+            ("CR".to_string(), carriage_return),
+            ("Таб".to_string(), tab),
+            ("Tab".to_string(), tab),
+        ]));
+        let symbols = Value::obj(symbols_id);
+        self.set_named_global("Символы", symbols);
+        self.set_named_global("Chars", symbols);
     }
 
     pub fn host_roots(&self) -> Vec<Value> {
@@ -900,6 +914,18 @@ impl Runtime {
                     units.len() as i64
                 };
                 Ok(Value::int(length))
+            }
+            "сообщить" => {
+                if args.is_empty() {
+                    return Err(RuntimeError::InsufficientArguments(name.to_string()));
+                }
+                if args.len() > 2 {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "от 1 до 2 аргументов",
+                        actual: args.len().to_string(),
+                    });
+                }
+                Ok(Value::undefined())
             }
             "загрузитьсценарийизстроки" => {
                 let arg = single_builtin_arg(name, &args)?;

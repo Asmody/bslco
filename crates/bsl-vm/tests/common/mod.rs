@@ -38,6 +38,69 @@ pub fn test_registry() -> ContextRegistry {
         );
     }
     registry.register_global_function(
+        "Вычислить",
+        &["Eval"],
+        vec![ParamInfo::required("Выражение").by_value()],
+        true,
+    );
+    registry.register_global_function(
+        "Лев",
+        &["Left"],
+        vec![
+            ParamInfo::required("Строка").by_value(),
+            ParamInfo::required("Длина").by_value(),
+        ],
+        true,
+    );
+    registry.register_global_function(
+        "СтрЗаменить",
+        &[],
+        vec![
+            ParamInfo::required("Строка").by_value(),
+            ParamInfo::required("Найти").by_value(),
+            ParamInfo::required("Заменить").by_value(),
+        ],
+        true,
+    );
+    registry.register_global_function(
+        "Сообщить",
+        &[],
+        vec![
+            ParamInfo::required("Значение").by_value(),
+            ParamInfo::optional("Статус").by_value(),
+        ],
+        true,
+    );
+    registry.register_global_function(
+        "Сред",
+        &[],
+        vec![
+            ParamInfo::required("Строка").by_value(),
+            ParamInfo::required("Начало").by_value(),
+            ParamInfo::required("Длина").by_value(),
+        ],
+        true,
+    );
+    registry.register_global_function(
+        "Найти",
+        &[],
+        vec![
+            ParamInfo::required("Строка").by_value(),
+            ParamInfo::required("Найти").by_value(),
+            ParamInfo::optional("Направление").by_value(),
+        ],
+        true,
+    );
+    registry.register_global_function(
+        "НСтр",
+        &[],
+        vec![
+            ParamInfo::required("Строка").by_value(),
+            ParamInfo::optional("Язык").by_value(),
+        ],
+        true,
+    );
+    registry.register_global_function(
         "ПодключитьСценарий",
         &[],
         vec![
@@ -62,6 +125,7 @@ pub fn test_registry() -> ContextRegistry {
     }
     registry.register_global_property("Курс", &[]);
     registry.register_global_property("НаправлениеПоиска", &[]);
+    registry.register_global_property("Символы", &["Chars"]);
     registry
 }
 

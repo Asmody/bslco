@@ -765,3 +765,121 @@ fn string_builtins_deref_reference_arguments() {
         &[haystack, prefix]
     ));
 }
+
+#[test]
+fn left_matches_reference_cases_and_utf16_units() {
+    let mut rt = Runtime::new();
+    let source = s(&mut rt, "Привет");
+
+    assert_eq!(string_call(&mut rt, "Лев", &[source, Value::int(3)]), "При");
+    assert_eq!(string_call(&mut rt, "Left", &[source, Value::int(1)]), "П");
+    assert_eq!(string_call(&mut rt, "Лев", &[source, Value::int(100)]), "Привет");
+    assert_eq!(string_call(&mut rt, "Лев", &[source, Value::int(0)]), "");
+    assert_eq!(string_call(&mut rt, "леВ", &[source, Value::int(-5)]), "");
+
+    let emoji = s(&mut rt, "a😀b");
+    assert_eq!(string_call(&mut rt, "Лев", &[emoji, Value::int(3)]), "a😀");
+
+    assert_eq!(
+        string_call(&mut rt, "Лев", &[Value::undefined(), Value::int(2)]),
+        ""
+    );
+    assert_eq!(
+        string_call(&mut rt, "Лев", &[Value::null(), Value::int(2)]),
+        ""
+    );
+    assert_eq!(
+        string_call(&mut rt, "Лев", &[source, Value::undefined()]),
+        ""
+    );
+    let bad_length = s(&mut rt, "2");
+    assert_bsl_error(call(&mut rt, "Лев", &[source, bad_length]), "non-integer length");
+}
+
+#[test]
+fn replace_all_matches_reference_cases() {
+    let mut rt = Runtime::new();
+    let source = s(&mut rt, "a\"b\"c");
+    let quote = s(&mut rt, "\"");
+    let doubled = s(&mut rt, "\"\"");
+
+    assert_eq!(
+        string_call(&mut rt, "СтрЗаменить", &[source, quote, doubled]),
+        "a\"\"b\"\"c"
+    );
+
+    let repeated = s(&mut rt, "aaaa");
+    let pair = s(&mut rt, "aa");
+    let one = s(&mut rt, "b");
+    assert_eq!(
+        string_call(&mut rt, "СтрЗаменить", &[repeated, pair, one]),
+        "bb"
+    );
+
+    let empty = s(&mut rt, "");
+    assert_eq!(
+        string_call(&mut rt, "СтрЗаменить", &[source, empty, one]),
+        "a\"b\"c"
+    );
+    assert_eq!(
+        string_call(&mut rt, "СтрЗаменить", &[empty, quote, doubled]),
+        ""
+    );
+    assert_eq!(
+        string_call(
+            &mut rt,
+            "СтрЗаменить",
+            &[Value::undefined(), quote, doubled]
+        ),
+        ""
+    );
+
+    let emoji_source = s(&mut rt, "😀x😀");
+    let emoji = s(&mut rt, "😀");
+    assert_eq!(
+        string_call(&mut rt, "СтрЗаменить", &[emoji_source, emoji, one]),
+        "bxb"
+    );
+}
+
+#[test]
+fn symbols_structure_exposes_aliases_and_report_is_noop() {
+    let mut rt = Runtime::new();
+    rt.install_standard_globals();
+
+    let symbols = rt.global_property("Символы").expect("Символы");
+    let chars = rt.global_property("Chars").expect("Chars");
+    assert_eq!(symbols, chars);
+
+    for (field, expected) in [
+        ("ПС", "\n"),
+        ("LF", "\n"),
+        ("ВК", "\r"),
+        ("CR", "\r"),
+        ("Таб", "\t"),
+        ("Tab", "\t"),
+        ("пс", "\n"),
+    ] {
+        let value = rt.member_get(symbols, field).expect(field);
+        assert_eq!(value_to_string(&rt.heap, value).unwrap(), expected);
+    }
+
+    let text = s(&mut rt, "тест");
+    let status = s(&mut rt, "статус");
+    assert_eq!(
+        call(&mut rt, "Сообщить", &[text]).unwrap().tag(),
+        ValueTag::Undefined
+    );
+    assert_eq!(
+        call(&mut rt, "Сообщить", &[text, status]).unwrap().tag(),
+        ValueTag::Undefined
+    );
+    assert!(matches!(
+        call(&mut rt, "Сообщить", &[]),
+        Err(RuntimeError::InsufficientArguments(_))
+    ));
+    assert!(matches!(
+        call(&mut rt, "Сообщить", &[text, status, text]),
+        Err(RuntimeError::TypeMismatch { .. })
+    ));
+}
