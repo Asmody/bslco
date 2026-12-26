@@ -43,6 +43,7 @@ pub enum HeapObject {
     Type { name: String },
     Script { source: String },
     Uuid { bytes: [u8; 16] },
+    JsonReader { source: Vec<u16>, pos: usize, closed: bool },
 }
 
 struct Slot {
@@ -246,6 +247,7 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::Host { .. }
         | HeapObject::Type { .. }
         | HeapObject::Script { .. }
-        | HeapObject::Uuid { .. } => {}
+        | HeapObject::Uuid { .. }
+        | HeapObject::JsonReader { .. } => {}
     }
 }

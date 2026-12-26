@@ -195,6 +195,7 @@ pub fn type_name(heap: &Heap, value: Value) -> String {
                 Ok(HeapObject::Type { .. }) => "Тип".to_string(),
                 Ok(HeapObject::Script { .. }) => "Сценарий".to_string(),
                 Ok(HeapObject::Uuid { .. }) => "УникальныйИдентификатор".to_string(),
+                Ok(HeapObject::JsonReader { .. }) => "ЧтениеJSON".to_string(),
                 Ok(HeapObject::Decimal(_))
                 | Ok(HeapObject::String(_))
                 | Ok(HeapObject::Ref(_))
@@ -242,6 +243,7 @@ pub fn value_to_string(heap: &Heap, value: Value) -> Result<String, RuntimeError
                 HeapObject::Type { name } => Ok(canonical_type_name(name)),
                 HeapObject::Script { .. } => Ok("Сценарий".to_string()),
                 HeapObject::Uuid { bytes } => Ok(format_uuid(bytes)),
+                HeapObject::JsonReader { .. } => Ok("ЧтениеJSON".to_string()),
                 HeapObject::Decimal(_)
                 | HeapObject::String(_)
                 | HeapObject::Ref(_)

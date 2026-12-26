@@ -259,6 +259,13 @@ impl Runtime {
                     Err(RuntimeError::UnknownMember(name.to_string()))
                 }
             }
+            ObjectKind::JsonReader => {
+                if crate::json::is_reader_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
             ObjectKind::Host(host_id) => {
                 let found = {
                     let Runtime { heap, hosts, .. } = self;
@@ -308,6 +315,7 @@ impl Runtime {
             | ObjectKind::FixedArray
             | ObjectKind::Map
             | ObjectKind::FixedMap
+            | ObjectKind::JsonReader
             | ObjectKind::Other => Err(RuntimeError::TypeMismatch {
                 expected: "Структура",
                 actual: ops::type_name(&self.heap, object),
@@ -349,10 +357,12 @@ impl Runtime {
                     ObjectKind::FixedMap => {
                         collections::fixed_map_index_get(&self.heap, object_id, index)
                     }
-                    ObjectKind::Host(_) | ObjectKind::Other => Err(RuntimeError::TypeMismatch {
-                        expected: "Массив, Структура или Соответствие",
-                        actual: ops::type_name(&self.heap, object),
-                    }),
+                    ObjectKind::JsonReader | ObjectKind::Host(_) | ObjectKind::Other => {
+                        Err(RuntimeError::TypeMismatch {
+                            expected: "Массив, Структура или Соответствие",
+                            actual: ops::type_name(&self.heap, object),
+                        })
+                    }
                 }
             }
             _ => Err(RuntimeError::TypeMismatch {
@@ -386,10 +396,12 @@ impl Runtime {
                     ObjectKind::Map | ObjectKind::FixedMap => {
                         collections::map_set(&mut self.heap, object_id, index, value)
                     }
-                    ObjectKind::Host(_) | ObjectKind::Other => Err(RuntimeError::TypeMismatch {
-                        expected: "Массив, Структура или Соответствие",
-                        actual: ops::type_name(&self.heap, object),
-                    }),
+                    ObjectKind::JsonReader | ObjectKind::Host(_) | ObjectKind::Other => {
+                        Err(RuntimeError::TypeMismatch {
+                            expected: "Массив, Структура или Соответствие",
+                            actual: ops::type_name(&self.heap, object),
+                        })
+                    }
                 }
             }
             _ => Err(RuntimeError::TypeMismatch {
@@ -429,6 +441,9 @@ impl Runtime {
             ObjectKind::FixedMap => {
                 collections::call_fixed_map_method(self, object_id, name, args)
             }
+            ObjectKind::JsonReader => {
+                crate::json::call_reader_method(self, object_id, name, args)
+            }
             ObjectKind::Host(host_id) => {
                 let deref_args = self.deref_args(args)?;
                 let (result, spawned) = {
@@ -456,6 +471,9 @@ impl Runtime {
             return result;
         }
         if let Some(result) = crate::strings::call_builtin(self, name, &args) {
+            return result;
+        }
+        if let Some(result) = crate::json::call_builtin(self, name, &args) {
             return result;
         }
         match name.to_lowercase().as_str() {
@@ -594,6 +612,7 @@ impl Runtime {
                         | ObjectKind::FixedArray
                         | ObjectKind::Map
                         | ObjectKind::FixedMap
+                        | ObjectKind::JsonReader
                         | ObjectKind::Other => {
                             Err(RuntimeError::UnknownMember(name.clone()))
                         }
@@ -634,7 +653,7 @@ impl Runtime {
                         ObjectKind::FixedMap => {
                             collections::fixed_map_index_get(&self.heap, object_id, index)
                         }
-                        ObjectKind::Host(_) | ObjectKind::Other => {
+                        ObjectKind::JsonReader | ObjectKind::Host(_) | ObjectKind::Other => {
                             Err(RuntimeError::TypeMismatch {
                                 expected: "Массив, Структура или Соответствие",
                                 actual: ops::type_name(&self.heap, object),
@@ -710,6 +729,7 @@ impl Runtime {
             "соответствие" | "map" => self.new_map_object(&args),
             "фиксированноесоответствие" | "fixedmap" => self.new_fixed_map_object(&args),
             "уникальныйидентификатор" | "uuid" => Ok(self.new_uuid()),
+            "чтениеjson" | "jsonreader" => Ok(crate::json::new_reader(self)),
             _ => Err(RuntimeError::UnknownType(type_name.to_string())),
         }
     }
@@ -918,7 +938,8 @@ impl Runtime {
                     | HeapObject::Host { .. }
                     | HeapObject::Type { .. }
                     | HeapObject::Script { .. }
-                    | HeapObject::Uuid { .. } => {
+                    | HeapObject::Uuid { .. }
+                    | HeapObject::JsonReader { .. } => {
                         return Err(RuntimeError::Unsupported(format!(
                             "Итератор не поддерживается для типа {}",
                             ops::type_name(&self.heap, collection)
@@ -1028,6 +1049,7 @@ enum ObjectKind {
     FixedStructure,
     Map,
     FixedMap,
+    JsonReader,
     Host(HostId),
     Other,
 }
@@ -1040,6 +1062,7 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::FixedStructure(_) => ObjectKind::FixedStructure,
         HeapObject::Map(_) => ObjectKind::Map,
         HeapObject::FixedMap(_) => ObjectKind::FixedMap,
+        HeapObject::JsonReader { .. } => ObjectKind::JsonReader,
         HeapObject::Host { id, .. } => ObjectKind::Host(*id),
         HeapObject::Decimal(_)
         | HeapObject::String(_)

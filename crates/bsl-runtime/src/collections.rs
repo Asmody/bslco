@@ -87,7 +87,7 @@ pub(crate) fn parse_structure_keys(text: &str) -> Result<Vec<String>, RuntimeErr
     Ok(keys)
 }
 
-fn validate_structure_key(key: &str) -> Result<(), RuntimeError> {
+pub(crate) fn validate_structure_key(key: &str) -> Result<(), RuntimeError> {
     let mut chars = key.chars();
     let first = chars.next().unwrap_or(' ');
     let valid = (first.is_alphabetic() || first == '_')
