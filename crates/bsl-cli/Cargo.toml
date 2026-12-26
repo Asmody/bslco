@@ -8,4 +8,5 @@ name = "bslc"
 path = "src/main.rs"
 
 [dependencies]
+bsl-conformance = { path = "../bsl-conformance" }
 bsl-syntax = { path = "../bsl-syntax" }
