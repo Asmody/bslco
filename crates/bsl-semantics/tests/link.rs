@@ -459,6 +459,76 @@ fn directory_import_exposes_each_module_stem_to_importer() {
 }
 
 #[test]
+fn nested_directory_import_resolves_later_sibling_module_object() {
+    let dir = temp_dir("directory_nested_objects");
+    let entry = dir.join("pkg/src/Тесты/Тест.os");
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    fs::write(&entry, "#Использовать \"..\"").unwrap();
+    let first_path = dir.join("pkg/src/А/Первый.os");
+    fs::create_dir_all(first_path.parent().unwrap()).unwrap();
+    fs::write(
+        &first_path,
+        "#Использовать \"..\"\n\
+         Функция Вызвать() Экспорт\n\
+             Возврат Второй.Ответ();\n\
+         КонецФункции",
+    )
+    .unwrap();
+    let second_path = dir.join("pkg/src/Б/Второй.os");
+    fs::create_dir_all(second_path.parent().unwrap()).unwrap();
+    fs::write(
+        &second_path,
+        "Функция Ответ() Экспорт\n\
+             Возврат 3;\n\
+         КонецФункции",
+    )
+    .unwrap();
+    let graph = ModuleLoader::new(Vec::new()).load(&entry).unwrap();
+    assert!(graph.diagnostics.is_empty(), "{:?}", graph.diagnostics);
+    let program = bind_graph(&graph, &ContextRegistry::new());
+    assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+    let first_loaded = graph
+        .modules
+        .iter()
+        .find(|m| m.path.file_stem().is_some_and(|stem| stem == "Первый"))
+        .unwrap();
+    let second_loaded = graph
+        .modules
+        .iter()
+        .find(|m| m.path.file_stem().is_some_and(|stem| stem == "Второй"))
+        .unwrap();
+    assert!(
+        first_loaded.path < second_loaded.path,
+        "test requires Первый to sort before Второй"
+    );
+    let first_hir = &program.modules[first_loaded.id as usize];
+    assert_eq!(
+        first_hir.module_objects.get("второй"),
+        Some(&second_loaded.id)
+    );
+    let method = first_hir
+        .methods
+        .iter()
+        .find(|m| m.name == "Вызвать")
+        .expect("method Вызвать");
+    match &method.body[0] {
+        bsl_semantics::HirStmt::Return {
+            value:
+                Some(HirExpr::Call {
+                    target: HirCallTarget::ImportedMethod { module, name, .. },
+                    ..
+                }),
+            ..
+        } => {
+            assert_eq!(*module, second_loaded.id);
+            assert_eq!(name, "Ответ");
+        }
+        other => panic!("expected imported method call, got {other:?}"),
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn imported_var_argument_is_by_value() {
     let dir = temp_dir("byref_imported_var");
     let program = bind_two(

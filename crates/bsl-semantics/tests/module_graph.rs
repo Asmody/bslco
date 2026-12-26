@@ -253,6 +253,49 @@ fn nested_directory_import_does_not_recurse_or_report_cycle() {
 }
 
 #[test]
+fn nested_directory_import_sees_siblings_loaded_later() {
+    let dir = temp_dir("dir_import_deferred");
+    let entry = write(&dir, "pkg/src/Тесты/Тест.os", "#Использовать \"..\"");
+    write(
+        &dir,
+        "pkg/src/А/Первый.os",
+        "#Использовать \"..\"\n\
+         Функция Вызвать() Экспорт\n\
+             Возврат Второй.Ответ();\n\
+         КонецФункции",
+    );
+    write(
+        &dir,
+        "pkg/src/Б/Второй.os",
+        "Функция Ответ() Экспорт\n\
+             Возврат 3;\n\
+         КонецФункции",
+    );
+    let graph = ModuleLoader::new(Vec::new()).load(&entry).unwrap();
+    assert_eq!(graph.modules.len(), 3);
+    assert!(errors(&graph).is_empty(), "{:?}", graph.diagnostics);
+    let first = graph
+        .modules
+        .iter()
+        .find(|m| m.path.file_stem().is_some_and(|stem| stem == "Первый"))
+        .unwrap();
+    let second = graph
+        .modules
+        .iter()
+        .find(|m| m.path.file_stem().is_some_and(|stem| stem == "Второй"))
+        .unwrap();
+    assert!(
+        first.path < second.path,
+        "test requires Первый to sort before Второй: {:?} vs {:?}",
+        first.path,
+        second.path
+    );
+    assert_eq!(first.imports[0].target, Some(second.id));
+    assert!(first.imports[0].extra_targets.is_empty());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn package_loader_directory_still_loads_package_loader_file() {
     let dir = temp_dir("pkg_loader");
     let entry = write(&dir, "main.os", "#Использовать mylib");

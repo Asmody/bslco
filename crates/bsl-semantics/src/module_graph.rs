@@ -50,6 +50,7 @@ impl ModuleLoader {
             by_path: HashMap::new(),
             visiting: HashSet::new(),
             active_directories: HashSet::new(),
+            pending_directory_imports: Vec::new(),
             order: Vec::new(),
             diagnostics: Vec::new(),
             next_source_id: 0,
@@ -69,9 +70,17 @@ struct LoadState<'a> {
     by_path: HashMap<PathBuf, ModuleId>,
     visiting: HashSet<PathBuf>,
     active_directories: HashSet<PathBuf>,
+    pending_directory_imports: Vec<PendingDirectoryImport>,
     order: Vec<ModuleId>,
     diagnostics: Vec<Diagnostic>,
     next_source_id: u32,
+}
+
+struct PendingDirectoryImport {
+    directory: PathBuf,
+    importer: PathBuf,
+    import_index: usize,
+    excluded: HashSet<PathBuf>,
 }
 
 enum ImportPath {
@@ -94,14 +103,14 @@ impl<'a> LoadState<'a> {
         let imports_ast = ast.imports.clone();
         let mut imports = Vec::new();
 
-        for import in imports_ast {
+        for (import_index, import) in imports_ast.into_iter().enumerate() {
             let (target, extra_targets) = match self.resolve_import_path(&path, &import.path) {
                 Some(ImportPath::File(candidate)) => (
                     self.load_file_target(&candidate, import.span, &import.path),
                     Vec::new(),
                 ),
                 Some(ImportPath::Directory(directory)) => {
-                    self.load_directory_target(&directory, &path, import.span)
+                    self.load_directory_target(&directory, &path, import.span, import_index)
                 }
                 None => {
                     self.diagnostics.push(Diagnostic::error(
@@ -164,9 +173,16 @@ impl<'a> LoadState<'a> {
         directory: &Path,
         importer: &Path,
         span: Span,
+        import_index: usize,
     ) -> (Option<ModuleId>, Vec<ModuleId>) {
         if self.active_directories.contains(directory) {
-            return self.known_directory_targets(directory, importer);
+            self.pending_directory_imports.push(PendingDirectoryImport {
+                directory: directory.to_path_buf(),
+                importer: importer.to_path_buf(),
+                import_index,
+                excluded: self.visiting.clone(),
+            });
+            return (None, Vec::new());
         }
         let files = collect_os_files(directory);
         self.active_directories.insert(directory.to_path_buf());
@@ -196,26 +212,45 @@ impl<'a> LoadState<'a> {
             }
         }
         self.active_directories.remove(directory);
+        self.apply_pending_directory_imports(directory, &ids);
         split_targets(ids)
     }
 
-    fn known_directory_targets(
-        &self,
-        directory: &Path,
-        importer: &Path,
-    ) -> (Option<ModuleId>, Vec<ModuleId>) {
-        let mut known: Vec<(PathBuf, ModuleId)> = self
-            .by_path
-            .iter()
-            .filter(|(path, _)| {
-                let path = path.as_path();
-                path.starts_with(directory) && path != importer && !self.visiting.contains(path)
-            })
-            .map(|(path, id)| (path.clone(), *id))
-            .collect();
-        known.sort_by(|left, right| left.0.cmp(&right.0));
-        let ids = known.into_iter().map(|(_, id)| id).collect();
-        split_targets(ids)
+    fn apply_pending_directory_imports(&mut self, directory: &Path, ids: &[ModuleId]) {
+        let mut pending = Vec::new();
+        let mut remaining = Vec::new();
+        for request in self.pending_directory_imports.drain(..) {
+            if request.directory == directory {
+                pending.push(request);
+            } else {
+                remaining.push(request);
+            }
+        }
+        self.pending_directory_imports = remaining;
+        for request in pending {
+            let filtered: Vec<ModuleId> = ids
+                .iter()
+                .copied()
+                .filter(|id| {
+                    self.modules
+                        .get(*id as usize)
+                        .map(|module| !request.excluded.contains(&module.path))
+                        .unwrap_or(true)
+                })
+                .collect();
+            let (target, extra_targets) = split_targets(filtered);
+            let Some(&importer_id) = self.by_path.get(&request.importer) else {
+                continue;
+            };
+            let Some(module) = self.modules.get_mut(importer_id as usize) else {
+                continue;
+            };
+            let Some(import) = module.imports.get_mut(request.import_index) else {
+                continue;
+            };
+            import.target = target;
+            import.extra_targets = extra_targets;
+        }
     }
 
     fn resolve_import_path(&self, importer: &Path, import: &str) -> Option<ImportPath> {

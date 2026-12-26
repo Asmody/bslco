@@ -347,7 +347,6 @@ const NAMED_GLOBAL_SOURCE: &str = r#"
 fn vm_reads_named_globals_and_roots_them_during_gc() {
     let files = [("main.os", NAMED_GLOBAL_SOURCE)];
     let mut vm = build_vm(&files);
-    vm.runtime_mut().install_standard_globals();
     let course = vm.runtime_mut().alloc_array(vec![Value::int(55)]);
     vm.runtime_mut().set_named_global("курс", course);
     vm.runtime_mut().heap.set_gc_stress(true);
