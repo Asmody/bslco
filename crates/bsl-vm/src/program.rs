@@ -1,0 +1,185 @@
+use std::collections::HashMap;
+
+use bsl_ir::{BytecodeModule, FuncId, GlobalId};
+use bsl_semantics::{ExportId, ExportKind, LinkedProgram, ModuleId, SymbolId};
+
+use crate::error::VmBuildError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VmExportKind {
+    Var,
+    Method,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VmExport {
+    pub id: ExportId,
+    pub name: String,
+    pub kind: VmExportKind,
+    pub target_symbol: Option<SymbolId>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VmModule {
+    pub id: ModuleId,
+    pub name: String,
+    pub bytecode: BytecodeModule,
+    pub exports: Vec<VmExport>,
+    pub symbol_functions: HashMap<SymbolId, FuncId>,
+    pub global_symbols: HashMap<SymbolId, GlobalId>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VmProgram {
+    pub modules: Vec<VmModule>,
+}
+
+impl VmProgram {
+    pub fn from_linked(
+        program: &LinkedProgram,
+        bytecodes: Vec<BytecodeModule>,
+    ) -> Result<VmProgram, VmBuildError> {
+        if bytecodes.len() != program.modules.len() {
+            return Err(VmBuildError {
+                message: format!(
+                    "Количество модулей байткода ({}) не совпадает с количеством связанных модулей ({})",
+                    bytecodes.len(),
+                    program.modules.len()
+                ),
+            });
+        }
+        let mut modules = Vec::with_capacity(bytecodes.len());
+        for (index, bytecode) in bytecodes.into_iter().enumerate() {
+            let id = index as ModuleId;
+            if let Err(errors) = bytecode.validate() {
+                let details = errors
+                    .iter()
+                    .map(|error| format!("{}: {}", error.code, error.message))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return Err(VmBuildError {
+                    message: format!("Ошибка валидации байткода модуля {id}: {details}"),
+                });
+            }
+            if let Some(bytecode_id) = bytecode.module_id {
+                if bytecode_id != id {
+                    return Err(VmBuildError {
+                        message: format!(
+                            "Идентификатор модуля байткода {bytecode_id} не совпадает с ожидаемым {id}"
+                        ),
+                    });
+                }
+            }
+            let name = program
+                .module_exports(id)
+                .map(|exports| exports.name.clone())
+                .unwrap_or_else(|| bytecode.name.clone());
+            let exports = program
+                .module_exports(id)
+                .map(|module_exports| {
+                    module_exports
+                        .exports
+                        .iter()
+                        .map(|export| VmExport {
+                            id: export.id,
+                            name: export.name.clone(),
+                            kind: match export.kind {
+                                ExportKind::Var => VmExportKind::Var,
+                                ExportKind::Method => VmExportKind::Method,
+                            },
+                            target_symbol: export.target_symbol,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let mut symbol_functions = HashMap::new();
+            for function in &bytecode.functions {
+                if function.id as usize >= bytecode.functions.len() {
+                    return Err(VmBuildError {
+                        message: format!(
+                            "Некорректный идентификатор функции {} в модуле '{name}'",
+                            function.id
+                        ),
+                    });
+                }
+                if let Some(symbol) = function.symbol {
+                    symbol_functions.insert(symbol, function.id);
+                }
+            }
+            let mut global_symbols = HashMap::new();
+            for (global_index, global) in bytecode.globals.iter().enumerate() {
+                if global_index > u32::MAX as usize {
+                    return Err(VmBuildError {
+                        message: format!(
+                            "Некорректный идентификатор глобальной переменной {global_index} в модуле '{name}'"
+                        ),
+                    });
+                }
+                global_symbols.insert(global.symbol, global_index as GlobalId);
+            }
+            let has_entry = bytecode
+                .functions
+                .iter()
+                .any(|function| function.name == "$entry");
+            if !has_entry && bytecode.functions.is_empty() {
+                return Err(VmBuildError {
+                    message: format!("Модуль '{name}' не содержит функции входа $entry"),
+                });
+            }
+            modules.push(VmModule {
+                id,
+                name,
+                bytecode,
+                exports,
+                symbol_functions,
+                global_symbols,
+            });
+        }
+        Ok(VmProgram { modules })
+    }
+
+    pub fn module(&self, id: ModuleId) -> Option<&VmModule> {
+        self.modules.get(id as usize)
+    }
+
+    pub fn module_by_name(&self, name: &str) -> Option<ModuleId> {
+        let key = name.to_lowercase();
+        self.modules
+            .iter()
+            .find(|module| module.name.to_lowercase() == key)
+            .map(|module| module.id)
+    }
+
+    pub fn export(&self, module: ModuleId, id: ExportId) -> Option<&VmExport> {
+        self.module(module)?
+            .exports
+            .iter()
+            .find(|export| export.id == id)
+    }
+
+    pub fn export_by_name(&self, module: ModuleId, name: &str) -> Option<&VmExport> {
+        let key = name.to_lowercase();
+        self.module(module)?
+            .exports
+            .iter()
+            .find(|export| export.name.to_lowercase() == key)
+    }
+
+    pub fn function_for_symbol(&self, module: ModuleId, symbol: SymbolId) -> Option<FuncId> {
+        self.module(module)?.symbol_functions.get(&symbol).copied()
+    }
+
+    pub fn entry_function(&self, module: ModuleId) -> FuncId {
+        let Some(module) = self.module(module) else {
+            return 0;
+        };
+        module
+            .bytecode
+            .functions
+            .iter()
+            .find(|function| function.name == "$entry")
+            .map(|function| function.id)
+            .unwrap_or(0)
+    }
+}

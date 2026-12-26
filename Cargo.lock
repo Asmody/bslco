@@ -31,3 +31,13 @@ dependencies = [
 [[package]]
 name = "bsl-syntax"
 version = "0.1.0"
+
+[[package]]
+name = "bsl-vm"
+version = "0.1.0"
+dependencies = [
+ "bsl-ir",
+ "bsl-runtime",
+ "bsl-semantics",
+ "bsl-syntax",
+]

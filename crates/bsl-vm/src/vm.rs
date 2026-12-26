@@ -1,0 +1,1183 @@
+use bsl_ir::{
+    AirCallTarget, AirConst, AirNewType, BytecodeInstr, FuncId, GlobalId, Pc, SlotRef,
+};
+use bsl_runtime::{
+    decode_string_literal, decode_utf16, value_to_string, BinOp, CallableValue, Decimal, HeapObject,
+    ObjId, Runtime, RuntimeError, UnOp, Value, ValueTag,
+};
+use bsl_semantics::{ExportId, ModuleId, SymbolId};
+use bsl_syntax::{BinaryOp, UnaryOp};
+
+use crate::error::{TraceFrame, VmError};
+use crate::program::{VmExportKind, VmProgram};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModuleState {
+    Uninitialized,
+    Initializing,
+    Initialized,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SlotStorage {
+    Value(Value),
+    Alias(ObjId),
+}
+
+struct Frame {
+    module: ModuleId,
+    func_id: FuncId,
+    pc: Pc,
+    regs: Vec<Value>,
+    slots: Vec<SlotStorage>,
+    pending_exception: Option<Value>,
+    caught_stack: Vec<Value>,
+}
+
+enum DynamicCall {
+    BoundMethod { receiver: Value, name: String },
+    Callable(CallableValue),
+}
+
+enum StepOutcome {
+    Continue,
+    Return(Value),
+}
+
+struct Throw {
+    value: Value,
+    trace: Vec<TraceFrame>,
+}
+
+enum StepError {
+    Bsl(Throw),
+    Internal(String),
+}
+
+pub struct Vm {
+    program: VmProgram,
+    runtime: Runtime,
+    frames: Vec<Frame>,
+    globals: Vec<Vec<SlotStorage>>,
+    module_states: Vec<ModuleState>,
+    instructions_executed: u64,
+}
+
+impl Vm {
+    pub fn new(program: VmProgram, runtime: Runtime) -> Vm {
+        let globals = program
+            .modules
+            .iter()
+            .map(|module| {
+                vec![SlotStorage::Value(Value::undefined()); module.bytecode.globals.len()]
+            })
+            .collect();
+        let module_states = vec![ModuleState::Uninitialized; program.modules.len()];
+        Vm {
+            program,
+            runtime,
+            frames: Vec::new(),
+            globals,
+            module_states,
+            instructions_executed: 0,
+        }
+    }
+
+    pub fn call_export(
+        &mut self,
+        module_name: &str,
+        function_name: &str,
+        args: Vec<Value>,
+    ) -> Result<Value, VmError> {
+        let module_id = self
+            .program
+            .module_by_name(module_name)
+            .ok_or_else(|| VmError::UnknownModule {
+                module: module_name.to_string(),
+            })?;
+        let export = self
+            .program
+            .export_by_name(module_id, function_name)
+            .cloned()
+            .ok_or_else(|| VmError::UnknownExport {
+                module: module_name.to_string(),
+                export: function_name.to_string(),
+            })?;
+        if export.kind != VmExportKind::Method {
+            return Err(VmError::UnknownExport {
+                module: module_name.to_string(),
+                export: function_name.to_string(),
+            });
+        }
+        let func_id = export
+            .target_symbol
+            .and_then(|symbol| self.program.function_for_symbol(module_id, symbol))
+            .ok_or_else(|| VmError::UnknownExport {
+                module: module_name.to_string(),
+                export: function_name.to_string(),
+            })?;
+        if let Err(error) = self.ensure_initialized() {
+            return Err(self.step_error_to_vm_error(error));
+        }
+        match self.call_function(module_id, func_id, args) {
+            Ok(value) => Ok(value),
+            Err(error) => Err(self.step_error_to_vm_error(error)),
+        }
+    }
+
+    pub fn runtime(&self) -> &Runtime {
+        &self.runtime
+    }
+
+    pub fn runtime_mut(&mut self) -> &mut Runtime {
+        &mut self.runtime
+    }
+
+    pub fn program(&self) -> &VmProgram {
+        &self.program
+    }
+
+    fn step_error_to_vm_error(&self, error: StepError) -> VmError {
+        match error {
+            StepError::Internal(message) => VmError::Internal(message),
+            StepError::Bsl(Throw { value, trace }) => {
+                let message = value_to_string(&self.runtime.heap, value)
+                    .unwrap_or_else(|_| "Ошибка".to_string());
+                VmError::BslException { message, trace }
+            }
+        }
+    }
+
+    fn runtime_step_error(&mut self, error: RuntimeError) -> StepError {
+        let message = error.to_string();
+        self.bsl_message_error(message)
+    }
+
+    fn bsl_message_error(&mut self, message: impl Into<String>) -> StepError {
+        let message = message.into();
+        let value = self.runtime.alloc_string(&message);
+        StepError::Bsl(Throw {
+            value,
+            trace: Vec::new(),
+        })
+    }
+
+    fn ensure_initialized(&mut self) -> Result<(), StepError> {
+        for id in 0..self.program.modules.len() as ModuleId {
+            self.ensure_module_ready(id)?;
+        }
+        Ok(())
+    }
+
+    fn ensure_module_ready(&mut self, module: ModuleId) -> Result<(), StepError> {
+        match self.module_states.get(module as usize).copied() {
+            Some(ModuleState::Initialized) => Ok(()),
+            Some(ModuleState::Uninitialized) => self.init_module(module),
+            Some(ModuleState::Initializing) => {
+                let name = self.module_name(module);
+                Err(self.bsl_message_error(format!(
+                    "Циклическая инициализация модуля '{name}'"
+                )))
+            }
+            None => Err(self.bsl_message_error(format!("Неизвестный модуль: {module}"))),
+        }
+    }
+
+    fn init_module(&mut self, module: ModuleId) -> Result<(), StepError> {
+        match self.module_states.get(module as usize).copied() {
+            Some(ModuleState::Initialized) => return Ok(()),
+            Some(ModuleState::Initializing) => {
+                let name = self.module_name(module);
+                return Err(self.bsl_message_error(format!(
+                    "Циклическая инициализация модуля '{name}'"
+                )));
+            }
+            Some(ModuleState::Uninitialized) => {}
+            None => {
+                return Err(self.bsl_message_error(format!("Неизвестный модуль: {module}")));
+            }
+        }
+        self.module_states[module as usize] = ModuleState::Initializing;
+        let entry = self.program.entry_function(module);
+        match self.call_function(module, entry, Vec::new()) {
+            Ok(_) => {
+                self.module_states[module as usize] = ModuleState::Initialized;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn call_function(
+        &mut self,
+        module: ModuleId,
+        func_id: FuncId,
+        args: Vec<Value>,
+    ) -> Result<Value, StepError> {
+        let (register_count, slot_count, entry_pc, params) = {
+            let Some(vm_module) = self.program.module(module) else {
+                return Err(StepError::Internal(format!("Неизвестный модуль: {module}")));
+            };
+            let Some(function) = vm_module.bytecode.functions.get(func_id as usize) else {
+                return Err(StepError::Internal(format!(
+                    "Неизвестная функция {func_id} в модуле '{}'",
+                    vm_module.name
+                )));
+            };
+            if function.id != func_id {
+                return Err(StepError::Internal(format!(
+                    "Идентификатор функции {} не совпадает с {func_id} в модуле '{}'",
+                    function.id, vm_module.name
+                )));
+            }
+            (
+                function.register_count as usize,
+                function.slots.len(),
+                function.entry_pc,
+                function.params.clone(),
+            )
+        };
+
+        if args.len() > params.len() {
+            return Err(self.bsl_message_error("Слишком много фактических параметров"));
+        }
+        let mut slots = vec![SlotStorage::Value(Value::undefined()); slot_count];
+        for (index, param) in params.iter().enumerate() {
+            let slot_index = param.slot as usize;
+            if slot_index >= slots.len() {
+                return Err(StepError::Internal(format!(
+                    "Некорректный слот параметра {}",
+                    param.slot
+                )));
+            }
+            let supplied = args
+                .get(index)
+                .copied()
+                .filter(|arg| *arg != Value::omitted());
+            match supplied {
+                Some(arg) => {
+                    if !param.by_value && arg.tag() == ValueTag::Ref {
+                        match arg.heap_obj() {
+                            Some(alias) => slots[slot_index] = SlotStorage::Alias(alias),
+                            None => {
+                                return Err(StepError::Internal(
+                                    "Некорректное значение ссылки".to_string(),
+                                ))
+                            }
+                        }
+                    } else {
+                        slots[slot_index] = SlotStorage::Value(arg);
+                    }
+                }
+                None => {
+                    if param.optional {
+                        if param.default_thunk.is_some() {
+                            return Err(self
+                                .bsl_message_error("Значение параметра по умолчанию не поддерживается"));
+                        }
+                    } else {
+                        return Err(self.bsl_message_error("Недостаточно фактических параметров"));
+                    }
+                }
+            }
+        }
+
+        self.frames.push(Frame {
+            module,
+            func_id,
+            pc: entry_pc,
+            regs: vec![Value::undefined(); register_count],
+            slots,
+            pending_exception: None,
+            caught_stack: Vec::new(),
+        });
+
+        loop {
+            let frame_index = self.frames.len() - 1;
+            self.maybe_safepoint();
+            let (pc, frame_module, frame_func) = {
+                let frame = &self.frames[frame_index];
+                (frame.pc, frame.module, frame.func_id)
+            };
+            let instruction = match self.fetch_instr(frame_module, frame_func, pc) {
+                Some(instruction) => instruction,
+                None => {
+                    self.frames.pop();
+                    return Err(StepError::Internal(format!(
+                        "Инструкция по адресу {pc} вне диапазона функции {frame_func} модуля {frame_module}"
+                    )));
+                }
+            };
+            match self.execute_step(frame_index, pc, instruction) {
+                Ok(StepOutcome::Continue) => {}
+                Ok(StepOutcome::Return(value)) => {
+                    self.frames.pop();
+                    return Ok(value);
+                }
+                Err(StepError::Bsl(mut throw)) => {
+                    if let Some(handler_pc) = self.handler_for(frame_module, frame_func, pc) {
+                        let frame = &mut self.frames[frame_index];
+                        frame.pc = handler_pc;
+                        frame.pending_exception = Some(throw.value);
+                        continue;
+                    }
+                    let module_name = self.module_name(frame_module);
+                    let function_name = self.function_name(frame_module, frame_func);
+                    self.frames.pop();
+                    throw.trace.push(TraceFrame {
+                        module: module_name,
+                        function: function_name,
+                        pc,
+                    });
+                    return Err(StepError::Bsl(throw));
+                }
+                Err(StepError::Internal(message)) => {
+                    self.frames.pop();
+                    return Err(StepError::Internal(message));
+                }
+            }
+        }
+    }
+
+    fn execute_step(
+        &mut self,
+        frame_index: usize,
+        pc: Pc,
+        instruction: BytecodeInstr,
+    ) -> Result<StepOutcome, StepError> {
+        let current_module = self.frames[frame_index].module;
+        match instruction {
+            BytecodeInstr::LoadConst { dest, const_index } => {
+                let constant = {
+                    let frame = &self.frames[frame_index];
+                    self.program
+                        .module(frame.module)
+                        .and_then(|module| module.bytecode.functions.get(frame.func_id as usize))
+                        .and_then(|function| function.constants.get(const_index as usize))
+                        .cloned()
+                };
+                let Some(constant) = constant else {
+                    return Err(StepError::Internal(format!(
+                        "Константа {const_index} не найдена"
+                    )));
+                };
+                let value = self.decode_const(&constant)?;
+                self.frames[frame_index].regs[dest as usize] = value;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::LoadSlot { dest, slot } => {
+                let result = match slot {
+                    SlotRef::Local(index) => self.read_local_slot(frame_index, index as usize),
+                    SlotRef::Global(index) => {
+                        self.read_global_slot(current_module, index as usize)
+                    }
+                };
+                let value = match result {
+                    Ok(value) => value,
+                    Err(error) => return Err(self.runtime_step_error(error)),
+                };
+                self.frames[frame_index].regs[dest as usize] = value;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::StoreSlot { slot, src } => {
+                let value = self.frames[frame_index].regs[src as usize];
+                let result = match slot {
+                    SlotRef::Local(index) => {
+                        self.write_local_slot(frame_index, index as usize, value)
+                    }
+                    SlotRef::Global(index) => {
+                        self.write_global_slot(current_module, index as usize, value)
+                    }
+                };
+                if let Err(error) = result {
+                    return Err(self.runtime_step_error(error));
+                }
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::RefMakeSlot { .. }
+            | BytecodeInstr::RefMakeMember { .. }
+            | BytecodeInstr::RefMakeIndex { .. }
+            | BytecodeInstr::RefGet { .. }
+            | BytecodeInstr::RefSet { .. } => Err(self
+                .runtime_step_error(RuntimeError::Unsupported("ссылки".to_string()))),
+            BytecodeInstr::This { dest } => {
+                self.frames[frame_index].regs[dest as usize] = Value::undefined();
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::ToBool { dest, value } => {
+                let value = self.frames[frame_index].regs[value as usize];
+                let flag = match self.runtime.to_bool(value) {
+                    Ok(flag) => flag,
+                    Err(error) => return Err(self.runtime_step_error(error)),
+                };
+                self.frames[frame_index].regs[dest as usize] = Value::bool(flag);
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::Unary { dest, op, operand } => {
+                let operand_value = self.frames[frame_index].regs[operand as usize];
+                let result = match self.runtime.unary(runtime_unary_op(op), operand_value) {
+                    Ok(value) => value,
+                    Err(error) => return Err(self.runtime_step_error(error)),
+                };
+                self.frames[frame_index].regs[dest as usize] = result;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::Binary {
+                dest,
+                op,
+                left,
+                right,
+            } => {
+                let left_value = self.frames[frame_index].regs[left as usize];
+                let right_value = self.frames[frame_index].regs[right as usize];
+                let result = match self
+                    .runtime
+                    .binary(runtime_binary_op(op), left_value, right_value)
+                {
+                    Ok(value) => value,
+                    Err(error) => return Err(self.runtime_step_error(error)),
+                };
+                self.frames[frame_index].regs[dest as usize] = result;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::MethodRef { dest, symbol, name } => {
+                let value = self.runtime.alloc_callable(CallableValue::ModuleMethod {
+                    module: current_module,
+                    symbol,
+                    name,
+                });
+                self.frames[frame_index].regs[dest as usize] = value;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::GlobalFunctionRef { dest, id, name } => {
+                let value = self.runtime.alloc_callable(CallableValue::Builtin {
+                    id: id.0,
+                    name,
+                });
+                self.frames[frame_index].regs[dest as usize] = value;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::GlobalProperty { .. } => {
+                Err(self.bsl_message_error("Свойство не найдено"))
+            }
+            BytecodeInstr::ModuleRef {
+                dest,
+                module,
+                name: _,
+            } => {
+                let value = self.runtime.alloc_module_ref(module);
+                self.frames[frame_index].regs[dest as usize] = value;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::ImportedVar {
+                dest,
+                module: target_module,
+                export,
+                name,
+            } => {
+                self.ensure_module_ready(target_module)?;
+                let export_info = self.program.export(target_module, export).cloned();
+                let Some(export_info) = export_info else {
+                    return Err(self.runtime_step_error(RuntimeError::UnknownMember(name)));
+                };
+                if export_info.kind != VmExportKind::Var {
+                    return Err(self.runtime_step_error(RuntimeError::UnknownMember(name)));
+                }
+                let global_id = export_info
+                    .target_symbol
+                    .and_then(|symbol| self.global_for_symbol(target_module, symbol));
+                let Some(global_id) = global_id else {
+                    return Err(self.runtime_step_error(RuntimeError::UnknownMember(name)));
+                };
+                let value = match self.read_global_slot(target_module, global_id as usize) {
+                    Ok(value) => value,
+                    Err(error) => return Err(self.runtime_step_error(error)),
+                };
+                self.frames[frame_index].regs[dest as usize] = value;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::ImportedMethodRef {
+                dest,
+                module,
+                export,
+                name,
+            } => {
+                let value = self.runtime.alloc_callable(CallableValue::ExportMethod {
+                    module,
+                    export: export.0,
+                    name,
+                });
+                self.frames[frame_index].regs[dest as usize] = value;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::MemberGet { dest, object, name } => {
+                let object_value = self.frames[frame_index].regs[object as usize];
+                let module_ref = if let Some(object_id) = object_value.as_obj() {
+                    let inspected = self.runtime.heap.get(object_id).map(|heap_object| {
+                        match heap_object {
+                            HeapObject::ModuleRef(module) => Some(*module),
+                            _ => None,
+                        }
+                    });
+                    match inspected {
+                        Ok(module) => module,
+                        Err(error) => return Err(self.runtime_step_error(error)),
+                    }
+                } else {
+                    None
+                };
+                let value = if let Some(target_module) = module_ref {
+                    let export = self
+                        .program
+                        .export_by_name(target_module, &name)
+                        .cloned();
+                    let Some(export) = export else {
+                        return Err(self.runtime_step_error(RuntimeError::UnknownMember(name)));
+                    };
+                    match export.kind {
+                        VmExportKind::Var => {
+                            self.ensure_module_ready(target_module)?;
+                            let global_id = export
+                                .target_symbol
+                                .and_then(|symbol| self.global_for_symbol(target_module, symbol));
+                            let Some(global_id) = global_id else {
+                                return Err(
+                                    self.runtime_step_error(RuntimeError::UnknownMember(name))
+                                );
+                            };
+                            match self.read_global_slot(target_module, global_id as usize) {
+                                Ok(value) => value,
+                                Err(error) => return Err(self.runtime_step_error(error)),
+                            }
+                        }
+                        VmExportKind::Method => {
+                            self.runtime.alloc_callable(CallableValue::ExportMethod {
+                                module: target_module,
+                                export: export.id.0,
+                                name: export.name,
+                            })
+                        }
+                    }
+                } else {
+                    match self.runtime.member_get(object_value, &name) {
+                        Ok(value) => value,
+                        Err(error) => return Err(self.runtime_step_error(error)),
+                    }
+                };
+                self.frames[frame_index].regs[dest as usize] = value;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::MemberSet {
+                object,
+                name,
+                value,
+            } => {
+                let object_value = self.frames[frame_index].regs[object as usize];
+                let assigned = self.frames[frame_index].regs[value as usize];
+                if let Err(error) = self.runtime.member_set(object_value, &name, assigned) {
+                    return Err(self.runtime_step_error(error));
+                }
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::IndexGet {
+                dest,
+                object,
+                index,
+            } => {
+                let object_value = self.frames[frame_index].regs[object as usize];
+                let index_value = self.frames[frame_index].regs[index as usize];
+                let value = match self.runtime.index_get(object_value, index_value) {
+                    Ok(value) => value,
+                    Err(error) => return Err(self.runtime_step_error(error)),
+                };
+                self.frames[frame_index].regs[dest as usize] = value;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::IndexSet {
+                object,
+                index,
+                value,
+            } => {
+                let object_value = self.frames[frame_index].regs[object as usize];
+                let index_value = self.frames[frame_index].regs[index as usize];
+                let assigned = self.frames[frame_index].regs[value as usize];
+                if let Err(error) = self
+                    .runtime
+                    .index_set(object_value, index_value, assigned)
+                {
+                    return Err(self.runtime_step_error(error));
+                }
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::Call {
+                dest,
+                target,
+                args: arg_regs,
+            } => {
+                let arg_values: Vec<Value> = {
+                    let regs = &self.frames[frame_index].regs;
+                    arg_regs.iter().map(|reg| regs[*reg as usize]).collect()
+                };
+                match target {
+                    AirCallTarget::Method { symbol, name } => {
+                        let Some(func_id) = self.program.function_for_symbol(current_module, symbol)
+                        else {
+                            return Err(
+                                self.bsl_message_error(format!("Функция не найдена: {name}"))
+                            );
+                        };
+                        let value = self.call_function(current_module, func_id, arg_values)?;
+                        if let Some(dest) = dest {
+                            self.frames[frame_index].regs[dest as usize] = value;
+                        }
+                    }
+                    AirCallTarget::Global { id: _, name } => {
+                        let value = match self.runtime.call_builtin(&name, &arg_values) {
+                            Ok(value) => value,
+                            Err(error) => return Err(self.runtime_step_error(error)),
+                        };
+                        if let Some(dest) = dest {
+                            self.frames[frame_index].regs[dest as usize] = value;
+                        }
+                    }
+                    AirCallTarget::Imported {
+                        module: target_module,
+                        export,
+                        name,
+                    } => {
+                        self.ensure_module_ready(target_module)?;
+                        let Some(func_id) = self.imported_function(target_module, export) else {
+                            return Err(
+                                self.bsl_message_error(format!("Неизвестный экспорт: {name}"))
+                            );
+                        };
+                        let value = self.call_function(target_module, func_id, arg_values)?;
+                        if let Some(dest) = dest {
+                            self.frames[frame_index].regs[dest as usize] = value;
+                        }
+                    }
+                    AirCallTarget::Dynamic(callee_reg) => {
+                        let callee = self.frames[frame_index].regs[callee_reg as usize];
+                        let dynamic = self.resolve_dynamic_call(callee)?;
+                        let value = match dynamic {
+                            DynamicCall::BoundMethod { receiver, name } => {
+                                match self.runtime.call_method(receiver, &name, &arg_values) {
+                                    Ok(value) => value,
+                                    Err(error) => return Err(self.runtime_step_error(error)),
+                                }
+                            }
+                            DynamicCall::Callable(callable) => match callable {
+                                CallableValue::ModuleMethod {
+                                    module,
+                                    symbol,
+                                    name,
+                                } => {
+                                    let Some(func_id) =
+                                        self.program.function_for_symbol(module, symbol)
+                                    else {
+                                        return Err(self.bsl_message_error(format!(
+                                            "Функция не найдена: {name}"
+                                        )));
+                                    };
+                                    self.call_function(module, func_id, arg_values)?
+                                }
+                                CallableValue::ExportMethod {
+                                    module,
+                                    export,
+                                    name,
+                                } => {
+                                    self.ensure_module_ready(module)?;
+                                    let Some(func_id) =
+                                        self.imported_function(module, ExportId(export))
+                                    else {
+                                        return Err(self.bsl_message_error(format!(
+                                            "Неизвестный экспорт: {name}"
+                                        )));
+                                    };
+                                    self.call_function(module, func_id, arg_values)?
+                                }
+                                CallableValue::Builtin { id: _, name } => {
+                                    match self.runtime.call_builtin(&name, &arg_values) {
+                                        Ok(value) => value,
+                                        Err(error) => return Err(self.runtime_step_error(error)),
+                                    }
+                                }
+                            },
+                        };
+                        if let Some(dest) = dest {
+                            self.frames[frame_index].regs[dest as usize] = value;
+                        }
+                    }
+                }
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::New {
+                dest,
+                type_ref,
+                args: arg_regs,
+            } => {
+                let arg_values: Vec<Value> = {
+                    let regs = &self.frames[frame_index].regs;
+                    arg_regs.iter().map(|reg| regs[*reg as usize]).collect()
+                };
+                let type_name = match type_ref {
+                    AirNewType::Resolved { id: _, name } => name,
+                    AirNewType::Unresolved { name } => name,
+                    AirNewType::Dynamic(reg) => {
+                        let type_value = self.frames[frame_index].regs[reg as usize];
+                        self.decode_type_name(type_value)?
+                    }
+                };
+                let value = match self.runtime.new_object(&type_name, &arg_values) {
+                    Ok(value) => value,
+                    Err(error) => return Err(self.runtime_step_error(error)),
+                };
+                self.frames[frame_index].regs[dest as usize] = value;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::Execute { .. }
+            | BytecodeInstr::AddHandler { .. }
+            | BytecodeInstr::RemoveHandler { .. } => Err(self
+                .runtime_step_error(RuntimeError::Unsupported("Выполнить".to_string()))),
+            BytecodeInstr::IteratorCreate { .. }
+            | BytecodeInstr::IteratorNext { .. }
+            | BytecodeInstr::IteratorClose { .. } => Err(self
+                .runtime_step_error(RuntimeError::Unsupported("итераторы".to_string()))),
+            BytecodeInstr::CatchException { dest } => {
+                let value = self.frames[frame_index]
+                    .pending_exception
+                    .take()
+                    .unwrap_or(Value::undefined());
+                self.frames[frame_index].regs[dest as usize] = value;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::Jump { target } => {
+                self.frames[frame_index].pc = target;
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::Branch {
+                condition,
+                then_pc,
+                else_pc,
+            } => {
+                let value = self.frames[frame_index].regs[condition as usize];
+                let flag = match self.runtime.to_bool(value) {
+                    Ok(flag) => flag,
+                    Err(error) => return Err(self.runtime_step_error(error)),
+                };
+                self.frames[frame_index].pc = if flag { then_pc } else { else_pc };
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::Return { value } => {
+                let result = match value {
+                    Some(reg) => self.frames[frame_index].regs[reg as usize],
+                    None => Value::undefined(),
+                };
+                Ok(StepOutcome::Return(result))
+            }
+            BytecodeInstr::Raise { value } => {
+                let thrown = match value {
+                    Some(reg) => self.frames[frame_index].regs[reg as usize],
+                    None => self.frames[frame_index]
+                        .pending_exception
+                        .take()
+                        .unwrap_or(Value::undefined()),
+                };
+                Err(StepError::Bsl(Throw {
+                    value: thrown,
+                    trace: Vec::new(),
+                }))
+            }
+            BytecodeInstr::Unreachable => Err(StepError::Internal(
+                "Достигнута недостижимая инструкция".to_string(),
+            )),
+        }
+    }
+
+    fn advance(&mut self, frame_index: usize, pc: Pc) {
+        self.frames[frame_index].pc = pc + 1;
+    }
+
+    fn resolve_dynamic_call(&mut self, callee: Value) -> Result<DynamicCall, StepError> {
+        let Some(object_id) = callee.as_obj() else {
+            return Err(self.bsl_message_error("Значение не является функцией"));
+        };
+        let inspected = {
+            let heap = &self.runtime.heap;
+            heap.get(object_id).map(|heap_object| match heap_object {
+                HeapObject::BoundMethod { receiver, name } => Some(DynamicCall::BoundMethod {
+                    receiver: *receiver,
+                    name: name.clone(),
+                }),
+                HeapObject::Callable(callable) => Some(DynamicCall::Callable(callable.clone())),
+                _ => None,
+            })
+        };
+        match inspected {
+            Ok(Some(dynamic)) => Ok(dynamic),
+            Ok(None) => Err(self.bsl_message_error("Значение не является функцией")),
+            Err(error) => Err(self.runtime_step_error(error)),
+        }
+    }
+
+    fn decode_type_name(&mut self, value: Value) -> Result<String, StepError> {
+        if value.tag() != ValueTag::Str {
+            return Err(self.bsl_message_error("Имя типа должно быть строкой"));
+        }
+        let Some(id) = value.heap_obj() else {
+            return Err(self.bsl_message_error("Повреждённое строковое значение"));
+        };
+        let fetched: Result<Option<Vec<u16>>, RuntimeError> =
+            self.runtime.heap.get(id).map(|heap_object| match heap_object {
+                HeapObject::String(units) => Some(units.clone()),
+                _ => None,
+            });
+        match fetched {
+            Ok(Some(units)) => Ok(decode_utf16(&units)),
+            Ok(None) => Err(self.bsl_message_error("Повреждённое строковое значение")),
+            Err(error) => Err(self.runtime_step_error(error)),
+        }
+    }
+
+    fn decode_const(&mut self, constant: &AirConst) -> Result<Value, StepError> {
+        match constant {
+            AirConst::Undefined => Ok(Value::undefined()),
+            AirConst::Null => Ok(Value::null()),
+            AirConst::Bool(value) => Ok(Value::bool(*value)),
+            AirConst::Number(raw) => self.decode_number_const(raw),
+            AirConst::String(raw) => self.decode_string_const(raw),
+            AirConst::Date(raw) => self.decode_date_const(raw),
+            AirConst::Omitted => Ok(Value::omitted()),
+        }
+    }
+
+    fn decode_number_const(&mut self, raw: &str) -> Result<Value, StepError> {
+        let text = raw.trim();
+        let plain_integer = !text.contains('.') && !text.contains('e') && !text.contains('E');
+        if plain_integer {
+            if let Ok(value) = text.parse::<i64>() {
+                return Ok(Value::int(value));
+            }
+        }
+        match Decimal::parse(text) {
+            Ok(decimal) => Ok(self.runtime.alloc_decimal(decimal)),
+            Err(error) => Err(self.runtime_step_error(error)),
+        }
+    }
+
+    fn decode_string_const(&mut self, raw: &str) -> Result<Value, StepError> {
+        match decode_string_literal(raw) {
+            Ok(text) => Ok(self.runtime.alloc_string(&text)),
+            Err(error) => Err(self.runtime_step_error(error)),
+        }
+    }
+
+    fn decode_date_const(&mut self, raw: &str) -> Result<Value, StepError> {
+        match parse_date_literal(raw) {
+            Ok(seconds) => Ok(Value::date(seconds)),
+            Err(message) => Err(self.bsl_message_error(message)),
+        }
+    }
+
+    fn module_name(&self, module: ModuleId) -> String {
+        self.program
+            .module(module)
+            .map(|module| module.name.clone())
+            .unwrap_or_else(|| format!("module_{module}"))
+    }
+
+    fn function_name(&self, module: ModuleId, func_id: FuncId) -> String {
+        self.program
+            .module(module)
+            .and_then(|module| module.bytecode.functions.get(func_id as usize))
+            .map(|function| function.name.clone())
+            .unwrap_or_else(|| format!("function_{func_id}"))
+    }
+
+    fn handler_for(&self, module: ModuleId, func_id: FuncId, pc: Pc) -> Option<Pc> {
+        let function = self
+            .program
+            .module(module)?
+            .bytecode
+            .functions
+            .get(func_id as usize)?;
+        function
+            .handlers
+            .iter()
+            .find(|handler| handler.start_pc <= pc && pc < handler.end_pc)
+            .map(|handler| handler.handler_pc)
+    }
+
+    fn fetch_instr(&self, module: ModuleId, func_id: FuncId, pc: Pc) -> Option<BytecodeInstr> {
+        let function = self
+            .program
+            .module(module)?
+            .bytecode
+            .functions
+            .get(func_id as usize)?;
+        function.ops.get(pc as usize).map(|op| op.instr.clone())
+    }
+
+    fn imported_function(&self, module: ModuleId, export: ExportId) -> Option<FuncId> {
+        let export = self.program.export(module, export)?;
+        if export.kind != VmExportKind::Method {
+            return None;
+        }
+        let symbol = export.target_symbol?;
+        self.program.function_for_symbol(module, symbol)
+    }
+
+    fn global_for_symbol(&self, module: ModuleId, symbol: SymbolId) -> Option<GlobalId> {
+        self.program
+            .module(module)?
+            .global_symbols
+            .get(&symbol)
+            .copied()
+    }
+
+    fn read_local_slot(&mut self, frame_index: usize, slot: usize) -> Result<Value, RuntimeError> {
+        let storage = self
+            .frames
+            .get(frame_index)
+            .and_then(|frame| frame.slots.get(slot))
+            .copied()
+            .ok_or_else(|| RuntimeError::InvalidOperand(format!("Локальный слот {slot} не найден")))?;
+        match storage {
+            SlotStorage::Value(value) => Ok(value),
+            SlotStorage::Alias(id) => self.runtime.ref_get(Value::ref_value(id)),
+        }
+    }
+
+    fn write_local_slot(
+        &mut self,
+        frame_index: usize,
+        slot: usize,
+        value: Value,
+    ) -> Result<(), RuntimeError> {
+        let storage = self
+            .frames
+            .get(frame_index)
+            .and_then(|frame| frame.slots.get(slot))
+            .copied()
+            .ok_or_else(|| RuntimeError::InvalidOperand(format!("Локальный слот {slot} не найден")))?;
+        match storage {
+            SlotStorage::Value(_) => {
+                self.frames[frame_index].slots[slot] = SlotStorage::Value(value);
+                Ok(())
+            }
+            SlotStorage::Alias(id) => self.runtime.ref_set(Value::ref_value(id), value),
+        }
+    }
+
+    fn read_global_slot(&mut self, module: ModuleId, slot: usize) -> Result<Value, RuntimeError> {
+        let storage = self
+            .globals
+            .get(module as usize)
+            .and_then(|globals| globals.get(slot))
+            .copied()
+            .ok_or_else(|| {
+                RuntimeError::InvalidOperand(format!("Глобальный слот {slot} не найден"))
+            })?;
+        match storage {
+            SlotStorage::Value(value) => Ok(value),
+            SlotStorage::Alias(id) => self.runtime.ref_get(Value::ref_value(id)),
+        }
+    }
+
+    fn write_global_slot(
+        &mut self,
+        module: ModuleId,
+        slot: usize,
+        value: Value,
+    ) -> Result<(), RuntimeError> {
+        let storage = self
+            .globals
+            .get(module as usize)
+            .and_then(|globals| globals.get(slot))
+            .copied()
+            .ok_or_else(|| {
+                RuntimeError::InvalidOperand(format!("Глобальный слот {slot} не найден"))
+            })?;
+        match storage {
+            SlotStorage::Value(_) => {
+                self.globals[module as usize][slot] = SlotStorage::Value(value);
+                Ok(())
+            }
+            SlotStorage::Alias(id) => self.runtime.ref_set(Value::ref_value(id), value),
+        }
+    }
+
+    fn maybe_safepoint(&mut self) {
+        if self.runtime.heap.gc_stress() || self.instructions_executed % 256 == 0 {
+            let roots = self.collect_roots();
+            self.runtime.heap.collect(&roots);
+        }
+        self.instructions_executed = self.instructions_executed.wrapping_add(1);
+    }
+
+    fn collect_roots(&self) -> Vec<Value> {
+        let mut roots = Vec::new();
+        for frame in &self.frames {
+            for value in &frame.regs {
+                roots.push(*value);
+            }
+            for slot in &frame.slots {
+                push_slot_root(&mut roots, slot);
+            }
+            if let Some(value) = frame.pending_exception {
+                roots.push(value);
+            }
+            for value in &frame.caught_stack {
+                roots.push(*value);
+            }
+        }
+        for module_globals in &self.globals {
+            for slot in module_globals {
+                push_slot_root(&mut roots, slot);
+            }
+        }
+        roots
+    }
+}
+
+fn push_slot_root(roots: &mut Vec<Value>, slot: &SlotStorage) {
+    match slot {
+        SlotStorage::Value(value) => roots.push(*value),
+        SlotStorage::Alias(id) => roots.push(Value::ref_value(*id)),
+    }
+}
+
+fn runtime_binary_op(op: BinaryOp) -> BinOp {
+    match op {
+        BinaryOp::Add => BinOp::Add,
+        BinaryOp::Sub => BinOp::Sub,
+        BinaryOp::Mul => BinOp::Mul,
+        BinaryOp::Div => BinOp::Div,
+        BinaryOp::Mod => BinOp::Mod,
+        BinaryOp::Eq => BinOp::Eq,
+        BinaryOp::NotEq => BinOp::NotEq,
+        BinaryOp::Lt => BinOp::Lt,
+        BinaryOp::Le => BinOp::Le,
+        BinaryOp::Gt => BinOp::Gt,
+        BinaryOp::Ge => BinOp::Ge,
+        BinaryOp::And => BinOp::And,
+        BinaryOp::Or => BinOp::Or,
+    }
+}
+
+fn runtime_unary_op(op: UnaryOp) -> UnOp {
+    match op {
+        UnaryOp::Plus => UnOp::Plus,
+        UnaryOp::Minus => UnOp::Minus,
+        UnaryOp::Not => UnOp::Not,
+    }
+}
+
+fn parse_date_literal(raw: &str) -> Result<i64, String> {
+    let trimmed = raw.trim();
+    let inner = if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    let bytes = inner.as_bytes();
+    let (year, month, day, hour, minute, second) =
+        if bytes.len() == 14 && bytes.iter().all(|byte| byte.is_ascii_digit()) {
+            (
+                parse_digits(inner, 0, 4)?,
+                parse_digits(inner, 4, 6)?,
+                parse_digits(inner, 6, 8)?,
+                parse_digits(inner, 8, 10)?,
+                parse_digits(inner, 10, 12)?,
+                parse_digits(inner, 12, 14)?,
+            )
+        } else if bytes.len() == 10 && bytes[4] == b'-' && bytes[7] == b'-' {
+            (
+                parse_digits(inner, 0, 4)?,
+                parse_digits(inner, 5, 7)?,
+                parse_digits(inner, 8, 10)?,
+                0,
+                0,
+                0,
+            )
+        } else if bytes.len() == 19
+            && bytes[4] == b'-'
+            && bytes[7] == b'-'
+            && bytes[10] == b' '
+            && bytes[13] == b':'
+            && bytes[16] == b':'
+        {
+            (
+                parse_digits(inner, 0, 4)?,
+                parse_digits(inner, 5, 7)?,
+                parse_digits(inner, 8, 10)?,
+                parse_digits(inner, 11, 13)?,
+                parse_digits(inner, 14, 16)?,
+                parse_digits(inner, 17, 19)?,
+            )
+        } else {
+            return Err(format!("Некорректный литерал даты: {raw}"));
+        };
+    if !(1..=12).contains(&month)
+        || day < 1
+        || day > days_in_month(year, month)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return Err(format!("Некорректный литерал даты: {raw}"));
+    }
+    let days = days_from_civil(year, month, day);
+    Ok(days * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
+fn parse_digits(text: &str, start: usize, end: usize) -> Result<i64, String> {
+    text.get(start..end)
+        .and_then(|part| part.parse::<i64>().ok())
+        .ok_or_else(|| "Некорректный литерал даты".to_string())
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let month_prime = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
+    let day_of_era =
+        year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}

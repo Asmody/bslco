@@ -6,6 +6,7 @@ members = [
     "crates/bsl-semantics",
     "crates/bsl-ir",
     "crates/bsl-runtime",
+    "crates/bsl-vm",
 ]
 
 [workspace.package]
