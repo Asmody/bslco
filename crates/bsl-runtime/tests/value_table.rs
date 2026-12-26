@@ -1282,3 +1282,28 @@ fn table_gc_traces_indices_and_index_bucket_handles() {
     assert!(rt.heap.get(table_id).is_ok());
     assert!(rt.heap.get(indices_id).is_ok());
 }
+
+
+#[test]
+fn table_shift_large_offsets_return_bad_move_without_overflow() {
+    let mut rt = Runtime::new();
+    let table = new_table(&mut rt);
+    add_column(&mut rt, table, "К");
+    let row = add_row(&mut rt, table);
+    for offset in [Value::int(i64::MAX), Value::int(i64::MIN)] {
+        let result = call_result(&mut rt, table, "Сдвинуть", &[row, offset]);
+        assert_eq!(
+            bsl_message(result),
+            "Неправильное смещение внутри коллекции"
+        );
+    }
+    let cols = columns(&mut rt, table);
+    let col = field(&mut rt, cols, "К");
+    for offset in [Value::int(i64::MAX), Value::int(i64::MIN)] {
+        let result = call_result(&mut rt, cols, "Сдвинуть", &[col, offset]);
+        assert_eq!(
+            bsl_message(result),
+            "Неправильное смещение внутри коллекции"
+        );
+    }
+}

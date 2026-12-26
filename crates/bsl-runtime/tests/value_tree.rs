@@ -1059,3 +1059,138 @@ fn tree_empty_collections_and_numeric_delete() {
     assert_eq!(remaining, row2);
     let _ = row;
 }
+
+
+#[test]
+fn tree_shift_handles_i64_boundary_offsets() {
+    let mut rt = Runtime::new();
+    let tree = new_tree(&mut rt);
+    for name in ["К0", "К1", "К2", "К3", "К4"] {
+        add_column(&mut rt, tree, name);
+    }
+    let root_rows = rows(&mut rt, tree);
+    let row = add_row(&mut rt, root_rows);
+    for (position, value) in [10, 20, 30, 40, 50].into_iter().enumerate() {
+        let name = format!("К{position}");
+        set_field(&mut rt, row, &name, Value::int(value));
+    }
+    let cols = columns(&mut rt, tree);
+    let col0 = field(&mut rt, cols, "К0");
+
+    call(&mut rt, cols, "Сдвинуть", &[col0, Value::int(i64::MAX)]);
+    assert_eq!(column_index(&mut rt, cols, col0), 2);
+    assert_eq!(field(&mut rt, row, "К0"), Value::int(10));
+    assert_eq!(field(&mut rt, row, "К2"), Value::int(30));
+    assert_eq!(
+        rt.index_get(row, Value::int(2)).unwrap(),
+        Value::int(10)
+    );
+
+    call(&mut rt, cols, "Сдвинуть", &[col0, Value::int(i64::MIN)]);
+    assert_eq!(column_index(&mut rt, cols, col0), 4);
+    assert_eq!(field(&mut rt, row, "К0"), Value::int(10));
+    assert_eq!(field(&mut rt, row, "К4"), Value::int(50));
+    assert_eq!(
+        rt.index_get(row, Value::int(4)).unwrap(),
+        Value::int(10)
+    );
+
+    let row_tree = new_tree(&mut rt);
+    add_column(&mut rt, row_tree, "Индекс");
+    let row_root = rows(&mut rt, row_tree);
+    for index in 1..=5 {
+        let added = add_row(&mut rt, row_root);
+        set_field(&mut rt, added, "Индекс", Value::int(index));
+    }
+    let first = call(&mut rt, row_root, "Получить", &[Value::int(0)]);
+
+    call(&mut rt, row_root, "Сдвинуть", &[first, Value::int(i64::MAX)]);
+    assert_eq!(
+        call(&mut rt, row_root, "Индекс", &[first]),
+        Value::int(2)
+    );
+    assert_eq!(field(&mut rt, first, "Индекс"), Value::int(1));
+    let mut order = Vec::new();
+    for position in 0..5 {
+        let current = call(&mut rt, row_root, "Получить", &[Value::int(position)]);
+        order.push(field(&mut rt, current, "Индекс").as_int().unwrap());
+    }
+    assert_eq!(order, vec![2, 3, 1, 4, 5]);
+
+    call(&mut rt, row_root, "Сдвинуть", &[first, Value::int(i64::MIN)]);
+    assert_eq!(
+        call(&mut rt, row_root, "Индекс", &[first]),
+        Value::int(4)
+    );
+    let mut order = Vec::new();
+    for position in 0..5 {
+        let current = call(&mut rt, row_root, "Получить", &[Value::int(position)]);
+        order.push(field(&mut rt, current, "Индекс").as_int().unwrap());
+    }
+    assert_eq!(order, vec![2, 3, 4, 5, 1]);
+}
+
+#[test]
+fn tree_detached_rows_keep_alignment_after_column_mutations() {
+    let mut rt = Runtime::new();
+    let tree = new_tree(&mut rt);
+    add_column(&mut rt, tree, "A");
+    add_column(&mut rt, tree, "B");
+    add_column(&mut rt, tree, "C");
+    let root_rows = rows(&mut rt, tree);
+    let r1 = add_row(&mut rt, root_rows);
+    let r2 = add_row(&mut rt, root_rows);
+    let c1 = add_child_row(&mut rt, r1);
+    set_field(&mut rt, r1, "A", Value::int(1));
+    set_field(&mut rt, r1, "B", Value::int(2));
+    set_field(&mut rt, r1, "C", Value::int(3));
+    set_field(&mut rt, r2, "A", Value::int(4));
+    set_field(&mut rt, r2, "B", Value::int(5));
+    set_field(&mut rt, r2, "C", Value::int(6));
+    set_field(&mut rt, c1, "A", Value::int(10));
+    set_field(&mut rt, c1, "B", Value::int(20));
+    set_field(&mut rt, c1, "C", Value::int(30));
+
+    // Detach r1 with its child subtree, retaining both row objects.
+    call(&mut rt, root_rows, "Удалить", &[r1]);
+
+    let cols = columns(&mut rt, tree);
+    let x_name = s(&mut rt, "X");
+    call(&mut rt, cols, "Вставить", &[Value::int(1), x_name]);
+    assert_eq!(field(&mut rt, r1, "A"), Value::int(1));
+    assert_eq!(field(&mut rt, r1, "B"), Value::int(2));
+    assert_eq!(field(&mut rt, r1, "C"), Value::int(3));
+    assert_eq!(field(&mut rt, r1, "X"), Value::undefined());
+    assert_eq!(rt.index_get(r1, Value::int(2)).unwrap(), Value::int(2));
+    assert_eq!(field(&mut rt, c1, "A"), Value::int(10));
+    assert_eq!(field(&mut rt, c1, "B"), Value::int(20));
+    assert_eq!(field(&mut rt, c1, "C"), Value::int(30));
+    assert_eq!(field(&mut rt, c1, "X"), Value::undefined());
+    assert_eq!(rt.index_get(c1, Value::int(2)).unwrap(), Value::int(20));
+    assert_eq!(field(&mut rt, r2, "B"), Value::int(5));
+
+    call_s(&mut rt, cols, "Удалить", "B");
+    assert_eq!(field(&mut rt, r1, "A"), Value::int(1));
+    assert_eq!(field(&mut rt, r1, "C"), Value::int(3));
+    assert_eq!(field(&mut rt, r1, "X"), Value::undefined());
+    assert_eq!(rt.index_get(r1, Value::int(2)).unwrap(), Value::int(3));
+    assert_eq!(field(&mut rt, c1, "A"), Value::int(10));
+    assert_eq!(field(&mut rt, c1, "C"), Value::int(30));
+    assert_eq!(rt.index_get(c1, Value::int(2)).unwrap(), Value::int(30));
+    assert_eq!(field(&mut rt, r2, "C"), Value::int(6));
+
+    let c_name = s(&mut rt, "C");
+    call(&mut rt, cols, "Сдвинуть", &[c_name, Value::int(-1)]);
+    assert_eq!(field(&mut rt, r1, "A"), Value::int(1));
+    assert_eq!(field(&mut rt, r1, "C"), Value::int(3));
+    assert_eq!(field(&mut rt, r1, "X"), Value::undefined());
+    assert_eq!(rt.index_get(r1, Value::int(1)).unwrap(), Value::int(3));
+    assert_eq!(field(&mut rt, c1, "A"), Value::int(10));
+    assert_eq!(field(&mut rt, c1, "C"), Value::int(30));
+    assert_eq!(rt.index_get(c1, Value::int(1)).unwrap(), Value::int(30));
+    assert_eq!(field(&mut rt, r2, "C"), Value::int(6));
+
+    let retained_children = row_rows(&mut rt, r1);
+    let retained = call(&mut rt, retained_children, "Получить", &[Value::int(0)]);
+    assert_eq!(retained, c1);
+}

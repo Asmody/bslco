@@ -141,7 +141,7 @@ fn alloc_tree_row(
     parent: Option<ObjId>,
     index: usize,
     values: Vec<Value>,
-) -> Value {
+) -> Result<Value, RuntimeError> {
     let id = runtime.heap.alloc(HeapObject::TreeRow(TreeRowState {
         tree: tree_id,
         parent,
@@ -150,13 +150,18 @@ fn alloc_tree_row(
         children: Vec::new(),
         rows_collection: None,
     }));
-    Value::obj(id)
+    let value = Value::obj(id);
+    tree_state_mut(&mut runtime.heap, tree_id)?
+        .all_rows
+        .push(value);
+    Ok(value)
 }
 
 pub(crate) fn new_value_tree(runtime: &mut Runtime) -> Value {
     let id = runtime.heap.alloc(HeapObject::ValueTree(ValueTreeState {
         columns: Vec::new(),
         rows: Vec::new(),
+        all_rows: Vec::new(),
         columns_collection: None,
         rows_collection: None,
     }));
@@ -343,17 +348,11 @@ fn reindex_rows(
 }
 
 fn collect_row_ids(heap: &Heap, tree_id: ObjId) -> Result<Vec<ObjId>, RuntimeError> {
-    let mut out = Vec::new();
-    let roots = tree_state(heap, tree_id)?.rows.clone();
-    let mut stack: Vec<Value> = roots.into_iter().rev().collect();
-    while let Some(handle) = stack.pop() {
-        let Some(id) = handle.as_obj() else {
-            continue;
-        };
-        let state = row_state(heap, id)?;
-        out.push(id);
-        for child in state.children.iter().rev().copied() {
-            stack.push(child);
+    let state = tree_state(heap, tree_id)?;
+    let mut out = Vec::with_capacity(state.all_rows.len());
+    for handle in &state.all_rows {
+        if let Some(id) = handle.as_obj() {
+            out.push(id);
         }
     }
     Ok(out)
@@ -1105,7 +1104,7 @@ fn copy_rows_recursive(
             let state = row_state(&runtime.heap, source_id)?;
             (state.values.clone(), state.children.clone())
         };
-        let new_row = alloc_tree_row(runtime, target_tree, target_parent, index, values);
+        let new_row = alloc_tree_row(runtime, target_tree, target_parent, index, values)?;
         let new_row_id = new_row.as_obj().ok_or(RuntimeError::InvalidHandle)?;
         if !children.is_empty() {
             let new_children =
@@ -1327,7 +1326,7 @@ pub(crate) fn call_tree_columns_method(
             if len == 0 {
                 return Err(RuntimeError::Bsl(BAD_MOVE_MESSAGE.to_string()));
             }
-            let target = (source + offset).rem_euclid(len) as usize;
+            let target = (source as i128 + offset as i128).rem_euclid(len as i128) as usize;
             let source = source as usize;
             let row_ids = collect_row_ids(&runtime.heap, tree_id)?;
             {
@@ -1453,7 +1452,7 @@ pub(crate) fn call_tree_rows_method(
             let values = default_values_for_tree(runtime, tree_id)?;
             let rows = collection_rows(&runtime.heap, tree_id, parent)?;
             let position = rows.len();
-            let row = alloc_tree_row(runtime, tree_id, parent, position, values);
+            let row = alloc_tree_row(runtime, tree_id, parent, position, values)?;
             push_collection_row(runtime, tree_id, parent, row)?;
             Ok(row)
         }
@@ -1473,7 +1472,7 @@ pub(crate) fn call_tree_rows_method(
             let values = default_values_for_tree(runtime, tree_id)?;
             let rows = collection_rows(&runtime.heap, tree_id, parent)?;
             let position = (raw_index as usize).min(rows.len());
-            let row = alloc_tree_row(runtime, tree_id, parent, position, values);
+            let row = alloc_tree_row(runtime, tree_id, parent, position, values)?;
             insert_collection_row(runtime, tree_id, parent, position, row)?;
             reindex_rows(runtime, tree_id, parent)?;
             Ok(row)
@@ -1497,7 +1496,7 @@ pub(crate) fn call_tree_rows_method(
             if len == 0 {
                 return Err(RuntimeError::Bsl(BAD_MOVE_MESSAGE.to_string()));
             }
-            let target = (source + offset).rem_euclid(len) as usize;
+            let target = (source as i128 + offset as i128).rem_euclid(len as i128) as usize;
             let row = remove_collection_row(runtime, tree_id, parent, source as usize)?;
             insert_collection_row(runtime, tree_id, parent, target, row)?;
             reindex_rows(runtime, tree_id, parent)?;

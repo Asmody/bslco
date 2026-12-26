@@ -1309,8 +1309,8 @@ pub(crate) fn call_table_method(
             let source = resolve_row_position(runtime, table_id, args[0])? as i64;
             let offset = parse_index_arg(&runtime.heap, args[1])?;
             let len = row_handles(&runtime.heap, table_id)?.len() as i64;
-            let target = source + offset;
-            if target < 0 || target >= len {
+            let target = source as i128 + offset as i128;
+            if target < 0 || target >= len as i128 {
                 return Err(invalid_move_error());
             }
             let target = target as usize;
@@ -2101,8 +2101,8 @@ pub(crate) fn call_table_columns_method(
             let source = resolve_column_spec(runtime, table_id, args[0])? as i64;
             let offset = parse_index_arg(&runtime.heap, args[1])?;
             let len = column_handles(&runtime.heap, table_id)?.len() as i64;
-            let target = source + offset;
-            if target < 0 || target >= len {
+            let target = source as i128 + offset as i128;
+            if target < 0 || target >= len as i128 {
                 return Err(invalid_move_error());
             }
             let target = target as usize;

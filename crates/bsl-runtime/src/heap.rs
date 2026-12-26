@@ -111,6 +111,7 @@ pub struct TableRowState {
 pub struct ValueTreeState {
     pub columns: Vec<Value>,
     pub rows: Vec<Value>,
+    pub all_rows: Vec<Value>,
     pub columns_collection: Option<Value>,
     pub rows_collection: Option<Value>,
 }
@@ -462,6 +463,9 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
                 push_value(*column);
             }
             for row in &state.rows {
+                push_value(*row);
+            }
+            for row in &state.all_rows {
                 push_value(*row);
             }
             if let Some(value) = state.columns_collection {
