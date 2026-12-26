@@ -58,6 +58,83 @@ const LOADED_SOURCE: &str = r#"Функция Семь() Экспорт
 КонецФункции
 "#;
 
+const IMPORT_LIB_SOURCE: &str = r#"Перем Значение Экспорт;
+
+Функция ПлюсОдин(Знач А) Экспорт
+    Возврат А + 1;
+КонецФункции
+
+Процедура Установить(Знач А) Экспорт
+    Значение = А;
+КонецПроцедуры
+
+Функция ЗагрузитьДополнительный() Экспорт
+    С = ЗагрузитьСценарий("extra.os");
+    Возврат С.Значение();
+КонецФункции
+"#;
+
+const IMPORT_CLASS_SOURCE: &str = r#"#Использовать lib
+
+Перем Поле Экспорт;
+
+Процедура ПриСозданииОбъекта(Нач)
+    Поле = Нач;
+КонецПроцедуры
+
+Функция ЗначениеПоУмолчанию() Экспорт
+    Если lib.Значение = Неопределено Тогда
+        Возврат "нет значения";
+    Иначе
+        Возврат "значение";
+    КонецЕсли;
+КонецФункции
+
+Функция ПрямойВызов() Экспорт
+    Возврат lib.ПлюсОдин(Поле);
+КонецФункции
+
+Функция ПрямаяПеременная() Экспорт
+    lib.Установить(41);
+    Возврат lib.Значение;
+КонецФункции
+
+Функция ЧерезМодуль() Экспорт
+    М = lib;
+    М.Установить(7);
+    Возврат М.ПлюсОдин(2) + М.Значение;
+КонецФункции
+
+Функция ЧерезМетод() Экспорт
+    С = Новый Структура;
+    С.Вставить("Функция", lib.ПлюсОдин);
+    Возврат С.Функция(9);
+КонецФункции
+
+Функция ТекущееЗначение() Экспорт
+    Возврат lib.Значение;
+КонецФункции
+"#;
+
+const IMPORT_LOADER_SOURCE: &str = r#"#Использовать lib
+
+Функция Ответ() Экспорт
+    lib.Установить(30);
+    М = lib;
+    Возврат lib.Значение + М.ПлюсОдин(10);
+КонецФункции
+
+Функция СДополнительным() Экспорт
+    lib.Установить(30);
+    Возврат lib.Значение + lib.ЗагрузитьДополнительный();
+КонецФункции
+"#;
+
+const EXTRA_SOURCE: &str = r#"Функция Значение() Экспорт
+    Возврат 99;
+КонецФункции
+"#;
+
 const MAIN_SOURCE: &str = r#"Функция ТестСозданиеИПоля() Экспорт
     ПодключитьСценарий("class.os", "Класс");
     О = Новый Класс(3);
@@ -199,6 +276,16 @@ const MAIN_SOURCE: &str = r#"Функция ТестСозданиеИПоля()
         Возврат ОписаниеОшибки();
     КонецПопытки;
 КонецФункции
+
+Функция ТестИмпортВДинамическихМодулях() Экспорт
+    ПодключитьСценарий("import_class.os", "Класс");
+    О = Новый Класс(5);
+    Часть1 = О.ЗначениеПоУмолчанию() + "|" + О.ПрямойВызов() + "|" + О.ПрямаяПеременная()
+        + "|" + О.ЧерезМодуль() + "|" + О.ЧерезМетод();
+    С = ЗагрузитьСценарий("import_loader.os");
+    Часть2 = "" + С.Ответ() + "|" + С.СДополнительным();
+    Возврат Часть1 + "|" + Часть2 + "|" + О.ЗначениеПоУмолчанию() + "|" + О.ТекущееЗначение();
+КонецФункции
 "#;
 
 fn build_script_vm() -> (bsl_vm::Vm, std::path::PathBuf) {
@@ -209,6 +296,10 @@ fn build_script_vm() -> (bsl_vm::Vm, std::path::PathBuf) {
         ("noctor.os", NO_CONSTRUCTOR_SOURCE),
         ("magic.os", MAGIC_SOURCE),
         ("loaded.os", LOADED_SOURCE),
+        ("lib.os", IMPORT_LIB_SOURCE),
+        ("import_class.os", IMPORT_CLASS_SOURCE),
+        ("import_loader.os", IMPORT_LOADER_SOURCE),
+        ("extra.os", EXTRA_SOURCE),
     ])
 }
 
@@ -338,6 +429,43 @@ fn dynamic_source_and_file_loading_work_and_failures_are_bsl_errors() {
         .call_export("main", "НетТакойФункции", vec![])
         .expect_err("missing export should fail");
     assert!(matches!(error, VmError::UnknownExport { .. }), "{error:?}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dynamic_imports_remap_module_ids_and_wire_paths() {
+    let (mut vm, dir) = build_script_vm();
+
+    let text = vm
+        .call_export("main", "ТестИмпортВДинамическихМодулях", vec![])
+        .expect("dynamic imports");
+    let text = value_to_string(&vm.runtime().heap, text).unwrap();
+    assert_eq!(
+        text,
+        "нет значения|6|41|10|10|41|129|значение|7",
+        "unexpected dynamic import result"
+    );
+
+    // Each dynamic load appended an independent copy of the imported module:
+    // class unit (lib + class), loader unit (lib + loader), nested extra unit.
+    assert_eq!(vm.program().module_by_name("main"), Some(0));
+    for (id, name, file) in [
+        (1u32, "lib", "lib.os"),
+        (2, "import_class", "import_class.os"),
+        (3, "lib", "lib.os"),
+        (4, "import_loader", "import_loader.os"),
+        (5, "extra", "extra.os"),
+    ] {
+        let module = vm.program().module(id).expect("appended dynamic module");
+        assert_eq!(module.id, id);
+        assert_eq!(module.name, name);
+        assert!(
+            vm.program().module_path(id).expect("module path").ends_with(file),
+            "module {id} path should end with {file}"
+        );
+    }
+    assert!(vm.program().module(6).is_none(), "only six modules expected");
 
     let _ = fs::remove_dir_all(&dir);
 }
