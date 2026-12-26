@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
 
 use bsl_runtime::{type_name, value_to_string, HeapObject, Runtime, Value, ValueTag};
 
@@ -58,6 +59,27 @@ fn array_items(rt: &Runtime, value: Value) -> Vec<Value> {
 
 fn array_len(rt: &Runtime, value: Value) -> usize {
     array_items(rt, value).len()
+}
+
+fn trim_directory_separators(text: &str) -> String {
+    let mut result = text.to_string();
+    while result.len() > 1 && result.ends_with(['\\', '/']) {
+        if result.len() == 3 && result.as_bytes().get(1) == Some(&b':') {
+            break;
+        }
+        result.pop();
+    }
+    result
+}
+
+struct CurrentDirRestore {
+    path: PathBuf,
+}
+
+impl Drop for CurrentDirRestore {
+    fn drop(&mut self) {
+        let _ = std::env::set_current_dir(&self.path);
+    }
 }
 
 #[test]
@@ -487,4 +509,249 @@ fn file_constructor_rejects_non_string_and_wrong_arity() {
     assert!(rt.new_object("ЧтениеТекста", &[Value::int(1)]).is_err());
     assert!(rt.new_object("ЗаписьТекста", &[]).is_err());
     assert!(rt.new_object("ЗаписьТекста", &[Value::int(1)]).is_err());
+}
+
+#[test]
+fn current_directory_program_directory_and_separator_globals() {
+    let mut rt = Runtime::new();
+    let original = std::env::current_dir().expect("current_dir");
+    let _restore = CurrentDirRestore {
+        path: original.clone(),
+    };
+
+    let separator = rt
+        .call_builtin("ПолучитьРазделительПути", &[])
+        .expect("ПолучитьРазделительПути");
+    let separator_text = text_of(&rt, separator);
+    assert_eq!(separator_text, std::path::MAIN_SEPARATOR.to_string());
+
+    let current = rt
+        .call_builtin("ТекущийКаталог", &[])
+        .expect("ТекущийКаталог");
+    let current_text = text_of(&rt, current);
+    assert_eq!(
+        current_text,
+        trim_directory_separators(&original.to_string_lossy()),
+        "ТекущийКаталог must omit a trailing separator"
+    );
+
+    let program = rt
+        .call_builtin("КаталогПрограммы", &[])
+        .expect("КаталогПрограммы");
+    let program_text = text_of(&rt, program);
+    let expected_program = std::env::current_exe()
+        .expect("current_exe")
+        .parent()
+        .expect("executable parent")
+        .to_path_buf();
+    assert_eq!(
+        program_text,
+        trim_directory_separators(&expected_program.to_string_lossy()),
+        "КаталогПрограммы must omit a trailing separator"
+    );
+    assert!(
+        !program_text.ends_with(['\\', '/']) || Path::new(&program_text).parent().is_none(),
+        "program directory unexpectedly has trailing separator: {program_text:?}"
+    );
+
+    let program_value = s(&mut rt, &program_text);
+    let program_with_separator = s(&mut rt, &format!("{program_text}{separator_text}"));
+    let plain = rt.new_object("Файл", &[program_value]).unwrap();
+    let trailing = rt.new_object("Файл", &[program_with_separator]).unwrap();
+    assert_eq!(
+        member_text(&mut rt, plain, "Путь"),
+        member_text(&mut rt, trailing, "Путь"),
+        "trailing separator on directory path must not change Файл.Путь"
+    );
+
+    let base = temp_dir("chdir");
+    let nested = base.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    let nested_with_nul = s(&mut rt, &format!("{}\0ignored", nested.to_string_lossy()));
+    rt.call_builtin("УстановитьТекущийКаталог", &[nested_with_nul])
+        .expect("УстановитьТекущийКаталог nested");
+    let after_nested = rt
+        .call_builtin("ТекущийКаталог", &[])
+        .expect("ТекущийКаталог after nested");
+    assert_eq!(
+        text_of(&rt, after_nested),
+        trim_directory_separators(&nested.to_string_lossy()),
+        "current directory should reflect chdir and omit trailing separator"
+    );
+
+    let parent_relative = s(&mut rt, "..");
+    rt.call_builtin("УстановитьТекущийКаталог", &[parent_relative])
+        .expect("УстановитьТекущийКаталог ..");
+    let after_parent = rt
+        .call_builtin("ТекущийКаталог", &[])
+        .expect("ТекущийКаталог after ..");
+    assert_eq!(
+        text_of(&rt, after_parent),
+        trim_directory_separators(&base.to_string_lossy()),
+        "УстановитьТекущийКаталог must resolve relative .."
+    );
+
+    let restore = s(&mut rt, &trim_directory_separators(&original.to_string_lossy()));
+    rt.call_builtin("УстановитьТекущийКаталог", &[restore])
+        .expect("УстановитьТекущийКаталог restore");
+    assert_eq!(std::env::current_dir().unwrap(), original);
+
+    let missing = s(
+        &mut rt,
+        &base
+            .join("definitely_missing_directory")
+            .to_string_lossy(),
+    );
+    assert!(
+        rt.call_builtin("УстановитьТекущийКаталог", &[missing])
+            .is_err(),
+        "changing to a missing directory must raise"
+    );
+    assert!(rt.call_builtin("УстановитьТекущийКаталог", &[]).is_err());
+    assert!(rt.call_builtin("УстановитьТекущийКаталог", &[Value::int(1)]).is_err());
+    assert!(rt.call_builtin("ТекущийКаталог", &[Value::int(1)]).is_err());
+    assert!(rt.call_builtin("КаталогПрограммы", &[Value::int(1)]).is_err());
+    assert!(rt.call_builtin("ПолучитьРазделительПути", &[Value::int(1)]).is_err());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn date_constructor_parses_strings_formatted_roundtrip_and_components() {
+    let mut rt = Runtime::new();
+    let parse = |rt: &mut Runtime, text: &str| {
+        let argument = s(rt, text);
+        rt.call_builtin("Дата", &[argument])
+            .unwrap_or_else(|error| panic!("Дата({text:?}): {error}"))
+    };
+
+    let compact = parse(&mut rt, "20240101120030");
+    assert_eq!(compact.tag(), ValueTag::Date);
+    assert_eq!(compact.as_date(), Some(1_704_110_430));
+    assert_eq!(parse(&mut rt, "20240101").as_date(), Some(1_704_067_200));
+    assert_eq!(parse(&mut rt, "202401011200").as_date(), Some(1_704_110_400));
+    assert_eq!(
+        parse(&mut rt, "2024-01-01 12:00:30").as_date(),
+        Some(1_704_110_430),
+        "date string with separators"
+    );
+    assert_eq!(
+        parse(&mut rt, "2024 год 01 месяц 01 число 12 часов 00 минут 30 секунд").as_date(),
+        Some(1_704_110_430),
+        "date literal style words"
+    );
+    assert_eq!(parse(&mut rt, "00000000000000").tag(), ValueTag::EmptyDate);
+    assert_eq!(parse(&mut rt, "00000000").tag(), ValueTag::EmptyDate);
+
+    let invalid = s(&mut rt, "not a date");
+    assert!(rt.call_builtin("Дата", &[invalid]).is_err());
+
+    let format = s(&mut rt, "ДФ=ггггММддЧЧммсс");
+    let formatted = rt
+        .call_builtin("Формат", &[compact, format])
+        .expect("Формат date");
+    let reparsed = rt
+        .call_builtin("Дата", &[formatted])
+        .expect("Дата(Формат(...))");
+    assert_eq!(reparsed.as_date(), compact.as_date());
+
+    let components = [
+        Value::int(2024),
+        Value::int(1),
+        Value::int(1),
+        Value::int(12),
+        Value::int(0),
+        Value::int(30),
+    ];
+    let from_components = rt.call_builtin("Дата", &components).unwrap();
+    assert_eq!(from_components.as_date(), Some(1_704_110_430));
+    let three = [Value::int(2024), Value::int(2), Value::int(1)];
+    assert_eq!(
+        rt.call_builtin("Дата", &three).unwrap().as_date(),
+        Some(1_706_745_600)
+    );
+    let two = [Value::int(2024), Value::int(1)];
+    assert!(rt.call_builtin("Дата", &two).is_err());
+    let bad_month = [Value::int(2024), Value::int(13), Value::int(1)];
+    assert!(rt.call_builtin("Дата", &bad_month).is_err());
+    let wrong_type = s(&mut rt, "строка");
+    assert!(rt.call_builtin("Дата", &[wrong_type, Value::int(1), Value::int(1)]).is_err());
+    assert!(rt.call_builtin("Дата", &[]).is_err());
+
+    let pass_through = rt.call_builtin("Дата", &[compact]).unwrap();
+    assert_eq!(pass_through.as_date(), compact.as_date());
+}
+
+#[test]
+fn file_object_time_metadata_updates_and_path_kind_globals() {
+    let mut rt = Runtime::new();
+    let dir = temp_dir("metadata_live");
+    let file_path = dir.join("meta.txt");
+    fs::write(&file_path, "abc").unwrap();
+    let file_text = file_path.to_string_lossy().to_string();
+    let noisy = s(&mut rt, &format!("{file_text}\0tail"));
+    let file = rt.new_object("Файл", &[noisy]).unwrap();
+
+    let old_time = UNIX_EPOCH + Duration::from_secs(946_684_800);
+    let handle = fs::OpenOptions::new()
+        .write(true)
+        .open(&file_path)
+        .expect("open for set_times");
+    handle
+        .set_times(fs::FileTimes::new().set_modified(old_time))
+        .expect("set modified time");
+    drop(handle);
+
+    let modified = rt
+        .call_method(file, "ПолучитьВремяИзменения", &[])
+        .expect("ПолучитьВремяИзменения");
+    assert_eq!(modified.tag(), ValueTag::Date);
+    assert_eq!(modified.as_date(), Some(946_684_800));
+    let created = rt
+        .call_method(file, "ПолучитьВремяСоздания", &[])
+        .expect("ПолучитьВремяСоздания");
+    assert!(matches!(
+        created.tag(),
+        ValueTag::Date | ValueTag::EmptyDate | ValueTag::Undefined
+    ));
+
+    let writer_path = s(&mut rt, &file_text);
+    let writer = rt.new_object("ЗаписьТекста", &[writer_path]).unwrap();
+    let line = s(&mut rt, "data");
+    rt.call_method(writer, "ЗаписатьСтроку", &[line]).unwrap();
+    rt.call_method(writer, "Закрыть", &[]).unwrap();
+
+    let modified_after = rt
+        .call_method(file, "ПолучитьВремяИзменения", &[])
+        .expect("ПолучитьВремяИзменения after write");
+    assert!(
+        modified_after.as_date().unwrap() > 946_684_800,
+        "modification time must update after write/open"
+    );
+    assert_eq!(
+        rt.call_method(file, "Размер", &[]).unwrap().as_int(),
+        Some(5),
+        "size must reflect written bytes"
+    );
+
+    let noisy_again = s(&mut rt, &format!("{file_text}\0tail"));
+    assert!(rt.call_builtin("ЭтоФайл", &[noisy_again]).unwrap().as_bool().unwrap());
+    let file_plain = s(&mut rt, &file_text);
+    assert!(!rt.call_builtin("ЭтоКаталог", &[file_plain]).unwrap().as_bool().unwrap());
+    let dir_text = dir.to_string_lossy().to_string();
+    let dir_noisy = s(&mut rt, &format!("{dir_text}\0tail"));
+    assert!(!rt.call_builtin("ЭтоФайл", &[dir_noisy]).unwrap().as_bool().unwrap());
+    let dir_plain = s(&mut rt, &dir_text);
+    assert!(rt.call_builtin("ЭтоКаталог", &[dir_plain]).unwrap().as_bool().unwrap());
+    let missing_text = dir.join("missing.txt").to_string_lossy().to_string();
+    let missing = s(&mut rt, &missing_text);
+    assert!(!rt.call_builtin("ЭтоФайл", &[missing]).unwrap().as_bool().unwrap());
+    let missing_again = s(&mut rt, &missing_text);
+    assert!(!rt.call_builtin("ЭтоКаталог", &[missing_again]).unwrap().as_bool().unwrap());
+    assert!(rt.call_builtin("ЭтоФайл", &[Value::int(1)]).is_err());
+    assert!(rt.call_builtin("ЭтоКаталог", &[Value::int(1)]).is_err());
+    assert!(rt.call_builtin("ЭтоФайл", &[]).is_err());
+    assert!(rt.call_builtin("ЭтоКаталог", &[]).is_err());
+
+    let _ = fs::remove_dir_all(&dir);
 }

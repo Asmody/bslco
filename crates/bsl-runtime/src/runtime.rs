@@ -1181,6 +1181,59 @@ impl Runtime {
                     .unwrap_or(0);
                 Ok(Value::date(seconds))
             }
+            "дата" | "date" => self.builtin_date(name, &args),
+            "текущийкаталог" => {
+                if !args.is_empty() {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "0 аргументов",
+                        actual: args.len().to_string(),
+                    });
+                }
+                let text = filesystem::current_directory()?;
+                Ok(self.alloc_string(&text))
+            }
+            "установитьтекущийкаталог" => {
+                if args.is_empty() {
+                    return Err(RuntimeError::InsufficientArguments(name.to_string()));
+                }
+                if args.len() > 1 {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "1 аргумент",
+                        actual: args.len().to_string(),
+                    });
+                }
+                if args[0].tag() != ValueTag::Str {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "Строка",
+                        actual: ops::type_name(&self.heap, args[0]),
+                    });
+                }
+                let raw = ops::decode_string(&self.heap, args[0])?;
+                filesystem::set_current_directory(&raw)?;
+                Ok(Value::undefined())
+            }
+            "каталогпрограммы" => {
+                if !args.is_empty() {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "0 аргументов",
+                        actual: args.len().to_string(),
+                    });
+                }
+                let text = filesystem::program_directory()?;
+                Ok(self.alloc_string(&text))
+            }
+            "получитьразделительпути" => {
+                if !args.is_empty() {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "0 аргументов",
+                        actual: args.len().to_string(),
+                    });
+                }
+                let text = filesystem::path_separator();
+                Ok(self.alloc_string(&text))
+            }
+            "этофайл" | "isfile" => self.builtin_path_kind(name, &args, false),
+            "этокаталог" | "isdir" => self.builtin_path_kind(name, &args, true),
             "текущаяуниверсальнаядатавмиллисекундах" => {
                 if !args.is_empty() {
                     return Err(RuntimeError::TypeMismatch {
@@ -1381,6 +1434,79 @@ impl Runtime {
             std::thread::sleep(std::time::Duration::from_millis(milliseconds as u64));
         }
         Ok(Value::undefined())
+    }
+
+    fn builtin_date(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 6 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "от 1 до 6 аргументов",
+                actual: args.len().to_string(),
+            });
+        }
+        if args.len() == 1 {
+            return self.date_from_single_value(args[0]);
+        }
+        if args.len() == 2 {
+            return Err(RuntimeError::Bsl(
+                "Неверное количество аргументов для функции Дата: ожидается 1 или от 3 до 6"
+                    .to_string(),
+            ));
+        }
+        let mut parts = [0i64; 6];
+        for (index, arg) in args.iter().copied().enumerate() {
+            if arg.tag() == ValueTag::Omitted {
+                continue;
+            }
+            parts[index] = ops::index_to_i64(&self.heap, arg)?;
+        }
+        date_value_from_parts(parts)
+    }
+
+    fn date_from_single_value(&mut self, value: Value) -> Result<Value, RuntimeError> {
+        match value.tag() {
+            ValueTag::Date | ValueTag::EmptyDate => Ok(value),
+            ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => Ok(Value::empty_date()),
+            ValueTag::Str => {
+                let text = ops::decode_string(&self.heap, value)?;
+                parse_date_function_text(&text)
+            }
+            _ => Err(RuntimeError::TypeMismatch {
+                expected: "Строка или Дата",
+                actual: ops::type_name(&self.heap, value),
+            }),
+        }
+    }
+
+    fn builtin_path_kind(
+        &mut self,
+        name: &str,
+        args: &[Value],
+        directory: bool,
+    ) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 1 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "1 аргумент",
+                actual: args.len().to_string(),
+            });
+        }
+        if args[0].tag() != ValueTag::Str {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Строка",
+                actual: ops::type_name(&self.heap, args[0]),
+            });
+        }
+        let raw = ops::decode_string(&self.heap, args[0])?;
+        Ok(Value::bool(if directory {
+            filesystem::is_directory_path(&raw)
+        } else {
+            filesystem::is_file_path(&raw)
+        }))
     }
 
     fn value_is_filled(&self, value: Value) -> Result<bool, RuntimeError> {
@@ -2696,6 +2822,65 @@ fn single_builtin_arg(name: &str, args: &[Value]) -> Result<Value, RuntimeError>
         });
     }
     Ok(args[0])
+}
+
+fn parse_date_function_text(text: &str) -> Result<Value, RuntimeError> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(Value::empty_date());
+    }
+    let inner = if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    let digits: Vec<u8> = inner
+        .bytes()
+        .filter(|byte| byte.is_ascii_digit())
+        .map(|byte| byte - b'0')
+        .collect();
+    if !matches!(digits.len(), 8 | 12 | 14) {
+        return Err(RuntimeError::Bsl(format!("Некорректная дата: {text}")));
+    }
+    let number = |start: usize, end: usize| -> i64 {
+        digits[start..end]
+            .iter()
+            .fold(0i64, |value, &digit| value * 10 + i64::from(digit))
+    };
+    let year = number(0, 4);
+    let month = number(4, 6);
+    let day = number(6, 8);
+    let (hour, minute, second) = match digits.len() {
+        8 => (0, 0, 0),
+        12 => (number(8, 10), number(10, 12), 0),
+        _ => (number(8, 10), number(10, 12), number(12, 14)),
+    };
+    date_value_from_parts([year, month, day, hour, minute, second])
+}
+
+fn date_value_from_parts(parts: [i64; 6]) -> Result<Value, RuntimeError> {
+    let [year, month, day, hour, minute, second] = parts;
+    if parts.iter().all(|&part| part == 0) {
+        return Ok(Value::empty_date());
+    }
+    if year == 0
+        || !(1..=12).contains(&month)
+        || day < 1
+        || day > ops::days_in_month(year, month)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return Err(RuntimeError::Bsl(format!(
+            "Некорректная дата: {year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}"
+        )));
+    }
+    let days = ops::days_from_civil(year, month, day);
+    let seconds = days
+        .checked_mul(86_400)
+        .and_then(|value| value.checked_add(hour * 3_600 + minute * 60 + second))
+        .ok_or_else(|| RuntimeError::Bsl("Дата вне допустимого диапазона".to_string()))?;
+    Ok(Value::date(seconds))
 }
 
 const MAX_ARRAY_DIMENSIONS: usize = 32;

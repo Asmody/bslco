@@ -168,6 +168,39 @@ pub fn test_registry() -> ContextRegistry {
             true,
         );
     }
+    for name in ["ТекущийКаталог", "КаталогПрограммы", "ПолучитьРазделительПути"] {
+        registry.register_global_function(name, &[], Vec::new(), true);
+    }
+    for name in ["УстановитьТекущийКаталог", "ЭтоФайл", "ЭтоКаталог"] {
+        registry.register_global_function(
+            name,
+            &[],
+            vec![ParamInfo::required("Аргумент1").by_value()],
+            true,
+        );
+    }
+    registry.register_global_function(
+        "Дата",
+        &[],
+        vec![
+            ParamInfo::required("Аргумент1").by_value(),
+            ParamInfo::optional("Аргумент2").by_value(),
+            ParamInfo::optional("Аргумент3").by_value(),
+            ParamInfo::optional("Аргумент4").by_value(),
+            ParamInfo::optional("Аргумент5").by_value(),
+            ParamInfo::optional("Аргумент6").by_value(),
+        ],
+        true,
+    );
+    registry.register_global_function(
+        "Формат",
+        &[],
+        vec![
+            ParamInfo::required("Аргумент1").by_value(),
+            ParamInfo::optional("Аргумент2").by_value(),
+        ],
+        true,
+    );
     registry
 }
 

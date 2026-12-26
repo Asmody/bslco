@@ -43,13 +43,6 @@ fn strip_trailing_separators(text: &str) -> String {
     result.to_string()
 }
 
-fn trim_non_root_trailing_separators(text: &str) -> String {
-    if is_root_path(text) {
-        return text.to_string();
-    }
-    strip_trailing_separators(text)
-}
-
 fn last_component(text: &str) -> String {
     if text.is_empty() || is_root_path(text) {
         return String::new();
@@ -102,7 +95,7 @@ pub(crate) fn path_parts(raw: &str) -> PathParts {
     let parent_plain = if parent_trailing.is_empty() {
         String::new()
     } else {
-        trim_non_root_trailing_separators(&parent_trailing)
+        strip_trailing_separators(&parent_trailing)
     };
     let name = last_component(&source);
     let name_path = Path::new(&name);
@@ -360,4 +353,52 @@ pub(crate) fn join_paths(parts: &[String]) -> String {
         path.push(cleaned);
     }
     sanitize_path(&path.to_string_lossy())
+}
+
+pub(crate) fn current_directory() -> Result<String, RuntimeError> {
+    let text = std::env::current_dir()
+        .map_err(|error| {
+            RuntimeError::Bsl(format!("Ошибка получения текущего каталога: {error}"))
+        })?
+        .to_string_lossy()
+        .to_string();
+    Ok(strip_trailing_separators(&sanitize_path(&text)))
+}
+
+pub(crate) fn set_current_directory(raw: &str) -> Result<(), RuntimeError> {
+    let source = sanitize_path(raw);
+    if source.is_empty() {
+        return Err(RuntimeError::Bsl(
+            "Не указан путь текущего каталога".to_string(),
+        ));
+    }
+    std::env::set_current_dir(Path::new(&source)).map_err(|error| {
+        RuntimeError::Bsl(format!(
+            "Ошибка установки текущего каталога '{source}': {error}"
+        ))
+    })
+}
+
+pub(crate) fn program_directory() -> Result<String, RuntimeError> {
+    let executable = std::env::current_exe().map_err(|error| {
+        RuntimeError::Bsl(format!("Ошибка определения каталога программы: {error}"))
+    })?;
+    let directory = executable
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or(executable);
+    let text = sanitize_path(&directory.to_string_lossy());
+    Ok(strip_trailing_separators(&text))
+}
+
+pub(crate) fn path_separator() -> String {
+    std::path::MAIN_SEPARATOR.to_string()
+}
+
+pub(crate) fn is_file_path(raw: &str) -> bool {
+    metadata_for(raw).is_some_and(|metadata| metadata.is_file())
+}
+
+pub(crate) fn is_directory_path(raw: &str) -> bool {
+    metadata_for(raw).is_some_and(|metadata| metadata.is_dir())
 }

@@ -82,7 +82,7 @@ fn alloc_structure_with_builds_named_fields() {
 }
 
 #[test]
-fn file_constructor_returns_structure_with_path_parts() {
+fn file_constructor_exposes_file_object_with_path_parts() {
     let mut rt = Runtime::new();
     let full_path: PathBuf = std::env::temp_dir()
         .join("bslc_runtime_file_test")
