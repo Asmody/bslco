@@ -20,12 +20,15 @@ pub fn test_registry() -> ContextRegistry {
     registry.register_type("Файл", &[], true);
     registry.register_type("ТаблицаЗначений", &[], true);
     registry.register_type("ДеревоЗначений", &[], true);
+    registry.register_type("Рефлектор", &["Reflector"], true);
+    registry.register_type("ЗаписьТекста", &["TextWriter"], true);
     for name in [
         "ТипЗнч",
         "Тип",
         "Строка",
         "Число",
         "СтрДлина",
+        "ПустаяСтрока",
         "ЗагрузитьСценарийИзСтроки",
         "ЗагрузитьСценарий",
         "ПодробноеПредставлениеОшибки",
@@ -126,6 +129,22 @@ pub fn test_registry() -> ContextRegistry {
     registry.register_global_property("Курс", &[]);
     registry.register_global_property("НаправлениеПоиска", &[]);
     registry.register_global_property("Символы", &["Chars"]);
+    registry.register_global_property("ДопустимыйЗнак", &[]);
+    registry.register_global_property("ПростоПеречисление", &[]);
+    registry.register_global_function(
+        "ПолучитьИмяВременногоФайла",
+        &[],
+        vec![ParamInfo::optional("Расширение").by_value()],
+        true,
+    );
+    for name in ["УдалитьФайлы", "ПодключитьВнешнююКомпоненту"] {
+        registry.register_global_function(
+            name,
+            &[],
+            vec![ParamInfo::required("Аргумент").by_value()],
+            true,
+        );
+    }
     registry
 }
 

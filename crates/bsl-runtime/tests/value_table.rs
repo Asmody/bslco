@@ -161,7 +161,11 @@ fn table_creation_columns_and_type_labels() {
     assert_eq!(column_count(&mut rt, table), 2);
     assert_eq!(cell_text(&mut rt, k1, "Имя"), "К1");
     let k1_type = field(&mut rt, k1, "ТипЗначения");
-    assert!(values_equal(&rt.heap, k1_type, Value::undefined()).unwrap());
+    assert_eq!(type_name(&rt.heap, k1_type), "ОписаниеТипов");
+    let k1_number_qualifiers = field(&mut rt, k1_type, "КвалификаторыЧисла");
+    let k1_sign = field(&mut rt, k1_number_qualifiers, "ДопустимыйЗнак");
+    assert_eq!(type_name(&rt.heap, k1_sign), "ДопустимыйЗнак");
+    assert_eq!(text(&rt, k1_sign), "Любой");
     let k1_width = field(&mut rt, k1, "Ширина");
     assert!(values_equal(&rt.heap, k1_width, Value::int(0)).unwrap());
 

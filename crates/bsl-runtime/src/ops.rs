@@ -159,6 +159,8 @@ pub(crate) fn canonical_type_name(name: &str) -> String {
         "stringqualifiers" | "квалификаторыстроки" => "КвалификаторыСтроки".to_string(),
         "datequalifiers" | "квалификаторыдаты" => "КвалификаторыДаты".to_string(),
         "xmlwriter" | "записьxml" => "ЗаписьXML".to_string(),
+        "textwriter" | "записьтекста" => "ЗаписьТекста".to_string(),
+        "reflector" | "рефлектор" => "Рефлектор".to_string(),
         "valuetable" | "таблицазначений" => "ТаблицаЗначений".to_string(),
         "tablecolumns" | "колонкитаблицызначений" => {
             "КолонкиТаблицыЗначений".to_string()
@@ -241,6 +243,10 @@ pub fn type_name(heap: &Heap, value: Value) -> String {
                 Ok(HeapObject::TreeColumn(_)) => "КолонкаДереваЗначений".to_string(),
                 Ok(HeapObject::TreeRow(_)) => "СтрокаДереваЗначений".to_string(),
                 Ok(HeapObject::TreeRows(_)) => "СтрокиДереваЗначений".to_string(),
+                Ok(HeapObject::EnumType { name, .. }) => name.clone(),
+                Ok(HeapObject::EnumValue { enum_name, .. }) => enum_name.clone(),
+                Ok(HeapObject::Reflector) => "Рефлектор".to_string(),
+                Ok(HeapObject::TextWriter(_)) => "ЗаписьТекста".to_string(),
                 Ok(HeapObject::Decimal(_))
                 | Ok(HeapObject::String(_))
                 | Ok(HeapObject::Ref(_))
@@ -321,6 +327,10 @@ fn value_to_string_at(
                 HeapObject::TreeColumn(_) => Ok("КолонкаДереваЗначений".to_string()),
                 HeapObject::TreeRow(_) => Ok("СтрокаДереваЗначений".to_string()),
                 HeapObject::TreeRows(_) => Ok("СтрокиДереваЗначений".to_string()),
+                HeapObject::EnumType { name, .. } => Ok(name.clone()),
+                HeapObject::EnumValue { value_name, .. } => Ok(value_name.clone()),
+                HeapObject::Reflector => Ok("Рефлектор".to_string()),
+                HeapObject::TextWriter(_) => Ok("ЗаписьТекста".to_string()),
                 HeapObject::Decimal(_)
                 | HeapObject::String(_)
                 | HeapObject::Ref(_)
@@ -425,6 +435,20 @@ pub fn values_equal(heap: &Heap, a: Value, b: Value) -> Result<bool, RuntimeErro
                 (left_object, right_object)
             {
                 return Ok(left == right);
+            }
+            if let (
+                HeapObject::EnumValue {
+                    enum_name: left_enum,
+                    value_name: left_value,
+                },
+                HeapObject::EnumValue {
+                    enum_name: right_enum,
+                    value_name: right_value,
+                },
+            ) = (left_object, right_object)
+            {
+                return Ok(left_enum.to_lowercase() == right_enum.to_lowercase()
+                    && left_value.to_lowercase() == right_value.to_lowercase());
             }
             Ok(false)
         }

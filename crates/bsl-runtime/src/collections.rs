@@ -1427,6 +1427,23 @@ fn qualifier_number_arg(
     }
 }
 
+fn enum_sign_value(heap: &Heap, value: Value) -> Option<i64> {
+    let object_id = value.as_obj()?;
+    match heap.get(object_id).ok()? {
+        HeapObject::EnumValue {
+            enum_name,
+            value_name,
+        } if enum_name.eq_ignore_ascii_case("ДопустимыйЗнак") => {
+            match value_name.to_lowercase().as_str() {
+                "любой" => Some(0),
+                "неотрицательный" => Some(1),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn new_number_qualifiers(
     runtime: &mut Runtime,
     args: &[Value],
@@ -1441,7 +1458,14 @@ pub(crate) fn new_number_qualifiers(
         ) {
             continue;
         }
-        let number = qualifier_number_arg(&runtime.heap, arg, index)?;
+        let number = if index == 2 {
+            match enum_sign_value(&runtime.heap, arg) {
+                Some(value) => value,
+                None => qualifier_number_arg(&runtime.heap, arg, index)?,
+            }
+        } else {
+            qualifier_number_arg(&runtime.heap, arg, index)?
+        };
         match index {
             0 => digits = number.max(0) as u32,
             1 => fraction = number.max(0) as u32,
@@ -1667,20 +1691,32 @@ pub(crate) fn type_description_get_property(
 }
 
 pub(crate) fn number_qualifiers_get_property(
-    heap: &Heap,
+    runtime: &mut Runtime,
     id: ObjId,
     name: &str,
 ) -> Result<Option<Value>, RuntimeError> {
-    match heap.get(id)? {
-        HeapObject::NumberQualifiers(state) => match name.to_lowercase().as_str() {
-            "допустимыйзнак" => Ok(Some(Value::int(state.sign))),
-            "разрядность" => Ok(Some(Value::int(state.digits as i64))),
-            "разрядностьдробнойчасти" => Ok(Some(Value::int(state.fraction as i64))),
-            _ => Ok(None),
-        },
-        _ => Err(RuntimeError::InvalidOperand(
-            "Ожидались квалификаторы числа".to_string(),
-        )),
+    let (digits, fraction, sign) = match runtime.heap.get(id)? {
+        HeapObject::NumberQualifiers(state) => (state.digits, state.fraction, state.sign),
+        _ => {
+            return Err(RuntimeError::InvalidOperand(
+                "Ожидались квалификаторы числа".to_string(),
+            ))
+        }
+    };
+    match name.to_lowercase().as_str() {
+        "допустимыйзнак" => {
+            let value_name = if sign == 1 {
+                "Неотрицательный"
+            } else {
+                "Любой"
+            };
+            Ok(Some(
+                runtime.alloc_enum_value("ДопустимыйЗнак", value_name),
+            ))
+        }
+        "разрядность" => Ok(Some(Value::int(digits as i64))),
+        "разрядностьдробнойчасти" => Ok(Some(Value::int(fraction as i64))),
+        _ => Ok(None),
     }
 }
 

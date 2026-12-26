@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use crate::decimal::Decimal;
 use crate::error::RuntimeError;
@@ -60,6 +61,12 @@ pub struct StringQualifiersState {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DateQualifiersState {
     pub mode: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextWriterState {
+    pub path: PathBuf,
+    pub closed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -192,6 +199,10 @@ pub enum HeapObject {
     TreeRow(TreeRowState),
     TreeRows(TreeRowsState),
     XmlWriter,
+    EnumType { name: String, values: Vec<String> },
+    EnumValue { enum_name: String, value_name: String },
+    Reflector,
+    TextWriter(TextWriterState),
 }
 
 struct Slot {
@@ -516,6 +527,10 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::StringQualifiers(_)
         | HeapObject::DateQualifiers(_)
         | HeapObject::XmlWriter
+        | HeapObject::EnumType { .. }
+        | HeapObject::EnumValue { .. }
+        | HeapObject::Reflector
+        | HeapObject::TextWriter(_)
         | HeapObject::ScriptInstance { fields: None, .. } => {}
     }
 }

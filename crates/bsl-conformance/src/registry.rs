@@ -26,6 +26,8 @@ pub fn standard_registry() -> ContextRegistry {
         ("ЗаписьXML", &[][..]),
         ("ТаблицаЗначений", &[][..]),
         ("ДеревоЗначений", &[][..]),
+        ("Рефлектор", &["Reflector"][..]),
+        ("ЗаписьТекста", &["TextWriter"][..]),
     ] {
         registry.register_type(name, aliases, true);
     }
@@ -35,6 +37,8 @@ pub fn standard_registry() -> ContextRegistry {
         "НаправлениеСортировки",
         "Ожидаем",
         "ЧастиДаты",
+        "ДопустимыйЗнак",
+        "ПростоПеречисление",
     ] {
         registry.register_global_property(name, &[]);
     }
@@ -97,6 +101,10 @@ pub fn standard_registry() -> ContextRegistry {
     register("КодСимвола", &[], 1, 1);
     register("ТекущаяДата", &[], 0, 0);
     register("ТекущаяУниверсальнаяДатаВМиллисекундах", &[], 0, 0);
+    register("ПустаяСтрока", &[], 1, 0);
+    register("ПолучитьИмяВременногоФайла", &[], 0, 1);
+    register("УдалитьФайлы", &[], 1, 0);
+    register("ПодключитьВнешнююКомпоненту", &[], 1, 0);
 
     registry
 }

@@ -2,6 +2,7 @@ mod dynamic;
 mod eval;
 pub mod error;
 pub mod program;
+mod reflector;
 pub mod vm;
 
 pub use error::{TraceFrame, VmBuildError, VmError};

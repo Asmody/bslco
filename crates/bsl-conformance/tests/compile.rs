@@ -230,6 +230,8 @@ fn standard_registry_covers_m3_matrix() {
         ("КвалификаторыДаты", &[]),
         ("ЗаписьXML", &[]),
         ("ТаблицаЗначений", &[]),
+        ("Рефлектор", &["Reflector"]),
+        ("ЗаписьТекста", &["TextWriter"]),
     ];
     for (name, aliases) in types.iter().copied() {
         for candidate in std::iter::once(name).chain(aliases.iter().copied()) {
@@ -248,6 +250,8 @@ fn standard_registry_covers_m3_matrix() {
         "ЧастиДаты",
         "Символы",
         "Chars",
+        "ДопустимыйЗнак",
+        "ПростоПеречисление",
     ] {
         assert!(
             registry.find_global_property(name).is_some(),
@@ -298,6 +302,10 @@ fn standard_registry_covers_m3_matrix() {
         ("КодСимвола", &[], 1, 1),
         ("ТекущаяДата", &[], 0, 0),
         ("ТекущаяУниверсальнаяДатаВМиллисекундах", &[], 0, 0),
+        ("ПолучитьИмяВременногоФайла", &[], 0, 1),
+        ("УдалитьФайлы", &[], 1, 0),
+        ("ПодключитьВнешнююКомпоненту", &[], 1, 0),
+        ("ПустаяСтрока", &[], 1, 0),
     ];
     for (name, aliases, required, optional) in functions.iter().copied() {
         let function = registry

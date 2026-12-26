@@ -7,7 +7,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::collections;
 use crate::decimal::Decimal;
 use crate::error::RuntimeError;
-use crate::heap::{CallableValue, Heap, HeapObject, HostId, IteratorState, RefTarget};
+use crate::heap::{
+    CallableValue, Heap, HeapObject, HostId, IteratorState, RefTarget, TextWriterState,
+};
 use crate::ops;
 use crate::table;
 use crate::tree;
@@ -123,6 +125,22 @@ impl Runtime {
 
     pub fn alloc_module_ref(&mut self, module: u32) -> Value {
         let id = self.heap.alloc(HeapObject::ModuleRef(module));
+        Value::obj(id)
+    }
+
+    pub(crate) fn alloc_enum_type(&mut self, name: &str, values: &[&str]) -> Value {
+        let id = self.heap.alloc(HeapObject::EnumType {
+            name: name.to_string(),
+            values: values.iter().map(|value| value.to_string()).collect(),
+        });
+        Value::obj(id)
+    }
+
+    pub(crate) fn alloc_enum_value(&mut self, enum_name: &str, value_name: &str) -> Value {
+        let id = self.heap.alloc(HeapObject::EnumValue {
+            enum_name: enum_name.to_string(),
+            value_name: value_name.to_string(),
+        });
         Value::obj(id)
     }
 
@@ -249,6 +267,11 @@ impl Runtime {
         let symbols = Value::obj(symbols_id);
         self.set_named_global("Символы", symbols);
         self.set_named_global("Chars", symbols);
+        let allowed_sign = self.alloc_enum_type("ДопустимыйЗнак", &["Любой", "Неотрицательный"]);
+        self.set_named_global("допустимыйзнак", allowed_sign);
+        let simple_enum =
+            self.alloc_enum_type("ПростоПеречисление", &["Элемент1", "Элемент2"]);
+        self.set_named_global("простоперечисление", simple_enum);
     }
 
     pub fn host_roots(&self) -> Vec<Value> {
@@ -267,7 +290,7 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn deref_args(&mut self, args: &[Value]) -> Result<Vec<Value>, RuntimeError> {
+    pub fn deref_args(&mut self, args: &[Value]) -> Result<Vec<Value>, RuntimeError> {
         args.iter().map(|arg| self.deref_value(*arg)).collect()
     }
 
@@ -393,7 +416,7 @@ impl Runtime {
             }
             ObjectKind::NumberQualifiers => {
                 if let Some(value) =
-                    collections::number_qualifiers_get_property(&self.heap, object_id, name)?
+                    collections::number_qualifiers_get_property(self, object_id, name)?
                 {
                     Ok(value)
                 } else {
@@ -528,6 +551,45 @@ impl Runtime {
                     Err(RuntimeError::UnknownMember(name.to_string()))
                 }
             }
+            ObjectKind::EnumType => {
+                let key = name.to_lowercase();
+                let (enum_name, found) = match self.heap.get(object_id)? {
+                    HeapObject::EnumType {
+                        name: enum_name,
+                        values,
+                    } => {
+                        let found = values
+                            .iter()
+                            .find(|value| value.to_lowercase() == key)
+                            .cloned();
+                        (enum_name.clone(), found)
+                    }
+                    _ => {
+                        return Err(RuntimeError::InvalidOperand(
+                            "Ожидалось перечисление".to_string(),
+                        ))
+                    }
+                };
+                match found {
+                    Some(value_name) => Ok(self.alloc_enum_value(&enum_name, &value_name)),
+                    None => Err(RuntimeError::UnknownMember(name.to_string())),
+                }
+            }
+            ObjectKind::EnumValue => Err(RuntimeError::UnknownMember(name.to_string())),
+            ObjectKind::Reflector => {
+                if is_reflector_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::TextWriter => {
+                if is_text_writer_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
             ObjectKind::Host(host_id) => {
                 let found = {
                     let Runtime { heap, hosts, .. } = self;
@@ -606,6 +668,10 @@ impl Runtime {
             | ObjectKind::NumberQualifiers
             | ObjectKind::StringQualifiers
             | ObjectKind::DateQualifiers
+            | ObjectKind::EnumType
+            | ObjectKind::EnumValue
+            | ObjectKind::Reflector
+            | ObjectKind::TextWriter
             | ObjectKind::Array
             | ObjectKind::FixedArray
             | ObjectKind::Map
@@ -687,6 +753,10 @@ impl Runtime {
                     | ObjectKind::NumberQualifiers
                     | ObjectKind::StringQualifiers
                     | ObjectKind::DateQualifiers
+                    | ObjectKind::EnumType
+                    | ObjectKind::EnumValue
+                    | ObjectKind::Reflector
+                    | ObjectKind::TextWriter
                     | ObjectKind::JsonReader
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
@@ -763,6 +833,10 @@ impl Runtime {
                     | ObjectKind::NumberQualifiers
                     | ObjectKind::StringQualifiers
                     | ObjectKind::DateQualifiers
+                    | ObjectKind::EnumType
+                    | ObjectKind::EnumValue
+                    | ObjectKind::Reflector
+                    | ObjectKind::TextWriter
                     | ObjectKind::JsonReader
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
@@ -846,6 +920,9 @@ impl Runtime {
             }
             ObjectKind::TreeRow => tree::call_tree_row_method(self, object_id, name, args),
             ObjectKind::TreeRows => tree::call_tree_rows_method(self, object_id, name, args),
+            ObjectKind::TextWriter => {
+                call_text_writer_method(self, object_id, name, args)
+            }
             ObjectKind::Host(host_id) => {
                 let deref_args = self.deref_args(args)?;
                 let (result, spawned) = {
@@ -867,6 +944,9 @@ impl Runtime {
             | ObjectKind::NumberQualifiers
             | ObjectKind::StringQualifiers
             | ObjectKind::DateQualifiers
+            | ObjectKind::EnumType
+            | ObjectKind::EnumValue
+            | ObjectKind::Reflector
             | ObjectKind::Other => Err(RuntimeError::UnknownMethod(name.to_string())),
         }
     }
@@ -1098,8 +1178,161 @@ impl Runtime {
                 let millis = base_millis.saturating_add(start.elapsed().as_millis() as i64);
                 Ok(Value::int(millis))
             }
+            "пустаястрока" => {
+                let arg = single_builtin_arg(name, &args)?;
+                match arg.tag() {
+                    ValueTag::Str => {
+                        let text = ops::decode_string(&self.heap, arg)?;
+                        Ok(Value::bool(text.trim().is_empty()))
+                    }
+                    ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => {
+                        Ok(Value::bool(true))
+                    }
+                    _ => Err(RuntimeError::TypeMismatch {
+                        expected: "Строка",
+                        actual: ops::type_name(&self.heap, arg),
+                    }),
+                }
+            }
+            "получитьимявременногофайла" => self.builtin_temp_file_name(name, &args),
+            "удалитьфайлы" => self.builtin_delete_files(name, &args),
+            "подключитьвнешнююкомпоненту" => {
+                self.builtin_connect_component(name, &args)
+            }
             _ => Err(RuntimeError::UnknownMethod(name.to_string())),
         }
+    }
+
+    fn builtin_temp_file_name(
+        &mut self,
+        _name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if args.len() > 1 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "от 0 до 1 аргументов",
+                actual: args.len().to_string(),
+            });
+        }
+        let extension = match args.first().copied() {
+            None => String::new(),
+            Some(value)
+                if matches!(
+                    value.tag(),
+                    ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+                ) =>
+            {
+                String::new()
+            }
+            Some(value) if value.tag() == ValueTag::Str => {
+                let raw = ops::decode_string(&self.heap, value)?;
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    String::new()
+                } else if trimmed.starts_with('.') {
+                    trimmed.to_string()
+                } else {
+                    format!(".{trimmed}")
+                }
+            }
+            Some(value) => {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "Строка",
+                    actual: ops::type_name(&self.heap, value),
+                })
+            }
+        };
+        static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(1);
+        let sequence = NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed);
+        let file_name = format!("bslc_{}_{}{}", std::process::id(), sequence, extension);
+        let path = std::env::temp_dir().join(file_name);
+        Ok(self.alloc_string(&path.to_string_lossy()))
+    }
+
+    fn builtin_delete_files(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 1 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "1 аргумент",
+                actual: args.len().to_string(),
+            });
+        }
+        let arg = args[0];
+        if arg.tag() != ValueTag::Str {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Строка",
+                actual: ops::type_name(&self.heap, arg),
+            });
+        }
+        let text = ops::decode_string(&self.heap, arg)?;
+        let path = Path::new(&text);
+        let removal = match std::fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                if metadata.is_dir() {
+                    std::fs::remove_dir_all(path)
+                } else {
+                    std::fs::remove_file(path)
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        };
+        match removal {
+            Ok(()) => Ok(Value::undefined()),
+            Err(error) => Err(RuntimeError::Bsl(format!(
+                "Ошибка удаления файла '{text}': {error}"
+            ))),
+        }
+    }
+
+    fn builtin_connect_component(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 1 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "1 аргумент",
+                actual: args.len().to_string(),
+            });
+        }
+        Ok(Value::undefined())
+    }
+
+    fn new_text_writer_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::Bsl(
+                "Недостаточно фактических параметров: не указан путь файла".to_string(),
+            ));
+        }
+        let arg = args[0];
+        if arg.tag() != ValueTag::Str {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Строка",
+                actual: ops::type_name(&self.heap, arg),
+            });
+        }
+        let source = ops::decode_string(&self.heap, arg)?;
+        let path = PathBuf::from(&source);
+        if let Err(error) = std::fs::File::create(&path) {
+            return Err(RuntimeError::Bsl(format!(
+                "Ошибка создания файла '{source}': {error}"
+            )));
+        }
+        let id = self.heap.alloc(HeapObject::TextWriter(TextWriterState {
+            path,
+            closed: false,
+        }));
+        Ok(Value::obj(id))
     }
 
     fn error_description_text(&self, value: Value) -> Result<String, RuntimeError> {
@@ -1193,7 +1426,7 @@ impl Runtime {
                         }
                         ObjectKind::NumberQualifiers => {
                             collections::number_qualifiers_get_property(
-                                &self.heap,
+                                self,
                                 object_id,
                                 &name,
                             )?
@@ -1285,6 +1518,10 @@ impl Runtime {
                             "Чтение свойства внешнего объекта по ссылке не поддерживается"
                                 .to_string(),
                         )),
+                        ObjectKind::EnumType
+                        | ObjectKind::EnumValue
+                        | ObjectKind::Reflector
+                        | ObjectKind::TextWriter => self.member_get(object, &name),
                         ObjectKind::Array
                         | ObjectKind::FixedArray
                         | ObjectKind::Map
@@ -1365,6 +1602,10 @@ impl Runtime {
                         | ObjectKind::NumberQualifiers
                         | ObjectKind::StringQualifiers
                         | ObjectKind::DateQualifiers
+                        | ObjectKind::EnumType
+                        | ObjectKind::EnumValue
+                        | ObjectKind::Reflector
+                        | ObjectKind::TextWriter
                         | ObjectKind::JsonReader
                         | ObjectKind::Host(_)
                         | ObjectKind::Other => {
@@ -1466,6 +1707,11 @@ impl Runtime {
                 let id = self.heap.alloc(HeapObject::XmlWriter);
                 Ok(Value::obj(id))
             }
+            "рефлектор" | "reflector" => {
+                let id = self.heap.alloc(HeapObject::Reflector);
+                Ok(Value::obj(id))
+            }
+            "записьтекста" | "textwriter" => self.new_text_writer_object(&args),
             "таблицазначений" | "valuetable" => Ok(table::new_value_table(self)),
             "деревозначений" | "valuetree" => Ok(tree::new_value_tree(self)),
             "файл" | "file" => self.new_file_object(&args),
@@ -1791,6 +2037,10 @@ impl Runtime {
                     | HeapObject::TreeColumn(_)
                     | HeapObject::TreeRow(_)
                     | HeapObject::XmlWriter
+                    | HeapObject::EnumType { .. }
+                    | HeapObject::EnumValue { .. }
+                    | HeapObject::Reflector
+                    | HeapObject::TextWriter(_)
                     | HeapObject::ScriptInstance { .. } => {
                         return Err(RuntimeError::Unsupported(format!(
                             "Итератор не поддерживается для типа {}",
@@ -1855,6 +2105,13 @@ impl Runtime {
             .ok_or_else(|| RuntimeError::UnknownMember(name.to_string()))
     }
 
+    pub fn is_reflector(&self, value: Value) -> bool {
+        let Some(id) = value.as_obj() else {
+            return false;
+        };
+        matches!(self.heap.get(id), Ok(HeapObject::Reflector))
+    }
+
     fn iterator_id(&self, iterator: Value) -> Result<ObjId, RuntimeError> {
         if iterator.tag() != ValueTag::Obj {
             return Err(RuntimeError::TypeMismatch {
@@ -1893,6 +2150,91 @@ impl Runtime {
     }
 }
 
+fn is_reflector_method(name: &str) -> bool {
+    matches!(
+        name.to_lowercase().as_str(),
+        "получитьтаблицуметодов" | "получитьтаблицусвойств"
+    )
+}
+
+fn is_text_writer_method(name: &str) -> bool {
+    matches!(
+        name.to_lowercase().as_str(),
+        "записать" | "write" | "закрыть" | "close"
+    )
+}
+
+fn call_text_writer_method(
+    runtime: &mut Runtime,
+    id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let args = runtime.deref_args(args)?;
+    match name.to_lowercase().as_str() {
+        "записать" | "write" => {
+            if args.is_empty() {
+                return Err(RuntimeError::InsufficientArguments(name.to_string()));
+            }
+            if args.len() > 1 {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "1 аргумент",
+                    actual: args.len().to_string(),
+                });
+            }
+            let (path, closed) = match runtime.heap.get(id)? {
+                HeapObject::TextWriter(state) => (state.path.clone(), state.closed),
+                _ => {
+                    return Err(RuntimeError::InvalidOperand(
+                        "Ожидался объект ЗаписьТекста".to_string(),
+                    ))
+                }
+            };
+            if closed {
+                return Err(RuntimeError::Bsl(
+                    "Запись в файл невозможна: файл закрыт".to_string(),
+                ));
+            }
+            let text = ops::value_to_string(&runtime.heap, args[0])?;
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .map_err(|error| {
+                    RuntimeError::Bsl(format!(
+                        "Ошибка открытия файла '{}': {error}",
+                        path.display()
+                    ))
+                })?;
+            std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|error| {
+                RuntimeError::Bsl(format!(
+                    "Ошибка записи в файл '{}': {error}",
+                    path.display()
+                ))
+            })?;
+            Ok(Value::undefined())
+        }
+        "закрыть" | "close" => {
+            if !args.is_empty() {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "0 аргументов",
+                    actual: args.len().to_string(),
+                });
+            }
+            match runtime.heap.get_mut(id)? {
+                HeapObject::TextWriter(state) => state.closed = true,
+                _ => {
+                    return Err(RuntimeError::InvalidOperand(
+                        "Ожидался объект ЗаписьТекста".to_string(),
+                    ))
+                }
+            }
+            Ok(Value::undefined())
+        }
+        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ObjectKind {
     Array,
@@ -1919,6 +2261,10 @@ enum ObjectKind {
     NumberQualifiers,
     StringQualifiers,
     DateQualifiers,
+    EnumType,
+    EnumValue,
+    Reflector,
+    TextWriter,
     Host(HostId),
     Other,
 }
@@ -1949,6 +2295,10 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::NumberQualifiers(_) => ObjectKind::NumberQualifiers,
         HeapObject::StringQualifiers(_) => ObjectKind::StringQualifiers,
         HeapObject::DateQualifiers(_) => ObjectKind::DateQualifiers,
+        HeapObject::EnumType { .. } => ObjectKind::EnumType,
+        HeapObject::EnumValue { .. } => ObjectKind::EnumValue,
+        HeapObject::Reflector => ObjectKind::Reflector,
+        HeapObject::TextWriter(_) => ObjectKind::TextWriter,
         HeapObject::Host { id, .. } => ObjectKind::Host(*id),
         HeapObject::Decimal(_)
         | HeapObject::String(_)

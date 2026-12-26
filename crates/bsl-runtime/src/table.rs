@@ -241,9 +241,12 @@ fn is_type_description(heap: &Heap, value: Value) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn validate_type_desc(runtime: &Runtime, value: Value) -> Result<Value, RuntimeError> {
-    if matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null) {
-        return Ok(Value::undefined());
+pub(crate) fn validate_type_desc(runtime: &mut Runtime, value: Value) -> Result<Value, RuntimeError> {
+    if matches!(
+        value.tag(),
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+    ) {
+        return crate::collections::new_type_description(runtime, &[]);
     }
     if value.tag() != ValueTag::Obj || !is_type_description(&runtime.heap, value) {
         return Err(invalid_argument_type_error());
@@ -2178,7 +2181,7 @@ pub(crate) fn call_table_columns_method(
             let type_desc = if let Some(arg) = args.get(1).copied() {
                 validate_type_desc(runtime, arg)?
             } else {
-                Value::undefined()
+                validate_type_desc(runtime, Value::undefined())?
             };
             let default = default_cell(runtime, type_desc)?;
             let column = alloc_column(runtime, table_id, &column_name, type_desc, 0);
@@ -2221,7 +2224,7 @@ pub(crate) fn call_table_columns_method(
             let type_desc = if let Some(arg) = args.get(2).copied() {
                 validate_type_desc(runtime, arg)?
             } else {
-                Value::undefined()
+                validate_type_desc(runtime, Value::undefined())?
             };
             let default = default_cell(runtime, type_desc)?;
             let column = alloc_column(runtime, table_id, &column_name, type_desc, 0);

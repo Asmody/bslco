@@ -2202,6 +2202,8 @@ impl Vm {
             DynamicCall::BoundMethod { receiver, name } => {
                 if self.is_script_instance(receiver) {
                     self.call_instance_method_by_name(receiver, &name, args, true)
+                } else if self.runtime.is_reflector(receiver) {
+                    crate::reflector::call_reflector_method(self, frame_index, &name, args)
                 } else {
                     if name.to_lowercase() == "сортировать" {
                         self.prepare_sort_presentations(receiver, args)?;
@@ -2607,12 +2609,12 @@ pub(crate) fn runtime_unary_op(op: UnaryOp) -> UnOp {
     }
 }
 
-enum DateLiteral {
+pub(crate) enum DateLiteral {
     Empty,
     Date(i64),
 }
 
-fn parse_date_literal(raw: &str) -> Result<DateLiteral, String> {
+pub(crate) fn parse_date_literal(raw: &str) -> Result<DateLiteral, String> {
     let trimmed = raw.trim();
     let inner = if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
         &trimmed[1..trimmed.len() - 1]
