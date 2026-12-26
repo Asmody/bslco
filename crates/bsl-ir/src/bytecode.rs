@@ -288,6 +288,17 @@ impl BytecodeModule {
                         format!("Param {} references missing slot {} in {}", param.name, param.slot, function.name),
                     ));
                 }
+                if let Some(thunk) = param.default_thunk {
+                    if thunk as usize >= self.functions.len() {
+                        errors.push(BytecodeValidationError::new(
+                            "bytecode.bad_thunk",
+                            format!(
+                                "Param {} references missing thunk {} in {}",
+                                param.name, thunk, function.name
+                            ),
+                        ));
+                    }
+                }
             }
             let mut last_end = 0u32;
             for handler in &function.handlers {

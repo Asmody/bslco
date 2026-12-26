@@ -95,6 +95,20 @@ fn validation_rejects_bad_registers_constants_pcs_and_handlers() {
 }
 
 #[test]
+fn validation_rejects_bad_default_thunk() {
+    let module = encoded("Функция Ф(Х)\n Возврат Х;\n КонецФункции");
+    assert_eq!(module.functions.len(), 2);
+
+    let mut bad_thunk = module.clone();
+    let f = bad_thunk.functions.iter_mut().find(|f| f.name == "Ф").unwrap();
+    f.params[0].default_thunk = Some(99);
+    let errors = bad_thunk.validate().unwrap_err();
+    assert!(errors.iter().any(|e| e.code == "bytecode.bad_thunk"), "{errors:?}");
+
+    assert_eq!(module.validate(), Ok(()));
+}
+
+#[test]
 fn encode_rejects_invalid_air() {
     let mut module = air("Функция Ф(Х)\n Возврат Х;\n КонецФункции");
     let f = module.functions.iter_mut().find(|f| f.name == "Ф").unwrap();

@@ -183,6 +183,14 @@ fn validator_accepts_try_and_cleanup_handler_blocks() {
 }
 
 #[test]
+fn validator_rejects_bad_default_thunk() {
+    let mut module = valid_module();
+    module.functions[0].params[0].default_thunk = Some(99);
+    let errors = module.validate().unwrap_err();
+    assert!(errors.iter().any(|e| e.code == "air.bad_thunk"), "{errors:?}");
+}
+
+#[test]
 fn validator_checks_ref_operations_ids_and_slots() {
     let mut module = valid_module();
     module.functions[0].blocks[0].ops[0].instr = AirInstr::RefMakeSlot { dest: 0, slot: SlotRef::Local(7) };

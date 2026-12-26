@@ -36,6 +36,17 @@ impl AirModule {
                         format!("Param {} of {} references missing slot {}", slot_index, function.name, param.slot),
                     ));
                 }
+                if let Some(thunk) = param.default_thunk {
+                    if thunk as usize >= self.functions.len() {
+                        errors.push(AirValidationError::new(
+                            "air.bad_thunk",
+                            format!(
+                                "Param {} of {} references missing thunk {}",
+                                param.name, function.name, thunk
+                            ),
+                        ));
+                    }
+                }
             }
             for (block_index, block) in function.blocks.iter().enumerate() {
                 if block.id as usize != block_index {
