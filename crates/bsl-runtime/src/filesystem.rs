@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
@@ -31,6 +31,38 @@ pub(crate) fn os_path(raw: &str) -> std::path::PathBuf {
         }
     }
     std::path::PathBuf::from(source)
+}
+
+/// Normalizes a path spelling for the per-runtime file lock registry using
+/// the same OS path mapping as filesystem access, plus lexical cleanup of
+/// separators and `.`/`..` components. Windows keys are case-folded because
+/// its filesystem is case-insensitive.
+pub(crate) fn normalize_lock_key(raw: &str) -> String {
+    let path = os_path(raw);
+    let mut normalized = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let can_pop = matches!(
+                    normalized.components().next_back(),
+                    Some(Component::Normal(_))
+                );
+                if can_pop {
+                    normalized.pop();
+                } else {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            _ => normalized.push(component.as_os_str()),
+        }
+    }
+    let key = normalized.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        key.to_lowercase()
+    } else {
+        key
+    }
 }
 
 fn is_separator(character: char) -> bool {
@@ -402,14 +434,15 @@ impl FileLocks {
         kind: FileLockKind,
     ) -> Result<(), RuntimeError> {
         self.prune_stale(heap);
-        let key = sanitize_path(path);
+        let source = sanitize_path(path);
+        let key = normalize_lock_key(&source);
         if let Some(existing) = self.entries.get(&key) {
             if existing
                 .iter()
                 .any(|entry| entry.owner != owner && lock_conflicts(entry.kind, kind))
             {
                 return Err(RuntimeError::Bsl(format!(
-                    "Файл '{key}' уже открыт другим объектом"
+                    "Файл '{source}' уже открыт другим объектом"
                 )));
             }
         }

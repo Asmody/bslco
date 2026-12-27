@@ -215,7 +215,7 @@ fn file_writer_encodings_bom_and_append_exception() {
 
     // Windows-1251 special range and Cyrillic table round-trip.
     let special_path = write_file(&dir, "cp1251_special.txt", b"");
-    let writer = new_m!(rt, 
+    let writer = new_m!(rt,
             "ЗаписьТекста",
             &[s(&mut rt, &special_path), s(&mut rt, "windows-1251")],
         )
@@ -232,7 +232,7 @@ fn file_writer_encodings_bom_and_append_exception() {
     // UTF8NoBOM enum writes 12 UTF-8 bytes without BOM.
     let nobom_path = write_file(&dir, "nobom.txt", b"");
     let utf8_nobom = encoding_member(&mut rt, "UTF8NoBOM");
-    let writer = new_m!(rt, 
+    let writer = new_m!(rt,
             "ЗаписьТекста",
             &[s(&mut rt, &nobom_path), utf8_nobom],
         )
@@ -255,7 +255,7 @@ fn file_writer_encodings_bom_and_append_exception() {
 
     let utf8_enum_path = write_file(&dir, "utf8_enum.txt", b"");
     let utf8_enum = encoding_member(&mut rt, "UTF8");
-    let writer = new_m!(rt, 
+    let writer = new_m!(rt,
             "ЗаписьТекста",
             &[s(&mut rt, &utf8_enum_path), utf8_enum],
         )
@@ -275,7 +275,7 @@ fn file_writer_encodings_bom_and_append_exception() {
     let writer = new_m!(rt, "ЗаписьТекста", &[s(&mut rt, &append_path), ansi])
         .expect("empty ANSI writer");
     close(&mut rt, writer);
-    let writer = new_m!(rt, 
+    let writer = new_m!(rt,
             "ЗаписьТекста",
             &[
                 s(&mut rt, &append_path),
@@ -293,7 +293,7 @@ fn file_writer_encodings_bom_and_append_exception() {
 
     let append_enum_path = write_file(&dir, "append_enum.txt", b"");
     let utf8_enum = encoding_member(&mut rt, "UTF8");
-    let writer = new_m!(rt, 
+    let writer = new_m!(rt,
             "ЗаписьТекста",
             &[
                 s(&mut rt, &append_enum_path),
@@ -311,7 +311,7 @@ fn file_writer_encodings_bom_and_append_exception() {
 
     // Append preserves existing bytes and does not add BOM.
     let existing_path = write_file(&dir, "append_existing.txt", b"abc");
-    let writer = new_m!(rt, 
+    let writer = new_m!(rt,
             "ЗаписьТекста",
             &[
                 s(&mut rt, &existing_path),
@@ -331,7 +331,7 @@ fn file_writer_encodings_bom_and_append_exception() {
     // Append=false truncates existing content.
     let truncate_path = write_file(&dir, "truncate.txt", b"old content");
     let utf8_nobom = encoding_member(&mut rt, "UTF8NoBOM");
-    let writer = new_m!(rt, 
+    let writer = new_m!(rt,
             "ЗаписьТекста",
             &[s(&mut rt, &truncate_path), utf8_nobom],
         )
@@ -354,7 +354,7 @@ fn writer_translates_only_lf_and_applies_line_delimiter() {
     // File arg5 EOL replacement "/" replaces only LF, preserving CR.
     let replacement_path = write_file(&dir, "replacement.txt", b"");
     let utf8_nobom = encoding_member(&mut rt, "UTF8NoBOM");
-    let writer = new_m!(rt, 
+    let writer = new_m!(rt,
             "ЗаписьТекста",
             &[
                 s(&mut rt, &replacement_path),
@@ -374,7 +374,7 @@ fn writer_translates_only_lf_and_applies_line_delimiter() {
     // ЗаписатьСтроку through the same translation.
     let line_path = write_file(&dir, "line_delimiter.txt", b"");
     let utf8_nobom = encoding_member(&mut rt, "UTF8NoBOM");
-    let writer = new_m!(rt, 
+    let writer = new_m!(rt,
             "ЗаписьТекста",
             &[
                 s(&mut rt, &line_path),
@@ -407,7 +407,7 @@ fn writer_translates_only_lf_and_applies_line_delimiter() {
     // Stream arg4 is the EOL replacement; arg5 is writeBom.
     let stream = new_m!(rt, "ПотокВПамяти", &[]).unwrap();
     let utf8_nobom = encoding_member(&mut rt, "UTF8NoBOM");
-    let writer = new_m!(rt, 
+    let writer = new_m!(rt,
             "ЗаписьТекста",
             &[
                 stream,
@@ -423,7 +423,7 @@ fn writer_translates_only_lf_and_applies_line_delimiter() {
     assert_eq!(stream_bytes(&rt, stream), b"a/b\r/c");
 
     let stream = new_m!(rt, "ПотокВПамяти", &[]).unwrap();
-    let writer = new_m!(rt, 
+    let writer = new_m!(rt,
             "ЗаписьТекста",
             &[stream, omitted, s(&mut rt, "-"), s(&mut rt, "/")],
         )
@@ -481,7 +481,7 @@ fn writer_separator_round_trips_for_file_and_stream() {
         let file_path = dir.join(format!("sep_{label}.txt"));
         let file_text = file_path.to_string_lossy().to_string();
         let writer = new_m!(rt, "ЗаписьТекста", &[]).unwrap();
-        call_m!(rt, 
+        call_m!(rt,
             writer,
             "Открыть",
             &[
@@ -498,7 +498,7 @@ fn writer_separator_round_trips_for_file_and_stream() {
         close(&mut rt, writer);
 
         let reader = reader_m!(rt, &[]);
-        call_m!(rt, 
+        call_m!(rt,
             reader,
             "Открыть",
             &[
@@ -520,7 +520,7 @@ fn writer_separator_round_trips_for_file_and_stream() {
         // Stream target: (stream, "UTF-8", LF, eolReplacement).
         let stream = new_m!(rt, "ПотокВПамяти", &[]).unwrap();
         let writer = new_m!(rt, "ЗаписьТекста", &[]).unwrap();
-        call_m!(rt, 
+        call_m!(rt,
             writer,
             "Открыть",
             &[
@@ -537,7 +537,7 @@ fn writer_separator_round_trips_for_file_and_stream() {
         close(&mut rt, writer);
 
         let reader = reader_m!(rt, &[]);
-        call_m!(rt, 
+        call_m!(rt,
             reader,
             "Открыть",
             &[
@@ -602,7 +602,7 @@ fn stream_writer_encoding_bom_defaults_and_close_keeps_stream_open() {
     // windows-1251 stream writer produces 6 bytes for "Привет" and reads back
     // with the same encoding.
     let stream = new_m!(rt, "ПотокВПамяти", &[]).unwrap();
-    let writer = new_m!(rt, 
+    let writer = new_m!(rt,
             "ЗаписьТекста",
             &[stream, s(&mut rt, "windows-1251")],
         )
@@ -624,7 +624,7 @@ fn stream_writer_encoding_bom_defaults_and_close_keeps_stream_open() {
     // Arg5 writeBom = true on stream: 15 bytes for "Привет"; default reader
     // strips the BOM.
     let stream = new_m!(rt, "ПотокВПамяти", &[]).unwrap();
-    let writer = new_m!(rt, 
+    let writer = new_m!(rt,
             "ЗаписьТекста",
             &[
                 stream,
@@ -656,7 +656,7 @@ fn stream_writer_encoding_bom_defaults_and_close_keeps_stream_open() {
     assert_eq!(stream_bytes(&rt, stream), utf8_privet());
 
     let stream = new_m!(rt, "ПотокВПамяти", &[]).unwrap();
-    let writer = new_m!(rt, 
+    let writer = new_m!(rt,
             "ЗаписьТекста",
             &[
                 stream,
@@ -703,7 +703,7 @@ fn writer_closed_and_read_only_stream_errors_are_exact() {
         "Ошибка обращения к закрытому потоку"
     );
 
-    let closed_bom_writer = new_m!(rt, 
+    let closed_bom_writer = new_m!(rt,
             "ЗаписьТекста",
             &[
                 stream,
@@ -715,7 +715,7 @@ fn writer_closed_and_read_only_stream_errors_are_exact() {
         )
         .expect("writeBom constructor on closed stream succeeds");
     assert_eq!(
-        err_text(call_m!(rt, 
+        err_text(call_m!(rt,
             closed_bom_writer,
             "Записать",
             &[s(&mut rt, "Привет")]
@@ -924,6 +924,122 @@ fn writer_reopens_between_file_and_stream_in_both_directions() {
     close(&mut rt, writer);
     assert_eq!(fs::read(&first_path).unwrap(), bom_prefixed(b"one"));
     assert_eq!(fs::read(&second_path).unwrap(), bom_prefixed(b"two"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn file_writer_bom_at_open_and_close_without_writes() {
+    let mut rt = Runtime::new();
+    rt.install_standard_globals();
+    let dir = temp_dir("bom_at_open");
+
+    // The default file constructor truncates on open and writes the UTF-8 BOM
+    // immediately; closing without writes keeps only that BOM.
+    let default_text = write_file(&dir, "default_bom.txt", b"old");
+    let default_path = dir.join("default_bom.txt");
+    let writer = new_m!(rt, "ЗаписьТекста", &[s(&mut rt, &default_text)])
+        .expect("default file writer");
+    assert_eq!(
+        fs::read(&default_path).unwrap(),
+        UTF8_BOM.to_vec(),
+        "default file writer writes BOM at open before any Записать"
+    );
+    close(&mut rt, writer);
+    assert_eq!(fs::read(&default_path).unwrap(), UTF8_BOM.to_vec());
+
+    // UTF8NoBOM also truncates at open; closing without writes leaves it empty.
+    let nobom_text = write_file(&dir, "nobom_open.txt", b"old");
+    let nobom_path = dir.join("nobom_open.txt");
+    let utf8_nobom = encoding_member(&mut rt, "UTF8NoBOM");
+    let writer = new_m!(
+        rt,
+        "ЗаписьТекста",
+        &[s(&mut rt, &nobom_text), utf8_nobom]
+    )
+    .expect("UTF8NoBOM file writer");
+    assert_eq!(fs::read(&nobom_path).unwrap(), b"");
+    close(&mut rt, writer);
+    assert_eq!(fs::read(&nobom_path).unwrap(), b"");
+
+    // Append mode preserves existing bytes when closed without writes.
+    let append_text = write_file(&dir, "append_open.txt", b"old");
+    let append_path = dir.join("append_open.txt");
+    let writer = new_m!(
+        rt,
+        "ЗаписьТекста",
+        &[
+            s(&mut rt, &append_text),
+            s(&mut rt, "UTF-8"),
+            Value::omitted(),
+            Value::bool(true),
+        ]
+    )
+    .expect("append file writer");
+    assert_eq!(fs::read(&append_path).unwrap(), b"old");
+    close(&mut rt, writer);
+    assert_eq!(fs::read(&append_path).unwrap(), b"old");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn writer_failed_open_releases_previous_file_lock_and_marks_unopened() {
+    let mut rt = Runtime::new();
+    rt.install_standard_globals();
+    let dir = temp_dir("failed_open_lock");
+    let omitted = Value::omitted();
+
+    let first_text = write_file(&dir, "first.txt", b"");
+    let writer = new_m!(rt, "ЗаписьТекста", &[s(&mut rt, &first_text)])
+        .expect("writer on file A");
+    call_m!(rt, writer, "Записать", &[s(&mut rt, "data")])
+        .unwrap();
+    let first_value = s(&mut rt, &first_text);
+    assert!(
+        new_m!(rt, "ЧтениеТекста", &[first_value]).is_err(),
+        "writer lock must block exclusive reader before failed open"
+    );
+
+    // A path inside a missing directory fails after the writer releases its
+    // previous target and marks itself closed.
+    let invalid_text = dir
+        .join("missing")
+        .join("target.txt")
+        .to_string_lossy()
+        .to_string();
+    assert!(
+        call_m!(rt, writer, "Открыть", &[s(&mut rt, &invalid_text)]).is_err(),
+        "invalid target must fail"
+    );
+
+    // The old lock on file A is released, so an exclusive reader can open it.
+    let first_value = s(&mut rt, &first_text);
+    let reader = new_m!(
+        rt,
+        "ЧтениеТекста",
+        &[
+            first_value,
+            omitted,
+            omitted,
+            omitted,
+            Value::bool(true),
+        ]
+    )
+    .expect("exclusive reader opens file A after failed writer open");
+    assert_eq!(
+        read_all(&mut rt, reader),
+        Some("data".to_string()),
+        "file A retains its written content"
+    );
+    close(&mut rt, reader);
+
+    // The failed open leaves the writer unopened.
+    assert_eq!(
+        err_text(call_m!(rt, writer, "Записать", &[s(&mut rt, "x")])),
+        "Файл не открыт"
+    );
+    close(&mut rt, writer);
 
     let _ = fs::remove_dir_all(&dir);
 }

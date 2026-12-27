@@ -362,7 +362,7 @@ fn standard_registry_covers_m3_matrix() {
 
 #[test]
 fn standard_registry_accepts_stream_and_encoding_members_in_source() {
-    let script = r#"Процедура Тест() 
+    let script = r#"Процедура Тест()
     Кодировка = КодировкаТекста.UTF8;
     Позиция = ПозицияВПотоке.Начало;
     Поток = Новый ПотокВПамяти;

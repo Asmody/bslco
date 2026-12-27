@@ -86,15 +86,15 @@ impl Drop for CurrentDirRestore {
 }
 
 fn run_test_file_inner(path: &Path, gc_stress: bool) -> Result<TestReport, RunError> {
+    let _cwd_guard_lock = RUN_TEST_CWD_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let canonical_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let module_name = canonical_path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("")
         .to_string();
-    let _cwd_guard_lock = RUN_TEST_CWD_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let previous_dir = std::env::current_dir().ok();
     let _cwd_restore = CurrentDirRestore {
         previous: previous_dir,

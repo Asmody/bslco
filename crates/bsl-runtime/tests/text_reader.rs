@@ -571,6 +571,72 @@ fn reader_locks_block_exclusive_allow_shared_release_on_close_and_reopen() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn file_locks_normalize_equivalent_path_spellings() {
+    let mut rt = Runtime::new();
+    rt.install_standard_globals();
+    let dir = temp_dir("lock_keys");
+    let path = dir.join("same.txt");
+    fs::write(&path, b"data").unwrap();
+    let base = path.to_string_lossy().to_string();
+    let nested = dir.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    let alternate = dir
+        .join(".")
+        .join("nested")
+        .join("..")
+        .join("same.txt")
+        .to_string_lossy()
+        .to_string();
+    assert_ne!(base, alternate);
+
+    let omitted = Value::omitted();
+    let base_value = s(&mut rt, &base);
+    let exclusive = new_reader(&mut rt, &[base_value]).expect("exclusive reader on base path");
+    let alternate_value = s(&mut rt, &alternate);
+    assert!(
+        new_reader(
+            &mut rt,
+            &[alternate_value, omitted, omitted, omitted, Value::bool(true)]
+        )
+        .is_err(),
+        "equivalent path spelling must see the exclusive reader lock"
+    );
+    let alternate_value = s(&mut rt, &alternate);
+    assert!(
+        rt.new_object("ЗаписьТекста", &[alternate_value]).is_err(),
+        "equivalent path spelling must see the writer conflict"
+    );
+    close_reader(&mut rt, exclusive);
+
+    let alternate_value = s(&mut rt, &alternate);
+    let writer = rt
+        .new_object("ЗаписьТекста", &[alternate_value])
+        .expect("normalized key released with the reader");
+    rt.call_method(writer, "Закрыть", &[]).unwrap();
+
+    #[cfg(windows)]
+    {
+        let upper = base.to_uppercase();
+        let upper_value = s(&mut rt, &upper);
+        let exclusive =
+            new_reader(&mut rt, &[upper_value]).expect("exclusive reader on uppercase path");
+        let alternate_value = s(&mut rt, &alternate);
+        assert!(
+            new_reader(
+                &mut rt,
+                &[alternate_value, omitted, omitted, omitted, Value::bool(true)]
+            )
+            .is_err(),
+            "case-variant path must see the exclusive reader lock on Windows"
+        );
+        close_reader(&mut rt, exclusive);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn writer_separator_argument_and_reader_roundtrip_defaults() {
     let mut rt = Runtime::new();
