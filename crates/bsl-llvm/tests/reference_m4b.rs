@@ -87,8 +87,8 @@ fn require_build_support() -> bool {
     }
 }
 
-/// Fixed static reference target table: 22 files, 250 tests on Windows /
-/// 247 on Linux (`formatting.os` has 16 Windows / 13 Linux tests).
+/// Fixed static reference target table: 26 files, 297 tests on Windows /
+/// 294 on Linux (`formatting.os` has 16 Windows / 13 Linux tests).
 fn static_reference_targets() -> Vec<(&'static str, usize)> {
     let formatting = if cfg!(windows) { 16 } else { 13 };
     vec![
@@ -114,6 +114,10 @@ fn static_reference_targets() -> Vec<(&'static str, usize)> {
         ("null-character-handling.os", 3),
         ("text-read.os", 11),
         ("symbols.os", 4),
+        ("date-behavior.os", 20),
+        ("math.os", 1),
+        ("regex.os", 10),
+        ("text-document.os", 16),
     ]
 }
 
@@ -404,8 +408,8 @@ fn static_reference_tests_pass_on_vm_and_aot_with_parity_and_gc_stress() {
             .expect("BSLC_REFERENCE_TESTS must point at the OneScript tests directory"),
     );
     let targets = static_reference_targets();
-    assert_eq!(targets.len(), 22, "static reference target table must list 22 files");
-    let expected_total = if cfg!(windows) { 250 } else { 247 };
+    assert_eq!(targets.len(), 26, "static reference target table must list 26 files");
+    let expected_total = if cfg!(windows) { 297 } else { 294 };
     let table_total: usize = targets.iter().map(|(_, count)| count).sum();
     assert_eq!(
         table_total, expected_total,
