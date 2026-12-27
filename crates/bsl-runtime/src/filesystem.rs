@@ -196,7 +196,7 @@ pub fn temp_file_name(extension: Option<&str>) -> String {
         .map(normalize_temp_extension)
         .unwrap_or_default();
     let sequence = NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed);
-    let file_name = format!("bslc_{}_{}{}", std::process::id(), sequence, extension);
+    let file_name = format!("bslco_{}_{}{}", std::process::id(), sequence, extension);
     let path = Path::new(&temp_directory()).join(file_name);
     sanitize_path(&path.to_string_lossy())
 }
@@ -734,7 +734,7 @@ fn move_temp_sibling(destination: &std::path::Path, tag: &str) -> std::path::Pat
         _ => std::path::Path::new("."),
     };
     let id = NEXT_MOVE_TEMP.fetch_add(1, Ordering::Relaxed);
-    parent.join(format!(".bslc-{tag}-{}-{id}.tmp", std::process::id()))
+    parent.join(format!(".bslco-{tag}-{}-{id}.tmp", std::process::id()))
 }
 
 fn create_staging_file(
@@ -967,7 +967,7 @@ mod tests {
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let id = NEXT_TEST_DIR.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "bslc_fs_move_{name}_{}_{id}",
+            "bslco_fs_move_{name}_{}_{id}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&path);

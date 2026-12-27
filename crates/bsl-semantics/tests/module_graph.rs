@@ -6,7 +6,7 @@ use bsl_syntax::Severity;
 
 fn temp_dir(name: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
-    path.push(format!("bslc_m1a_graph_{}_{}", name, std::process::id()));
+    path.push(format!("bslco_m1a_graph_{}_{}", name, std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
     path

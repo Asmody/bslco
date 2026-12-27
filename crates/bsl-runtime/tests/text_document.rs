@@ -9,7 +9,7 @@ static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 fn temp_dir(name: &str) -> PathBuf {
     let id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
     let mut path = std::env::temp_dir();
-    path.push(format!("bslc_text_document_{name}_{}_{id}", std::process::id()));
+    path.push(format!("bslco_text_document_{name}_{}_{id}", std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
     path

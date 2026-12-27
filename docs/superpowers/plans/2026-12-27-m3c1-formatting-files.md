@@ -13,9 +13,9 @@
 ## Global Constraints
 
 - Clean-room: do not copy code from the C# OneScript project; `C:/w/onescript/OneScript/tests` and its fixtures are read-only behavioral oracle. Never modify or vendor reference tests.
-- Work only in `C:\w\rust\bslc`. No external crates; `bsl-runtime` depends only on `std`.
+- Work only in `C:\w\rust\bslco`. No external crates; `bsl-runtime` depends only on `std`.
 - Do not modify spec/plan documents during implementation; implementers report discrepancies. Do not spawn subagents inside implementer tasks.
-- Verify with `cargo test` (0 failures, warning-free). Reference suites are ignored and gated by `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests`.
+- Verify with `cargo test` (0 failures, warning-free). Reference suites are ignored and gated by `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests`.
 - Keep prior reference suites green: `reference_m2` (1 file/3 tests), `reference_m3` (136), `reference_m3b` (17), `reference_m3b2` (111), `reference_m3b3` (34), plus `parse_all` (186 files, 2 expected-error fixtures).
 - Preserve existing `ЗаписьТекста`, `Файл`, `ТекущийСценарий`, dynamic loader and GC behavior while replacing the minimal placeholder `Файл` Structure with a real File object or equivalent behavior compatible with existing tests.
 - Platform portability: reference test counts and paths must work on Windows and Linux; tests cannot hardcode an external OneScript path; use `cfg`/platform helpers where path separator or formatter test count differs.
@@ -60,7 +60,7 @@
   - `ПолучитьИмяВременногоФайла` empty/no arg/extension; `СоздатьКаталог`; `НайтиФайлы` returns File objects with `Имя`; harness temp methods track/delete paths.
 - [ ] **Step 2: Run tests to verify RED** (`cargo test -p bsl-runtime -p bsl-vm --test filesystem_text` etc.); expected compile/test failures for missing objects/builtins.
 - [ ] **Step 3: Implement** `filesystem.rs`, heap/runtime/ops/strings changes, registry/harness changes, exhaustives. Ensure NUL sanitization is applied at every boundary and File properties are live (`metadata` on each call, never cached). Keep `ТекущийСценарий` returning its existing structure and dynamic loader path behavior; replace only `new_file_object` return with File object while preserving required properties used by existing tests (`.Путь`, `.Имя`, `.Каталог`, `.Источник`, `.ИмяБезРасширения`, `.Расширение`, `.ПолноеИмя`).
-- [ ] **Step 4: Verify focused tests, workspace, and targets:** `cargo test` warning-free; `bslc test`/harness on `temp-files.os` 5/5, `encodings.os` 1/1, `null-character-handling.os` 3/3; prior `reference_m2..m3b3` remain green. Fix until green without modifying reference tests.
+- [ ] **Step 4: Verify focused tests, workspace, and targets:** `cargo test` warning-free; `bslco test`/harness on `temp-files.os` 5/5, `encodings.os` 1/1, `null-character-handling.os` 3/3; prior `reference_m2..m3b3` remain green. Fix until green without modifying reference tests.
 - [ ] **Step 5: Commit** `feat(runtime): add filesystem, text stream and temp-file primitives`.
 
 ---
@@ -85,7 +85,7 @@
   - Harness comparison methods `ПроверитьБольше`/`ПроверитьМеньше`/`ПроверитьБольшеИлиРавно`/`ПроверитьМеньшеИлиРавно` support numeric and Date values.
   - Update existing workspace tests in `crates/bsl-runtime/tests/script_instance.rs`, `crates/bsl-conformance/tests/script_model.rs` where they asserted placeholder Structure/type or nontrailing `Файл.Путь`; keep `ТекущийСценарий().Каталог` behavior compatible with prior reference tests.
 - [ ] **Step 1: Write failing tests** for path components (root/relative/trailing slash/empty), live existence create/delete, directory/file type errors on nonexistent, size, time getters, `ТекущийКаталог`/`УстановитьТекущийКаталог`/`КаталогПрограммы`/`ПолучитьРазделительПути`, `НайтиФайлы` and directory creation.
-- [ ] **Step 2: Run RED** (`cargo test -p bsl-runtime --test filesystem_text`, `bslc test file-object.os`); expected failures for missing semantics.
+- [ ] **Step 2: Run RED** (`cargo test -p bsl-runtime --test filesystem_text`, `bslco test file-object.os`); expected failures for missing semantics.
 - [ ] **Step 3: Implement** path/file metadata and globals; verify every assertion in `file-object.os`; pay attention to Windows vs Linux separators and root paths; avoid caching metadata; use `std::fs` only. Ensure `Приостановить` doesn't block tests unnecessarily (only 3000ms where creation test runs and guard may skip).
 - [ ] **Step 4: Verify** focused tests + `cargo test` warning-free + `file-object.os` 16/16 + Task 1 targets still green + prior reference suites.
 - [ ] **Step 5: Commit** `feat(runtime): complete File path, metadata and directory helpers`.
@@ -114,7 +114,7 @@
   - `Формат` on String returns value; on Undefined/Omitted/Null returns empty; malformed formats must not panic; errors as BSL exceptions only where reference expects none.
 - [ ] **Step 1: Write failing tests** in `crates/bsl-runtime/tests/formatting.rs` covering representative + edge assertions from `formatting.os` (boolean, locale, size/rounding/truncation, fraction separators, grouping sequences, leading zeros, zero presentation, negative presentation, huge width 112/40, empty date, local date/time/long date, arbitrary date tokens/month names, fractional placeholders).
 - [ ] **Step 2: Run RED** (`cargo test -p bsl-runtime --test formatting`), expected failures (placeholder `Формат` returns value string).
-- [ ] **Step 3: Implement** `format.rs` + runtime hook; iterate against `bslc test C:/w/onescript/OneScript/tests/formatting.os` until all 16 tests pass on Windows (13 Linux); do not modify tests.
+- [ ] **Step 3: Implement** `format.rs` + runtime hook; iterate against `bslco test C:/w/onescript/OneScript/tests/formatting.os` until all 16 tests pass on Windows (13 Linux); do not modify tests.
 - [ ] **Step 4: Verify** `cargo test` warning-free; formatting target 16/16 (or 13/13 on Linux); prior targets/suites green.
 - [ ] **Step 5: Commit** `feat(runtime): implement BSL Формат number, boolean and date formatting`.
 
@@ -129,15 +129,15 @@
 
 **Interfaces:**
 - Consumes: `bsl_conformance::run_test_file`; Tasks 1-3.
-- Produces: ignored `m3c1_reference_tests_pass_on_vm` reading `BSLC_REFERENCE_TESTS` and asserting:
+- Produces: ignored `m3c1_reference_tests_pass_on_vm` reading `BSLCO_REFERENCE_TESTS` and asserting:
   - `formatting.os`: expected tests = 16 on non-Linux, 13 on Linux (`#[cfg(target_os = "linux")]` or runtime `cfg!`); 0 failed, `ok()`, checks > 0
   - `file-object.os`: 16 tests, 0 failed, `ok()`, checks > 0
   - `temp-files.os`: 5 tests, 0 failed, `ok()`, checks > 0
   - `encodings.os`: 1 test, 0 failed, `ok()`, checks > 0
   - `null-character-handling.os`: 3 tests, 0 failed, `ok()`, checks > 0
 - [ ] **Step 1: Add `reference_m3c1.rs`** mirroring existing reference test style; compute formatting expected count portably (13 on Linux, 16 otherwise); no external absolute paths in non-ignored workspace tests.
-- [ ] **Step 2: Run ignored suite** `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m3c1 -- --ignored --nocapture`; expected 5 files green, 41 tests on Windows (38 on Linux), all failed_tests=0.
-- [ ] **Step 3: Full verification** from `C:/w/rust/bslc`:
+- [ ] **Step 2: Run ignored suite** `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m3c1 -- --ignored --nocapture`; expected 5 files green, 41 tests on Windows (38 on Linux), all failed_tests=0.
+- [ ] **Step 3: Full verification** from `C:/w/rust/bslco`:
   - `cargo test`
   - `reference_m2`, `reference_m3`, `reference_m3b`, `reference_m3b2`, `reference_m3b3` ignored suites
   - new `reference_m3c1` ignored suite

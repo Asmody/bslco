@@ -1,8 +1,8 @@
-# bslc M1b — Cross-module Linking and AIR Lowering Implementation Plan
+# bslco M1b — Cross-module Linking and AIR Lowering Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Complete the semantic front end of `bslc` for the M1 milestone: cross-module `#Использовать` linking in `bsl-semantics`, new `bsl-ir` crate with the target-neutral AIR model and validator, and full HIR→AIR lowering (expressions, statements, control flow, iterators, exceptions, handlers).
+**Goal:** Complete the semantic front end of `bslco` for the M1 milestone: cross-module `#Использовать` linking in `bsl-semantics`, new `bsl-ir` crate with the target-neutral AIR model and validator, and full HIR→AIR lowering (expressions, statements, control flow, iterators, exceptions, handlers).
 
 **Architecture:** `bsl-semantics::link` builds export tables from `ModuleGraph` and binds each module with import-aware name resolution (`HirImport.target`, `ModuleRef`, imported vars/methods). New crate `crates/bsl-ir` (depends on `bsl-semantics` + `bsl-syntax`) owns `AirModule` (globals + functions), blocks/ops with explicit `unwind` edges, slots (`SlotRef::{Local,Global}`), SSA-style `ValueId` temporaries, validator, and `lower_module(&HirModule, name) -> LowerResult`. Optimizations (const fold/DCE) and register bytecode encoding are the separate follow-up plan M1c (rest of spec §8.1 M1).
 
@@ -18,14 +18,14 @@
 
 ## Global Constraints
 
-- Repo `C:\w\rust\bslc`; clean-room: do not copy code from the OneScript C# repo (behavior/tests only).
+- Repo `C:\w\rust\bslco`; clean-room: do not copy code from the OneScript C# repo (behavior/tests only).
 - Rust 1.101, edition 2021; no external crates; commit `Cargo.lock` when workspace members change.
 - `bsl-semantics` depends only on `bsl-syntax`; `bsl-ir` depends on `bsl-semantics` + `bsl-syntax`; no runtime/VM/LLVM code.
 - BSL semantics from M1a rulings: variables/callables separate namespaces; required params after optional legal; implicit locals shadow methods; `этотобъект` implicit write invalid; annotations preserved in HIR.
 - Diagnostics: `bsl_syntax::Diagnostic` with `sem.*`, `mod.*`, `air.*` codes, Russian messages, byte `Span`s.
 - AIR target-neutral: no pointers/handle/GC/native layout assumptions; explicit `unwind` edges for potentially throwing operations; no external crates.
 - `HirImport.target` links; direct file module object name = imported module file stem (`lib.os` → `lib`, `ОбщиеФункции.os` → `ОбщиеФункции`); directory imports whose target is `<dir>/package-loader.os` do not expose a module object in M1b (custom `ДобавитьМодуль`/`ДобавитьКласс` aliases are runtime type-registry protocol for M2; see Task 1).
-- Work only inside `C:\w\rust\bslc`; spec/plan docs not modified by implementers.
+- Work only inside `C:\w\rust\bslco`; spec/plan docs not modified by implementers.
 
 ## Review Focus
 
@@ -66,7 +66,7 @@ use bsl_semantics::module_graph::ModuleLoader;
 
 fn temp_dir(name: &str) -> PathBuf {
     let mut p = std::env::temp_dir();
-    p.push(format!("bslc_m1b_link_{}_{}", name, std::process::id()));
+    p.push(format!("bslco_m1b_link_{}_{}", name, std::process::id()));
     let _ = fs::remove_dir_all(&p);
     fs::create_dir_all(&p).unwrap();
     p
@@ -2102,7 +2102,7 @@ with:
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `cargo test -p bsl-ir`, `cargo test --workspace`, and `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-cli --test parse_all -- --ignored --quiet`.
+Run: `cargo test -p bsl-ir`, `cargo test --workspace`, and `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-cli --test parse_all -- --ignored --quiet`.
 Expected: all pass, warning-free.
 
 - [ ] **Step 5: Commit**

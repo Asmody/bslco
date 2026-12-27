@@ -1,7 +1,7 @@
 use std::process::Command;
 
-fn bslc() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_bslc"))
+fn bslco() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_bslco"))
 }
 
 fn fixture(name: &str) -> String {
@@ -10,7 +10,7 @@ fn fixture(name: &str) -> String {
 
 #[test]
 fn check_valid_file_exits_zero() {
-    let output = bslc().args(["check", &fixture("valid.os")]).output().unwrap();
+    let output = bslco().args(["check", &fixture("valid.os")]).output().unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -23,7 +23,7 @@ fn check_valid_file_exits_zero() {
 
 #[test]
 fn check_invalid_file_reports_position_and_exits_one() {
-    let output = bslc().args(["check", &fixture("invalid.os")]).output().unwrap();
+    let output = bslco().args(["check", &fixture("invalid.os")]).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("invalid.os:3:1: error["), "stdout: {stdout}");
@@ -35,7 +35,7 @@ fn check_directory_recursively_finds_os_files() {
     let dir = fixture("")
         .trim_end_matches(|c: char| c == '/' || c == '\\')
         .to_string();
-    let output = bslc().args(["check", &dir]).output().unwrap();
+    let output = bslco().args(["check", &dir]).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("2 files checked"), "stdout: {stdout}");
@@ -44,10 +44,10 @@ fn check_directory_recursively_finds_os_files() {
 
 #[test]
 fn version_and_unknown_command() {
-    let version = bslc().arg("--version").output().unwrap();
+    let version = bslco().arg("--version").output().unwrap();
     assert!(version.status.success());
-    assert!(String::from_utf8_lossy(&version.stdout).contains("bslc 0.1.0"));
+    assert!(String::from_utf8_lossy(&version.stdout).contains("bslco 0.1.0"));
 
-    let unknown = bslc().arg("bogus").output().unwrap();
+    let unknown = bslco().arg("bogus").output().unwrap();
     assert_eq!(unknown.status.code(), Some(2));
 }

@@ -29,7 +29,7 @@
 //! from runtime operations are always BSL exceptions (their `Display` text is
 //! installed as the exception string; `RuntimeError::Bsl` is verbatim).
 //!
-//! `bsl_rt_new` installs standard globals and reads `BSLC_GC_STRESS=1`.
+//! `bsl_rt_new` installs standard globals and reads `BSLCO_GC_STRESS=1`.
 //! `bsl_global_get/set` intentionally do not call `bsl_ensure_module`: they are
 //! used inside the owning module and after main's module ensures; imported
 //! variable access is expected to call `bsl_ensure_module` first.
@@ -104,9 +104,9 @@ enum DynamicTarget {
 
 impl AotRuntime {
     /// Creates the AOT runtime, installs standard globals and applies
-    /// `BSLC_GC_STRESS=1`.
+    /// `BSLCO_GC_STRESS=1`.
     pub fn new(module_count: u32) -> Self {
-        let gc_stress = std::env::var("BSLC_GC_STRESS")
+        let gc_stress = std::env::var("BSLCO_GC_STRESS")
             .map(|value| value == "1")
             .unwrap_or(false);
         let mut runtime = Runtime::new();
@@ -560,7 +560,7 @@ fn dispatch_builtin(aot: &mut AotRuntime, name: &str, args: &[Value]) -> Result<
 }
 
 /// Allocates a runtime with `module_count` module slots, installs standard
-/// globals and reads `BSLC_GC_STRESS=1`. Returns null if construction panics
+/// globals and reads `BSLCO_GC_STRESS=1`. Returns null if construction panics
 /// (panics never unwind across the FFI boundary).
 #[no_mangle]
 pub extern "C" fn bsl_rt_new(module_count: u32) -> *mut Rt {

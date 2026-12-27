@@ -12,13 +12,13 @@
 
 ## Global Constraints
 
-- Work only in `C:\w\rust\bslc`; `C:/w/onescript/OneScript` and its `tests/*.os` are read-only behavioral oracle. Never copy C#/OneScript implementation code, never modify or vendor reference tests.
+- Work only in `C:\w\rust\bslco`; `C:/w/onescript/OneScript` and its `tests/*.os` are read-only behavioral oracle. Never copy C#/OneScript implementation code, never modify or vendor reference tests.
 - No external Rust crates; `bsl-abi` stays dependency-free; `bsl-runtime` depends only on `bsl-abi` (no `bsl-vm`/`bsl-conformance`/`bsl-llvm`). Use std-only implementations and OS FFI where needed.
 - Static-only AOT policy is fixed: normal/AOT-test executables contain no embedded interpreter/VM/compiler; statically known VM-only constructs stay rejected at emit; dynamic-only reference files remain VM-only. `global-funcs.os` stays VM-only because its setup uses `ПодключитьСценарий` and a dynamically loaded class; `date-behavior.os`, `math.os`, `regex.os`, `text-document.os` are static-compatible and must also run in the static AOT reference suite.
 - Do not modify this plan, spec documents, reference tests, or the five decisions in the decision document during task implementation; implementers report discrepancies to the controller. Task-scoped README updates are allowed in Task 8 only.
 - Implementers must not spawn subagents. Use TDD per task, keep the workspace warning-free, keep existing VM reference suites, `parse_all`, M4b static AOT suite and workspace tests green, and commit each task on the feature branch.
 - No binary artifacts; do not touch `obj/` or generated outputs. Do not depend on internet access in tests: the `global-funcs.os` HTTP/HTTPS tests must run against a local std-only HTTP test server via `OS_HTTP_TEST_HOST` with deterministic GET/DELETE responses (`/get` -> 200, `/image` GET -> non-empty bytes, `/image` DELETE -> 405).
-- `BSLC_GC_STRESS=1` remains supported in VM and AOT; new heap objects/states must be GC-traced or leaf-safe, and report parity must be deterministic.
+- `BSLCO_GC_STRESS=1` remains supported in VM and AOT; new heap objects/states must be GC-traced or leaf-safe, and report parity must be deterministic.
 
 ## Review Focus
 
@@ -61,7 +61,7 @@
 - Update conformance registry matrix tests for all new names/arities; update existing date tests intentionally where tick payload/`as_date` behavior or date formatting expectations change (do not weaken assertions; preserve existing VM/M4b behavior).
 
 **Steps:**
-- [ ] **Step 1: Add failing tests** for tick accessors/layout, rounding table from `date-behavior.os` (all ±0.00005..0.00025 cases), Date−Date fractional equality/order, year-1 JSON/XML vs Формат/ЗначениеЗаполнено, JSON writer exact substrings/no fraction/no Z, JSON named-date reader a–e and default 1/2-arg behavior unchanged, `ПрочитатьДатуJSON`, `Цел`, `ПроверитьВхождение`; also run `./target/debug/bslc.exe test C:/w/onescript/OneScript/tests/date-behavior.os` to record RED bind failure.
+- [ ] **Step 1: Add failing tests** for tick accessors/layout, rounding table from `date-behavior.os` (all ±0.00005..0.00025 cases), Date−Date fractional equality/order, year-1 JSON/XML vs Формат/ЗначениеЗаполнено, JSON writer exact substrings/no fraction/no Z, JSON named-date reader a–e and default 1/2-arg behavior unchanged, `ПрочитатьДатуJSON`, `Цел`, `ПроверитьВхождение`; also run `./target/debug/bslco.exe test C:/w/onescript/OneScript/tests/date-behavior.os` to record RED bind failure.
 - [ ] **Step 2: Implement** `bsl-abi` tick accessors, `datetime.rs`, runtime/ops/format/json/heap/registry wiring, timezone FFI, test-host method, and test updates for tick compatibility.
 - [ ] **Step 3: Verify** focused runtime/VM/conformance tests, `date-behavior.os` 20/20 (normal and GC-stress via conformance), existing formatting/json/date tests; then `cargo test --workspace` (warning-free). Commit on feature branch:
   `git add crates/bsl-abi crates/bsl-runtime crates/bsl-vm crates/bsl-conformance && git commit -m "feat(runtime): add fractional date/time and JSON date support"`
@@ -89,7 +89,7 @@
 **Steps:**
 - [ ] **Step 1: Add tests first:** regex engine unit tests for all `regex.os` patterns (group ordering/names/absolute UTF-16 indices, flags toggles, split `"4 5"`, replace `"$3$2$1"`, multiline `^S`), malformed patterns/properties/types, iterator + GC stress; conformance compile matrix for `ВРег`.
 - [ ] **Step 2: Implement** regex engine/objects/runtime/registry/strings and update registry tests.
-- [ ] **Step 3: Verify** unit tests, `./target/debug/bslc.exe test C:/w/onescript/OneScript/tests/regex.os` → 10/10, conformance GC-stress, then `cargo test --workspace`; commit:
+- [ ] **Step 3: Verify** unit tests, `./target/debug/bslco.exe test C:/w/onescript/OneScript/tests/regex.os` → 10/10, conformance GC-stress, then `cargo test --workspace`; commit:
   `git add crates/bsl-runtime crates/bsl-conformance && git commit -m "feat(runtime): add regex engine and pattern objects"`
 
 ---
@@ -117,7 +117,7 @@
 **Steps:**
 - [ ] **Step 1: Write failing tests** (text-document behaviors, Base64/BinaryData/UUID, conformance CLI `text-document.os` initial failures).
 - [ ] **Step 2: Implement** text_document/encoding/UUID/runtime/registry changes and update registry tests.
-- [ ] **Step 3: Run focused tests and `./target/debug/bslc.exe test C:/w/onescript/OneScript/tests/text-document.os` → 16/16; then `cargo test --workspace`; commit:
+- [ ] **Step 3: Run focused tests and `./target/debug/bslco.exe test C:/w/onescript/OneScript/tests/text-document.os` → 16/16; then `cargo test --workspace`; commit:
   `git add crates/bsl-runtime crates/bsl-conformance && git commit -m "feat(runtime): add text document and encoding/uuid helpers"`
 
 ---
@@ -178,7 +178,7 @@
 **Steps:**
 - [ ] **Step 1: Add failing tests** for the full math/Окр/Мин-Макс table, Pow 15 vectors, string/symbol edge cases, numeric needle; record `math.os` bind failure.
 - [ ] **Step 2: Implement** math module/Decimal helpers, string/symbol fixes, registry changes, tests updates.
-- [ ] **Step 3: Verify** `./target/debug/bslc.exe test C:/w/onescript/OneScript/tests/math.os` → 1/1; focused tests; `cargo test --workspace`; commit:
+- [ ] **Step 3: Verify** `./target/debug/bslco.exe test C:/w/onescript/OneScript/tests/math.os` → 1/1; focused tests; `cargo test --workspace`; commit:
   `git add crates/bsl-runtime crates/bsl-conformance && git commit -m "feat(runtime): add math and string global functions"`
 
 ---
@@ -269,9 +269,9 @@
 - Fix any gaps exposed by the suites in shared runtime/VM/emitter (no reference edits, no VM embedding/static policy bypass).
 
 **Interfaces/tests:**
-- `reference_m3c3.rs`: ignored test gated by `BSLC_REFERENCE_TESTS`; start std-only `TcpListener` on `127.0.0.1:0` background thread serving `GET /get` → 200 (body small JSON), `GET /image` → 200 non-empty bytes, `DELETE /image` → 405, unknown → 404, connection-close; temporarily set `OS_HTTP_TEST_HOST=http://127.0.0.1:<port>` (RAII restore, serialized); run VM `run_test_file` normal + `run_test_file_with_gc_stress` for:
+- `reference_m3c3.rs`: ignored test gated by `BSLCO_REFERENCE_TESTS`; start std-only `TcpListener` on `127.0.0.1:0` background thread serving `GET /get` → 200 (body small JSON), `GET /image` → 200 non-empty bytes, `DELETE /image` → 405, unknown → 404, connection-close; temporarily set `OS_HTTP_TEST_HOST=http://127.0.0.1:<port>` (RAII restore, serialized); run VM `run_test_file` normal + `run_test_file_with_gc_stress` for:
   - `date-behavior.os` 20, `math.os` 1, `regex.os` 10, `text-document.os` 16, `global-funcs.os` **75 active tests**; assert total/expected, `failed_tests == 0`, `ok()`, checks where non-zero; assert report/counts parity normal vs stress; `global-funcs.os` expected total 75 (unlisted 76th test not in `ПолучитьСписокТестов`).
-- `reference_m4b.rs`: add `date-behavior.os` 20, `math.os` 1, `regex.os` 10, `text-document.os` 16 to static target table (total 26 files, 297 Windows / 294 Linux tests; keep `formatting` platform count); ensure each passes VM normal+stress and AOT normal+`BSLC_GC_STRESS=1` parity; do **not** add `global-funcs.os` (VM-only).
+- `reference_m4b.rs`: add `date-behavior.os` 20, `math.os` 1, `regex.os` 10, `text-document.os` 16 to static target table (total 26 files, 297 Windows / 294 Linux tests; keep `formatting` platform count); ensure each passes VM normal+stress and AOT normal+`BSLCO_GC_STRESS=1` parity; do **not** add `global-funcs.os` (VM-only).
 - README: update top status **M3c complete** with 36 VM reference files / 505 Windows tests (expected 383+122=505 Windows, 502 Linux) and static AOT 26 files / 297 Windows / 294 Linux, new commands (`reference_m3c3`, updated `reference_m4b`), registry/API capabilities and remaining limitations; update workspace test count to actual; explicitly note that the five M3c targets are complete while `http.os` full test suite, `timezones.os`, and `json/*` extensions remain outside this wave/deferred; leave decision policy intact.
 - Run/record: `cargo build -p bsl-runtime`; `cargo test --workspace` (warning-free); all ignored VM reference suites (`reference_m2`, `reference_m3`, `reference_m3b`, `reference_m3b2`, `reference_m3b3`, `reference_m3c1`, `reference_m3c2`, `reference_m3c3`, `parse_all`); `cargo test -p bsl-llvm --test reference_m4b -- --ignored --nocapture`.
 

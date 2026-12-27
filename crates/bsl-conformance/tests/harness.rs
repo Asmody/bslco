@@ -10,7 +10,7 @@ fn temp_dir(name: &str) -> PathBuf {
     let id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
     let mut path = std::env::temp_dir();
     path.push(format!(
-        "bslc_conformance_harness_{name}_{}_{id}",
+        "bslco_conformance_harness_{name}_{}_{id}",
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&path);

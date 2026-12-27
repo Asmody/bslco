@@ -201,7 +201,7 @@ fn temp_file_name_text_writer_and_delete_files_work() {
 
     let dir_id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
-        "bslc_reflection_enums_dir_{}_{}",
+        "bslco_reflection_enums_dir_{}_{}",
         std::process::id(),
         dir_id
     ));

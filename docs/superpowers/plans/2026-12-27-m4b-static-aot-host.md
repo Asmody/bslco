@@ -4,7 +4,7 @@
 
 **Goal:** Add the static-only AOT test harness/runner and run the dynamic-free T0/T1 reference test subset through both VM and compiled AOT executables with parity and GC-stress verification.
 
-**Architecture:** Move the unit-test host objects (`ЮнитТестирование`/`Ожидаем`) from `bsl-conformance` into `bsl-runtime::test_host`, keeping `ПроверитьКодСОшибкой` as an injected callback so the runtime never depends on the VM or compiler. Extend the C ABI with a `NativeExport` table and `bsl_run_test_module`/`bsl_rt_set_script_path` helpers; the runtime installs the test hosts, invokes exported methods directly, records failures and emits a deterministic `AOT-REPORT` summary. Extend `bsl-llvm` with test-mode `main.ll`/export-table generation, static policy rejection of statically known VM-only calls, and native `ТекущийСценарий()` metadata; add `bslc aot-test`. Finish with an ignored static-reference suite comparing VM and AOT reports/results under normal and `BSLC_GC_STRESS=1` modes, plus README/decision updates.
+**Architecture:** Move the unit-test host objects (`ЮнитТестирование`/`Ожидаем`) from `bsl-conformance` into `bsl-runtime::test_host`, keeping `ПроверитьКодСОшибкой` as an injected callback so the runtime never depends on the VM or compiler. Extend the C ABI with a `NativeExport` table and `bsl_run_test_module`/`bsl_rt_set_script_path` helpers; the runtime installs the test hosts, invokes exported methods directly, records failures and emits a deterministic `AOT-REPORT` summary. Extend `bsl-llvm` with test-mode `main.ll`/export-table generation, static policy rejection of statically known VM-only calls, and native `ТекущийСценарий()` metadata; add `bslco aot-test`. Finish with an ignored static-reference suite comparing VM and AOT reports/results under normal and `BSLCO_GC_STRESS=1` modes, plus README/decision updates.
 
 **Tech Stack:** Rust 1.101.0 (edition 2021, std only, no external crates), existing workspace crates (`bsl-abi`, `bsl-runtime`, `bsl-llvm`, `bsl-conformance`, `bsl-cli`), external LLVM `clang`/linker toolchain already used by M4a.
 
@@ -12,19 +12,19 @@
 
 ## Global Constraints
 
-- Work only in `C:\w\rust\bslc`; `C:/w/onescript/OneScript` and its `tests/*.os` are read-only behavioral oracle. Never copy reference implementation code, never modify or vendor reference tests.
+- Work only in `C:\w\rust\bslco`; `C:/w/onescript/OneScript` and its `tests/*.os` are read-only behavioral oracle. Never copy reference implementation code, never modify or vendor reference tests.
 - No external Rust crates; `bsl-abi` stays dependency-free; `bsl-runtime` depends only on `bsl-abi` and may not depend on `bsl-vm`, `bsl-conformance`, or `bsl-llvm`.
 - Static-only AOT policy is fixed: normal and AOT-test executables contain no embedded interpreter/VM/compiler. Statically known dynamic operations are rejected at emission/build time; value-dependent unsupported cases return `STATUS_INTERNAL` (exit 2), never become catchable BSL exceptions. The VM remains the full reference executor.
 - Do not modify this plan, spec documents, reference tests, or decision content during task implementation; implementers report discrepancies to the controller. The only documentation edits allowed are the task-scoped M4b implementation note in the decision document requested by Task 4 (without changing any of the five decisions) and the Task 4 README update.
 - Implementers must not spawn subagents. Use TDD for each task, keep the workspace warning-free, keep existing VM reference tests and `parse_all` green, and commit each task on the feature branch.
 - No binary artifacts are committed; do not touch `obj/` or generated build outputs.
-- `BSLC_GC_STRESS=1` must remain supported in both VM and AOT, and all AOT test runs must be deterministic and output-comparable.
+- `BSLCO_GC_STRESS=1` must remain supported in both VM and AOT, and all AOT test runs must be deterministic and output-comparable.
 
 ## Review Focus
 
 - **Relative fixture paths/CWD:** AOT test executables must see the same test-file working directory as `bsl_conformance::run_test_file` (canonical test file parent) without racing/mutating the test process CWD; every failure/exit path must not leave altered CWD or locked files.
 - **`ТекущийСценарий()` parity:** static AOT must expose the same `Источник`/`Каталог`/`Имя` fields as VM for the entry script (canonical compiled path), including paths with Cyrillic/backslashes and clean empty fields when path is absent; no dynamic script loading.
-- **GC roots for hosts and assertions:** `ЮнитТестирование`/`Ожидаем` values, spawned `Утверждение` hosts, test return values and list arrays must stay rooted across `bsl_safepoint` under `BSLC_GC_STRESS=1`; a collection between or inside test calls must not invalidate the host table or captured exception.
+- **GC roots for hosts and assertions:** `ЮнитТестирование`/`Ожидаем` values, spawned `Утверждение` hosts, test return values and list arrays must stay rooted across `bsl_safepoint` under `BSLCO_GC_STRESS=1`; a collection between or inside test calls must not invalidate the host table or captured exception.
 - **Статическая policy boundaries:** statically known VM-only global calls (`Вычислить`/`Eval`, `Выполнить`/`Execute`, `ЗагрузитьСценарий*`, `ПодключитьСценарий`, `Рефлектор`) and reflector `New` are rejected before IR emission with deterministic `unsupported AIR` diagnostics containing the name and `static AOT`; `ТекущийСценарий` is supported; value-dependent unsupported paths still return `STATUS_INTERNAL` and exit 2, not BSL `Попытка`.
 - **Report/status parity:** test list setup failures, per-test assertion failures, uncaught BSL exceptions, empty test lists, temp-file cleanup between tests, `ПроверитьКодСОшибкой` unavailable in AOT, and internal aborts must produce deterministic report lines/exit codes comparable to VM counts/checks.
 
@@ -161,7 +161,7 @@
   - `build_executable` uses `compile_file_air_with_paths` + `emit_program_core_with_script_path` with the actual entry module path so normal AOT supports `ТекущийСценарий` correctly for scripts with imports.
   - `lib.rs` re-exports new emit/build functions.
 - `bsl-cli`:
-  - Add command `bslc aot-test <script.os> [-o <exe>] [--emit-llvm <dir>]`; shared build arg parsing with command-specific usage/error text (`usage: bslc aot-test ...`), calls `build_test_executable`, then resolves the built executable to an absolute/canonical path **before** spawning (relative `-o`/default path must work) and executes it with `current_dir` set to the canonical script parent (no process CWD mutation). Forward child stdout/stderr bytes exactly to the corresponding streams (do not print the built path to stdout), and return the child exit code 0/1/2; build/spawn errors go to stderr with nonzero exit (build error 1, spawn error 2). Existing `bslc test` remains VM runner.
+  - Add command `bslco aot-test <script.os> [-o <exe>] [--emit-llvm <dir>]`; shared build arg parsing with command-specific usage/error text (`usage: bslco aot-test ...`), calls `build_test_executable`, then resolves the built executable to an absolute/canonical path **before** spawning (relative `-o`/default path must work) and executes it with `current_dir` set to the canonical script parent (no process CWD mutation). Forward child stdout/stderr bytes exactly to the corresponding streams (do not print the built path to stdout), and return the child exit code 0/1/2; build/spawn errors go to stderr with nonzero exit (build error 1, spawn error 2). Existing `bslco test` remains VM runner.
 
 **Steps:**
 - [ ] **Step 1: Add/adjust emitter tests**:
@@ -170,8 +170,8 @@
   - Add policy tests using handcrafted AIR (because the `emit_core` test registry does not register all standard globals and aliases canonicalize at binding): for every name in `AOT_VM_ONLY_GLOBALS` (including `Eval` and `Reflector` aliases) assert `AirCallTarget::Global` emits `LlvmError::Unsupported` containing `unsupported AIR`, the input name, and `static AOT`; for `New` unresolved/resolved `"Рефлектор"`, `"Reflector"`, `"рефлектор"` assert same; for `Execute`/AddHandler/RemoveHandler/refs assert messages contain `unsupported AIR` and `static AOT`; assert `ТекущийСценарий()`/handcrafted global `ТекущийСценарий` emits successfully.
 - [ ] **Step 2: Add/update e2e and CLI tests**:
   - In `aot_e2e.rs`, update the two existing runtime-internal `Вычислить` tests to the new policy (source-level `compile_file_air`/`build_executable` emit rejection assertions using the standard registry; `Выполнить` also asserts `Execute`/`Выполнить` and `static AOT`); retain internal-status exit-2 coverage using a mutated-AIR `Unreachable` terminator test that verifies stdout flush, internal `stderr` precedence over an active/caught BSL exception, and non-catchability. Add differential `ТекущийСценарий()` tests comparing VM and AOT output (source/catalog/name) for both a standalone script and a script importing a library (verifies entry module path, not module 0); add a test-mode script using `ТекущийСценарий()`.
-  - Add test-mode e2e using a small BSL test script built by `build_test_executable`: passing test, failing assertion, uncaught exception, empty list, multi-module script whose entry module imports a helper module (verifies test exports/`ПолучитьСписокТестов` come from the entry module, not module 0), and GC-stress run; assert exact `AOT-REPORT` summary values, `AOT-FAIL` normalization, exit codes 0/1, and stdout/stderr parity between normal and `BSLC_GC_STRESS=1`.
-  - In `build_cli.rs`, add `aot-test` success/failure command tests with `-o` (including a relative `-o` path), report output and exit code propagation (assert stdout contains only child output/report, no extra built-path line); add a cwd fixture test where the script reads a file relative to its own directory while `bslc` is launched from a different cwd.
+  - Add test-mode e2e using a small BSL test script built by `build_test_executable`: passing test, failing assertion, uncaught exception, empty list, multi-module script whose entry module imports a helper module (verifies test exports/`ПолучитьСписокТестов` come from the entry module, not module 0), and GC-stress run; assert exact `AOT-REPORT` summary values, `AOT-FAIL` normalization, exit codes 0/1, and stdout/stderr parity between normal and `BSLCO_GC_STRESS=1`.
+  - In `build_cli.rs`, add `aot-test` success/failure command tests with `-o` (including a relative `-o` path), report output and exit code propagation (assert stdout contains only child output/report, no extra built-path line); add a cwd fixture test where the script reads a file relative to its own directory while `bslco` is launched from a different cwd.
 - [ ] **Step 3: Run targeted tests to confirm failures** (`cargo test -p bsl-llvm --test emit_core emit_ops aot_e2e`, `cargo test -p bsl-cli --test build_cli`), expecting missing APIs/new assertions to fail.
 - [ ] **Step 4: Implement** `compile_file_air_with_paths` with entry id resolution, emitter main/test/static policy changes, build functions using entry module/path, CLI `aot-test`, and snapshot updates.
 - [ ] **Step 5: Verify** `cargo build -p bsl-runtime && cargo test -p bsl-abi -p bsl-llvm -p bsl-cli --tests`; fix failures; run `cargo test --workspace`.
@@ -189,7 +189,7 @@
 
 **Interfaces:**
 - Consumes: `bsl_conformance::{run_test_file, run_test_file_with_gc_stress}`, `bsl_llvm::{build_test_executable, discover_toolchain, find_runtime_staticlib, BuildOptions, AotTarget}`, existing `TempDir`/toolchain-skip pattern from `aot_e2e.rs`.
-- Produces: ignored integration test `reference_m4b::static_reference_tests_pass_on_vm_and_aot_with_parity_and_gc_stress` gated by `BSLC_REFERENCE_TESTS`; README M4b status/usage/verification/limitations; decision implementation note.
+- Produces: ignored integration test `reference_m4b::static_reference_tests_pass_on_vm_and_aot_with_parity_and_gc_stress` gated by `BSLCO_REFERENCE_TESTS`; README M4b status/usage/verification/limitations; decision implementation note.
 
 **Static reference target table (22 files, exact expected totals; `formatting.os` expected 16 on Windows / 13 on Linux):**
 
@@ -198,19 +198,19 @@
 For each file the ignored test:
 1. Runs `run_test_file` and `run_test_file_with_gc_stress` on the reference path (read-only; never changes reference files); asserts expected total, `failed_tests == 0`, `report.ok()`, equal counts/checks between normal and stress, and non-empty checks where VM reports checks > 0.
 2. Builds an AOT test executable via `build_test_executable` into a per-file temp directory (toolchain skip only on discovery failure; missing runtime staticlib is a loud panic, same as `aot_e2e`).
-3. Runs the executable with `Command::current_dir(canonical test file parent)` (this is the same relative-fixture cwd as VM `run_test_file`), once with `BSLC_GC_STRESS` removed and once with `=1`; captures stdout/stderr/exit code.
+3. Runs the executable with `Command::current_dir(canonical test file parent)` (this is the same relative-fixture cwd as VM `run_test_file`), once with `BSLCO_GC_STRESS` removed and once with `=1`; captures stdout/stderr/exit code.
 4. Parses the last `AOT-REPORT total=.. passed=.. failed=.. checks=..` line and asserts exit 0, stderr empty, no `AOT-FAIL`, AOT totals/passed/failed/checks equal the VM report, and normal/stress stdout equal.
 5. On mismatch, panic with file name, VM report, AOT stdout/stderr, and exit code to make fixes actionable.
 Any AOT semantic gap exposed by the suite must be fixed in shared runtime/llvm code without hacks, without modifying reference files, and without enabling VM/compiler embedding in static AOT.
 
 **Docs/verification requirements:**
-- README top status becomes **M4b** with the static AOT host/runner/CLI, `ТекущийСценарий`, policy rejection, and the 22-file / 250 Windows (247 Linux) static reference AOT parity result; move M4a details to the "Ранее" narrative. Add `bslc aot-test` usage/output/report format, `ТекущийСценарий` entry-script limitation, `ПроверитьКодСОшибкой` unsupported in static AOT test host, dynamic list staying VM-only, verification commands including `reference_m4b`, and update workspace test count to the actual `cargo test --workspace` total and ignored suite count. Update M4a limitations text that still says `ТекущийСценарий` is runtime-internal or that no reference AOT coverage exists.
+- README top status becomes **M4b** with the static AOT host/runner/CLI, `ТекущийСценарий`, policy rejection, and the 22-file / 250 Windows (247 Linux) static reference AOT parity result; move M4a details to the "Ранее" narrative. Add `bslco aot-test` usage/output/report format, `ТекущийСценарий` entry-script limitation, `ПроверитьКодСОшибкой` unsupported in static AOT test host, dynamic list staying VM-only, verification commands including `reference_m4b`, and update workspace test count to the actual `cargo test --workspace` total and ignored suite count. Update M4a limitations text that still says `ТекущийСценарий` is runtime-internal or that no reference AOT coverage exists.
 - Add a short "Реализация M4b" note to the decision document stating static emit rejection + native `ТекущийСценарий` metadata + static suite coverage; do not alter the five decisions.
-- Run and record: `cargo build -p bsl-runtime`; `cargo test --workspace` (warning-free, actual count); all existing ignored VM reference suites (`reference_m2`, `reference_m3`, `reference_m3b`, `reference_m3b2`, `reference_m3b3`, `reference_m3c1`, `reference_m3c2`, `parse_all`) with `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests`; and `cargo test -p bsl-llvm --test reference_m4b -- --ignored --nocapture` with the same env var.
+- Run and record: `cargo build -p bsl-runtime`; `cargo test --workspace` (warning-free, actual count); all existing ignored VM reference suites (`reference_m2`, `reference_m3`, `reference_m3b`, `reference_m3b2`, `reference_m3b3`, `reference_m3c1`, `reference_m3c2`, `parse_all`) with `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests`; and `cargo test -p bsl-llvm --test reference_m4b -- --ignored --nocapture` with the same env var.
 
 **Steps:**
 - [ ] **Step 1: Write `reference_m4b.rs`** with the exact target table, report parser, VM/AOT comparison, cwd handling, and toolchain skip/panic rules above; run once to observe initial AOT failures (expected to reveal any remaining AOT gaps).
-- [ ] **Step 2: Run the static reference suite** `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-llvm --test reference_m4b -- --ignored --nocapture`; fix any AOT/runtime/emitter issues in task-scope crates (no reference test edits, no dynamic fallback) and rerun until all 22 files pass with zero failures on both normal and GC-stress runs.
+- [ ] **Step 2: Run the static reference suite** `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-llvm --test reference_m4b -- --ignored --nocapture`; fix any AOT/runtime/emitter issues in task-scope crates (no reference test edits, no dynamic fallback) and rerun until all 22 files pass with zero failures on both normal and GC-stress runs.
 - [ ] **Step 3: Update README and decision implementation note** with commands, exact results/counts, policy limitations, and new workspace test totals; verify no stale M4a statements contradict M4b.
 - [ ] **Step 4: Run full verification** commands above, including existing ignored reference suites and `parse_all`, and confirm no warnings.
 - [ ] **Step 5: Commit**:
@@ -220,5 +220,5 @@ Any AOT semantic gap exposed by the suite must be fixed in shared runtime/llvm c
 
 ## Final Branch Verification
 
-- Review all task commits; run `cargo build -p bsl-runtime`, `cargo test --workspace`, and the ignored VM/M4b reference suites with `BSLC_REFERENCE_TESTS`.
+- Review all task commits; run `cargo build -p bsl-runtime`, `cargo test --workspace`, and the ignored VM/M4b reference suites with `BSLCO_REFERENCE_TESTS`.
 - Confirm no reference code/test changes, no external crates, no VM/compiler dependency in static AOT crates, no binary additions, and no regressions in M4a normal AOT behavior.

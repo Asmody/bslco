@@ -1,4 +1,4 @@
-# bslc M3b-2 — ValueList, ValueTable, ValueTree and Collection Search Reference Wave
+# bslco M3b-2 — ValueList, ValueTable, ValueTree and Collection Search Reference Wave
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task.
 
@@ -12,12 +12,12 @@
 
 ## Global Constraints
 
-- Repo `C:\w\rust\bslc`; clean-room; no external crates; `bsl-runtime` only `std`; work only in repo; implementers do not modify spec/plan docs; commit on feature branch.
-- Use unmodified reference tests as exact behavioral oracle for every method/property/error message/edge case; implementer must read the target reference file entirely before implementing and iterate with `bslc test` until the target file is green. Test files are never modified or copied into repo.
+- Repo `C:\w\rust\bslco`; clean-room; no external crates; `bsl-runtime` only `std`; work only in repo; implementers do not modify spec/plan docs; commit on feature branch.
+- Use unmodified reference tests as exact behavioral oracle for every method/property/error message/edge case; implementer must read the target reference file entirely before implementing and iterate with `bslco test` until the target file is green. Test files are never modified or copied into repo.
 - `ТипЗнч`/`Тип("Имя")` canonical type labels for new objects: `СписокЗначений`, `ЭлементСпискаЗначений`, `ОписаниеТипов`, `КвалификаторыЧисла`, `КвалификаторыСтроки`, `КвалификаторыДаты`, `ТаблицаЗначений`, `СтрокаТаблицыЗначений`, `КолонкаТаблицыЗначений`, `КолонкиТаблицыЗначений`, `ДеревоЗначений`, `СтрокаДереваЗначений`, `КолонкиДереваЗначений`, `СтрокиДереваЗначений`, `ЗаписьXML` (minimal stub object); new heap variants traced as needed in GC (values/children), exhaustive ops type_name/value_to_string/values_equal; values_equal identity for object instances.
 - `RuntimeError::Bsl(String)` verbatim messages for exact reference strings (`"Индексированное значение доступно только для чтения"`, `"Значение индекса выходит за пределы диапазона"`, `"Элемент не принадлежит списку значений"`, `"Неверный тип аргумента"`, `"Неверное значение аргумента номер N"`, etc. as asserted in tests); no panics on valid inputs or invalid calls.
 - Collection item/row/column identity semantics: elements/rows/columns are heap objects with stable identity; list/table/tree methods accept objects by reference or numeric/string selectors per reference tests; copies produce independent collections; mutating collection after index/column changes must behave per tests.
-- Registry ownership: each task registers its new types/globals in `bsl-conformance/src/registry.rs` and `runtime.new_object`/`call_builtin`/global properties so its target reference file can be run directly via `bslc test`. Do not break existing registry entries/arities.
+- Registry ownership: each task registers its new types/globals in `bsl-conformance/src/registry.rs` and `runtime.new_object`/`call_builtin`/global properties so its target reference file can be run directly via `bslco test`. Do not break existing registry entries/arities.
 - Sorting/type coercion/formatting/clock helpers only as needed by target tests; add shared helpers to avoid later duplication. `НаправлениеСортировки` global property initialized in `Runtime::install_standard_globals` with fields `Возр`/`Убыв`; tests read them via `HirExpr::GlobalProperty`.
 - Existing 386 tests + parse-all + reference_m2/m3/m3b must stay green; warning-free; TDD per task; report unresolved failures honestly rather than weakening tests.
 
@@ -41,9 +41,9 @@
 - Type descriptors: `ОписаниеТипов` (type string comma-separated, optional qualifier args; properties `КвалификаторыЧисла`, `КвалификаторыСтроки`, etc. as referenced), `КвалификаторыЧисла` (digits/fraction/sign/`ДопустимыйЗнак` property for enum test compatibility), `КвалификаторыСтроки` (length), minimal `КвалификаторыДаты`/others if referenced; coercion of numbers/strings to descriptor types per tests (digits overflow saturation, non-numeric string -> 0, `ДоступныеЗначения` filtering -> Undefined when not allowed/coerced not member).
 - Stub `ЗаписьXML` constructible type (`Новый ЗаписьXML`) producing heap object with type name `ЗаписьXML` (used in mixed sort test); add to standard registry; also `ЧтениеJSON` already exists.
 - Shared helper `global property НаправлениеСортировки` installed in `Runtime::install_standard_globals` (`Возр`/`Убыв` fields; values interpreted by sorts); register in standard registry; update registry types/globals with by_value params as needed.
-- Tests: direct runtime `tests/value_list.rs` covering all 23 reference scenarios; verify `bslc test C:/w/onescript/OneScript/tests/value-list.os` 23/23 green; keep workspace green.
+- Tests: direct runtime `tests/value_list.rs` covering all 23 reference scenarios; verify `bslco test C:/w/onescript/OneScript/tests/value-list.os` 23/23 green; keep workspace green.
 
-**Steps:** [ ] read `value-list.os`; [ ] write RED tests; [ ] implement runtime/types/registry; [ ] run focused + workspace + `bslc test value-list.os`; commit `feat(runtime): add ValueList, type descriptors and list sorting/coercion`.
+**Steps:** [ ] read `value-list.os`; [ ] write RED tests; [ ] implement runtime/types/registry; [ ] run focused + workspace + `bslco test value-list.os`; commit `feat(runtime): add ValueList, type descriptors and list sorting/coercion`.
 
 ---
 
@@ -59,9 +59,9 @@
 - Type coercion for column `ОписаниеТипов` when assigning values/loading/collapsing (digits/string length/date), type errors; `ЗаписьXML`/`ЧтениеJSON`/`Цифры`? use existing/new Type values.
 - Needed globals/builtins for valuetable tests: minimal `Формат(value, "ЧГ=")` (number-to-string; tests use keys generated with same call, implement enough), `ТекущаяУниверсальнаяДатаВМиллисекундах()` (monotonic elapsed ms Int; for performance test indexed search must be far faster than linear), `ЗагрузитьСценарийИзСтроки` class object sorting already available (ensure sorted class rows work); register these with registry by_value arities; existing `ЗагрузитьСценарийИзСтроки`/`Формат` etc.
 - Exact error strings asserted in tests via `ИнформацияОбОшибке().Описание`; no `NullReferenceException` leaks; no panics; index search optimization ensuring performance test passes reliably (large table index lookup O(1)/map vs linear; ensure not flaky by making indexed path much faster).
-- Tests: direct runtime `tests/value_table.rs` plus `bslc test valuetable.os` 59/59 green; existing tests green.
+- Tests: direct runtime `tests/value_table.rs` plus `bslco test valuetable.os` 59/59 green; existing tests green.
 
-**Steps:** [ ] read `valuetable.os`; [ ] write RED tests for table core/features; [ ] implement runtime table/indices/helpers/registry; [ ] run focused + workspace + `bslc test valuetable.os`; fix until 59/59; commit `feat(runtime): add ValueTable columns, rows, find/sort/collapse and indices`.
+**Steps:** [ ] read `valuetable.os`; [ ] write RED tests for table core/features; [ ] implement runtime table/indices/helpers/registry; [ ] run focused + workspace + `bslco test valuetable.os`; fix until 59/59; commit `feat(runtime): add ValueTable columns, rows, find/sort/collapse and indices`.
 
 ---
 
@@ -72,7 +72,7 @@
 **Produced:**
 - ValueTree runtime types `ДеревоЗначений`, `КолонкиДереваЗначений`, `СтрокаДереваЗначений`, `СтрокиДереваЗначений`; shared column model with table semantics (add/insert/delete/move/find/index/get/count/clear/by name, type descriptors). Tree root collection `Строки` supports `Добавить()`/`Вставить`/`Удалить`/`Сдвинуть`/`Индекс`/`Количество`/`Очистить`/`Получить`, nested node `.Строки` child collection; node `.Родитель`, `.Уровень`, `.Индекс`, built-in properties per tests; columns `.Ширина` etc; `Скопировать`; `ВыгрузитьКолонку`/`ЗагрузитьКолонку` recursive row hierarchy; `Найти(value[, column[, recursive]])` / `НайтиСтроки(Structure[, recursive])` per tests; `Сортировать(columnsSpec[, recursive])`; `Итог(column[, includeChildren])` per tests; type coercion / errors / load-unload; property/access by column name/index; edge cases around adding/deleting columns and accessing nodes.
 - Ensure table/tree/list `Найти`/`НайтиСтроки` strict typed equality for `find-in-collections.os`: Bool not equal Int 0/1, etc; all 14 tests pass (Array/FixedArray/List/Table/Tree rows/find rows).
-- Tests: `value_tree.rs`/`collection_search.rs` direct + `bslc test valuetree.os` 15/15 and `bslc test find-in-collections.os` 14/14; all prior green.
+- Tests: `value_tree.rs`/`collection_search.rs` direct + `bslco test valuetree.os` 15/15 and `bslco test find-in-collections.os` 14/14; all prior green.
 
 **Steps:** [ ] read tests; [ ] write RED tests; [ ] implement tree/registry/search fixes; [ ] focused + workspace + both reference files green; commit `feat(runtime): add ValueTree hierarchy/search and strict collection find semantics`.
 
@@ -83,13 +83,13 @@
 **Files:** create `crates/bsl-conformance/tests/reference_m3b2.rs`; modify `README.md`; fix any remaining integration gaps.
 
 **Produced:**
-- `reference_m3b2.rs` ignored requiring `BSLC_REFERENCE_TESTS`, targets/counts: `value-list.os` 23, `valuetable.os` 59, `valuetree.os` 15, `find-in-collections.os` 14; assertions total_tests/failed_tests==0/ok/checks>0 with debug context.
+- `reference_m3b2.rs` ignored requiring `BSLCO_REFERENCE_TESTS`, targets/counts: `value-list.os` 23, `valuetable.os` 59, `valuetree.os` 15, `find-in-collections.os` 14; assertions total_tests/failed_tests==0/ok/checks>0 with debug context.
 - README status M3b-2 with targeted files passing and verification command; preserve existing commands.
-- Full verification: workspace tests, parse-all 186, reference_m2 (3), reference_m3 (136), reference_m3b (17), reference_m3b2 (111) all green warning-free; `bslc test` on four target files green; commit `test(conformance): add M3b-2 data-structure reference acceptance and README`.
+- Full verification: workspace tests, parse-all 186, reference_m2 (3), reference_m3 (136), reference_m3b (17), reference_m3b2 (111) all green warning-free; `bslco test` on four target files green; commit `test(conformance): add M3b-2 data-structure reference acceptance and README`.
 
 ---
 
 ## M3b-2 Acceptance Checklist
-- [ ] `value-list.os` 23/23, `valuetable.os` 59/59, `valuetree.os` 15/15, `find-in-collections.os` 14/14 green via `bslc test`/harness; 111 new reference tests total.
+- [ ] `value-list.os` 23/23, `valuetable.os` 59/59, `valuetree.os` 15/15, `find-in-collections.os` 14/14 green via `bslco test`/harness; 111 new reference tests total.
 - [ ] Runtime/type descriptions/qualifiers/stubs/registry entries complete and consistent; canonical type labels; GC/ops exhaustive; no panics; exact error strings.
 - [ ] Workspace 386+ tests, parse-all 186, reference_m2 1/1, reference_m3 136/136, reference_m3b 17/17, reference_m3b2 111/111 green; warning-free; README M3b-2; no external crates/clean-room.

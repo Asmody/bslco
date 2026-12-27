@@ -18,7 +18,7 @@ fn temp_dir(name: &str) -> PathBuf {
     let id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
     let mut path = std::env::temp_dir();
     path.push(format!(
-        "bslc_global_files_http_{name}_{}_{id}",
+        "bslco_global_files_http_{name}_{}_{id}",
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&path);
@@ -652,7 +652,7 @@ fn environment_variable_and_binary_string_conversions_work() {
     let utf8 = member(&mut rt, encoding_enum, "UTF8");
 
     // Environment variables.
-    let env_name = "BSLC_TASK7_ENV_TEST_VAR";
+    let env_name = "BSLCO_TASK7_ENV_TEST_VAR";
     std::env::set_var(env_name, "значение-среды");
     let name_utf8 = s(&mut rt, env_name);
     let value = rt

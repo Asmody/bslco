@@ -1,8 +1,8 @@
-# bslc M1c — AIR Optimizations, Default Thunks and Register Bytecode Implementation Plan
+# bslco M1c — AIR Optimizations, Default Thunks and Register Bytecode Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Complete spec milestone M1 for `bslc`: safe AIR optimizations (constant fold, dead pure-op elimination, branch simplification/unreachable-block removal), default-parameter literal thunks, and AIR→register-bytecode encoding with validation, line/handler tables, disassembler and snapshots; update README to M1c.
+**Goal:** Complete spec milestone M1 for `bslco`: safe AIR optimizations (constant fold, dead pure-op elimination, branch simplification/unreachable-block removal), default-parameter literal thunks, and AIR→register-bytecode encoding with validation, line/handler tables, disassembler and snapshots; update README to M1c.
 
 **Architecture:** Extends `crates/bsl-ir`: `opt.rs` transforms validated `AirModule`s preserving `validate() == Ok`; `AirParam.default_thunk: Option<FuncId>` + `lower.rs` appends zero-arg literal thunk `AirFunction`s after normal functions; `bytecode.rs` defines register bytecode (`BytecodeModule`/`BytecodeFunction`/`BytecodeInstr`/`ExceptionHandler`), `encode_module(&AirModule) -> Result<BytecodeModule, Vec<AirValidationError>>`, bytecode validator, and `line_table()`; `disasm.rs` renders deterministic textual disassembly. Bytecode executes in M2 (VM); LLVM AOT in M4.
 
@@ -18,12 +18,12 @@
 
 ## Global Constraints
 
-- Repo `C:\w\rust\bslc`; clean-room: do not copy code from the OneScript C# repo (behavior/tests only).
+- Repo `C:\w\rust\bslco`; clean-room: do not copy code from the OneScript C# repo (behavior/tests only).
 - Rust 1.101, edition 2021; no external crates; no runtime/VM/LLVM code.
 - Optimizations run on validated AIR and must preserve `AirModule::validate() == Ok` and semantics: fold only `ToBool(Bool)`, `Not(Bool)`, `Eq/NotEq` on same primitive constants (`Bool`/`Null`/`Undefined`), `And/Or` on `Bool`; DCE removes only non-throwing pure dest ops (`Const`, `SlotGet`, `RefMakeSlot`) with unused dest; never remove may-throw ops, side effects, `CatchException`, terminators; remove unreachable blocks and remap all block refs (`Jump`/`Branch`/`Raise.unwind`/op `unwind`).
 - Default thunks: `AirParam.default_thunk: Option<FuncId>`; thunk functions appended after all method functions so existing function ids stay unchanged (`$entry` 0, methods in HIR order, then `$default_<method>_<param>` in declaration order); optional param without default has `default_thunk: None`; non-literal default emits `air.non_literal_default` at expr span and returns Undefined constant thunk.
 - Bytecode: register operands are AIR `ValueId` numbers (`Reg = u32`); `register_count = AirFunction.value_count`; per-function deduplicated `constants: Vec<AirConst>`; blocks flattened in block-id order (block start pcs); AIR `AirOp.unwind` and `AirTerminator::Raise.unwind` become disjoint sorted `ExceptionHandler { start_pc, end_pc (exclusive), handler_pc }` ranges; `BytecodeOp.span` preserves AIR op spans and `BytecodeFunction::line_table()` compresses them to `LineSpan { start_pc, end_pc, span }`.
-- Work only inside `C:\w\rust\bslc`; implementers do not modify spec/plan docs; commit on the feature branch; commit `Cargo.lock` if changed.
+- Work only inside `C:\w\rust\bslco`; implementers do not modify spec/plan docs; commit on the feature branch; commit `Cargo.lock` if changed.
 
 ## Review Focus
 
@@ -1513,7 +1513,7 @@ use bsl_semantics::module_graph::ModuleLoader;
 
 fn temp_dir(name: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
-    path.push(format!("bslc_m1c_e2e_{}_{}", name, std::process::id()));
+    path.push(format!("bslco_m1c_e2e_{}_{}", name, std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
     path
@@ -1656,7 +1656,7 @@ with:
 
 - [ ] **Step 4: Run all tests and acceptance**
 
-Run: `cargo test -p bsl-ir`, `cargo test --workspace`, and `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-cli --test parse_all -- --ignored --quiet`.
+Run: `cargo test -p bsl-ir`, `cargo test --workspace`, and `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-cli --test parse_all -- --ignored --quiet`.
 Expected: snapshot and e2e pass; all prior tests pass; warning-free; parse-all green. If the golden disassembly differs only because `$entry` register count or op formatting differs from the expected string above, verify the encoder output is semantically correct (value_count=0 for empty entry, constants deduped, block order) and adjust only formatting/expectation to actual encoded structure — do not change AIR lowering semantics.
 
 - [ ] **Step 5: Commit**

@@ -3,9 +3,9 @@ use std::path::Path;
 use bsl_conformance::run_test_file;
 
 #[test]
-#[ignore = "requires BSLC_REFERENCE_TESTS pointing at OneScript tests directory"]
+#[ignore = "requires BSLCO_REFERENCE_TESTS pointing at OneScript tests directory"]
 fn m3b2_reference_tests_pass_on_vm() {
-    let root = std::env::var("BSLC_REFERENCE_TESTS").expect("BSLC_REFERENCE_TESTS");
+    let root = std::env::var("BSLCO_REFERENCE_TESTS").expect("BSLCO_REFERENCE_TESTS");
     let targets = [
         ("value-list.os", 23usize),
         ("valuetable.os", 59),

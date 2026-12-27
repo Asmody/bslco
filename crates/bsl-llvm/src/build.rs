@@ -149,7 +149,7 @@ impl TempDir {
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
         let path = std::env::temp_dir().join(format!(
-            "bslc_build_{}_{}_{}",
+            "bslco_build_{}_{}_{}",
             std::process::id(),
             id,
             nanos
@@ -639,7 +639,7 @@ mod tests {
     #[test]
     fn run_tool_reports_missing_tool_as_spawn_failure() {
         let missing = std::env::temp_dir().join(format!(
-            "bslc_missing_tool_{}_{}",
+            "bslco_missing_tool_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(UNIX_EPOCH)

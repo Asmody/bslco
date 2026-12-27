@@ -1954,21 +1954,21 @@ fn bsl_rt_new_reads_gc_stress_env_and_test_apis_handle_null() {
     let _env_guard = GC_STRESS_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let previous = std::env::var("BSLC_GC_STRESS").ok();
-    std::env::set_var("BSLC_GC_STRESS", "1");
+    let previous = std::env::var("BSLCO_GC_STRESS").ok();
+    std::env::set_var("BSLCO_GC_STRESS", "1");
     let stressed = new_rt(0);
     let stressed_flag = aot(stressed).gc_stress;
     let stressed_heap = aot(stressed).runtime.heap.gc_stress();
     free_rt(stressed);
 
-    std::env::set_var("BSLC_GC_STRESS", "0");
+    std::env::set_var("BSLCO_GC_STRESS", "0");
     let normal = new_rt(0);
     let normal_flag = aot(normal).gc_stress;
     free_rt(normal);
 
     match previous {
-        Some(value) => std::env::set_var("BSLC_GC_STRESS", value),
-        None => std::env::remove_var("BSLC_GC_STRESS"),
+        Some(value) => std::env::set_var("BSLCO_GC_STRESS", value),
+        None => std::env::remove_var("BSLCO_GC_STRESS"),
     }
 
     assert!(stressed_flag);

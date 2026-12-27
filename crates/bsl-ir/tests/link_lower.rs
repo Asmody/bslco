@@ -8,7 +8,7 @@ use bsl_syntax::SourceId;
 
 fn temp_dir(name: &str) -> PathBuf {
     let mut p = std::env::temp_dir();
-    p.push(format!("bslc_m1b_link_lower_{}_{}", name, std::process::id()));
+    p.push(format!("bslco_m1b_link_lower_{}_{}", name, std::process::id()));
     let _ = fs::remove_dir_all(&p);
     fs::create_dir_all(&p).unwrap();
     p

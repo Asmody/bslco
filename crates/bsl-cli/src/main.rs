@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "usage: bslc check <file-or-dir>...\n       bslc test <file-or-dir>...\n       bslc build <script.os> [-o <exe>] [--emit-llvm <dir>]\n       bslc aot-test <script.os> [-o <exe>] [--emit-llvm <dir>]";
+const USAGE: &str = "usage: bslco check <file-or-dir>...\n       bslco test <file-or-dir>...\n       bslco build <script.os> [-o <exe>] [--emit-llvm <dir>]\n       bslco aot-test <script.os> [-o <exe>] [--emit-llvm <dir>]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -13,7 +13,7 @@ fn main() -> ExitCode {
         Some("check") => {
             let paths = &args[1..];
             if paths.is_empty() {
-                eprintln!("usage: bslc check <file-or-dir>...");
+                eprintln!("usage: bslco check <file-or-dir>...");
                 return ExitCode::from(2);
             }
             match check::run_check(paths) {
@@ -29,7 +29,7 @@ fn main() -> ExitCode {
         Some("build") => run_build(&args[1..]),
         Some("aot-test") => run_aot_test(&args[1..]),
         Some("--version") | Some("-V") => {
-            println!("bslc 0.1.0");
+            println!("bslco 0.1.0");
             ExitCode::SUCCESS
         }
         Some("--help") | Some("-h") | None => {
@@ -46,7 +46,7 @@ fn main() -> ExitCode {
 
 fn run_test(paths: &[String]) -> ExitCode {
     if paths.is_empty() {
-        eprintln!("usage: bslc test <file-or-dir>...");
+        eprintln!("usage: bslco test <file-or-dir>...");
         return ExitCode::from(2);
     }
 
@@ -128,7 +128,7 @@ enum ParsedBuild {
 }
 
 fn build_usage(command: &str) -> String {
-    format!("usage: bslc {command} <script.os> [-o <exe>] [--emit-llvm <dir>]")
+    format!("usage: bslco {command} <script.os> [-o <exe>] [--emit-llvm <dir>]")
 }
 
 fn parse_build_args(command: &str, args: &[String]) -> Result<ParsedBuild, ExitCode> {

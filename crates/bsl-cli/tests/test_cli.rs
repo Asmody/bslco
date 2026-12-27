@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn bslc() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_bslc"))
+fn bslco() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_bslco"))
 }
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
@@ -12,7 +12,7 @@ static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 fn temp_dir(name: &str) -> PathBuf {
     let id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
     let mut path = std::env::temp_dir();
-    path.push(format!("bslc_cli_test_{name}_{}_{id}", std::process::id()));
+    path.push(format!("bslco_cli_test_{name}_{}_{id}", std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
     path
@@ -39,7 +39,7 @@ fn test_passing_file_exits_zero_and_prints_summary() {
 "#;
     let dir = temp_dir("passing");
     let path = write_script(&dir, "passing.os", script);
-    let output = bslc()
+    let output = bslco()
         .args(["test", path.to_str().unwrap()])
         .output()
         .unwrap();
@@ -70,7 +70,7 @@ fn test_failing_file_exits_one_and_prints_failure() {
 "#;
     let dir = temp_dir("failing");
     let path = write_script(&dir, "failing.os", script);
-    let output = bslc()
+    let output = bslco()
         .args(["test", path.to_str().unwrap()])
         .output()
         .unwrap();
@@ -99,7 +99,7 @@ fn test_setup_assertion_failure_exits_one() {
 "#;
     let dir = temp_dir("setup_failure");
     let path = write_script(&dir, "setup_failure.os", script);
-    let output = bslc()
+    let output = bslco()
         .args(["test", path.to_str().unwrap()])
         .output()
         .unwrap();
@@ -137,7 +137,7 @@ fn test_directory_collects_os_files_recursively() {
     fs::create_dir_all(&nested).unwrap();
     write_script(&nested, "ok.os", passing);
     write_script(&dir, "readme.txt", "not bsl");
-    let output = bslc()
+    let output = bslco()
         .args(["test", dir.to_str().unwrap()])
         .output()
         .unwrap();
@@ -156,20 +156,20 @@ fn test_directory_collects_os_files_recursively() {
 
 #[test]
 fn test_without_paths_exits_two_with_usage() {
-    let output = bslc().arg("test").output().unwrap();
+    let output = bslco().arg("test").output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("usage: bslc test"), "stderr: {stderr}");
+    assert!(stderr.contains("usage: bslco test"), "stderr: {stderr}");
 }
 
 #[test]
 fn help_and_unknown_command_mention_test() {
-    let help = bslc().arg("--help").output().unwrap();
+    let help = bslco().arg("--help").output().unwrap();
     assert!(help.status.success());
     let stdout = String::from_utf8_lossy(&help.stdout);
     assert!(stdout.contains("test"), "stdout: {stdout}");
 
-    let unknown = bslc().arg("bogus").output().unwrap();
+    let unknown = bslco().arg("bogus").output().unwrap();
     assert_eq!(unknown.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&unknown.stderr);
     assert!(stderr.contains("test"), "stderr: {stderr}");

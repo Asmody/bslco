@@ -1,10 +1,10 @@
-# bslc M0 — Frontend Skeleton Implementation Plan
+# bslco M0 — Frontend Skeleton Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build the M0 frontend skeleton of the clean-room `bslc` BSL runtime/compiler: a Rust workspace with `bsl-syntax` (source model, diagnostics, lexer, preprocessor, AST, parser) and the `bslc` CLI whose `check` command parses the whole reference test corpus without errors.
+**Goal:** Build the M0 frontend skeleton of the clean-room `bslco` BSL runtime/compiler: a Rust workspace with `bsl-syntax` (source model, diagnostics, lexer, preprocessor, AST, parser) and the `bslco` CLI whose `check` command parses the whole reference test corpus without errors.
 
-**Architecture:** A Cargo workspace in `C:\w\rust\bslc` with `crates/bsl-syntax` (pure library, no runtime dependency) and `crates/bsl-cli` (binary `bslc`). The pipeline is `SourceText -> preprocess -> lex -> parse`, producing an AST plus `Diagnostic`s with byte spans; `bslc check` recursively parses `.os` files and reports `file:line:col: error[code]: message`. This plan implements only milestone M0 from the spec; later milestones get their own plans.
+**Architecture:** A Cargo workspace in `C:\w\rust\bslco` with `crates/bsl-syntax` (pure library, no runtime dependency) and `crates/bsl-cli` (binary `bslco`). The pipeline is `SourceText -> preprocess -> lex -> parse`, producing an AST plus `Diagnostic`s with byte spans; `bslco check` recursively parses `.os` files and reports `file:line:col: error[code]: message`. This plan implements only milestone M0 from the spec; later milestones get their own plans.
 
 **Tech Stack:** Rust 1.101 (edition 2021), `cargo test`; no external crates in M0.
 
@@ -12,13 +12,13 @@
 
 ## Global Constraints
 
-- Project repo: `C:\w\rust\bslc` (git branch `main`).
+- Project repo: `C:\w\rust\bslco` (git branch `main`).
 - Clean-room: do not copy code from the OneScript C# repository; the reference implementation and `tests/*.os` are behavioral reference/conformance oracle only.
 - Rust edition 2021; no parser-generator crates (`logos`, `pest`, `lalrpop`, `chumsky`, `nom`) in the core syntax crate (spec §3.2).
 - Sources in scope for M0 are UTF-8 (with or without BOM); `SourceText::new` strips a leading BOM (`\u{feff}`), line/column diagnostics are 1-based, columns counted in Unicode scalar values.
 - Hand-written lexer and recursive-descent + Pratt parser (spec §3.2, §3.4).
 - All diagnostics carry a byte `Span` into the original source; `#Если`-filtered lines are blanked with spaces preserving byte offsets and line breaks.
-- CLI binary name: `bslc`; commands in M0: `check`, `--version`, `--help`.
+- CLI binary name: `bslco`; commands in M0: `check`, `--version`, `--help`.
 - No runtime, semantics, AIR, VM, or LLVM code in M0.
 - Commit `Cargo.lock` whenever dependencies/members change; CI must run `cargo test --workspace` on Windows and Linux.
 
@@ -286,7 +286,7 @@ Expected: PASS (4 tests).
 - [ ] **Step 5: Commit**
 
 ```bash
-cd /c/w/rust/bslc
+cd /c/w/rust/bslco
 git add Cargo.toml Cargo.lock crates/bsl-syntax
 git commit -m "feat(syntax): add workspace, source model and diagnostics"
 ```
@@ -3572,7 +3572,7 @@ git commit -m "feat(syntax): add preprocessor and parse_module pipeline"
 
 ---
 
-### Task 8: `bslc check` CLI
+### Task 8: `bslco check` CLI
 
 **Files:**
 - Create: `crates/bsl-cli/Cargo.toml`
@@ -3585,7 +3585,7 @@ git commit -m "feat(syntax): add preprocessor and parse_module pipeline"
 
 **Interfaces:**
 - Consumes: `bsl_syntax::{parse_module, SourceId, SourceText, Severity}`.
-- Produces: binary `bslc` with `bslc check <file-or-dir>...`, `--version`, `--help`; exit codes 0 (no errors), 1 (parse errors), 2 (usage/io errors).
+- Produces: binary `bslco` with `bslco check <file-or-dir>...`, `--version`, `--help`; exit codes 0 (no errors), 1 (parse errors), 2 (usage/io errors).
 
 - [ ] **Step 1: Write the failing CLI tests and fixtures**
 
@@ -3621,8 +3621,8 @@ git commit -m "feat(syntax): add preprocessor and parse_module pipeline"
 ```rust
 use std::process::Command;
 
-fn bslc() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_bslc"))
+fn bslco() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_bslco"))
 }
 
 fn fixture(name: &str) -> String {
@@ -3631,7 +3631,7 @@ fn fixture(name: &str) -> String {
 
 #[test]
 fn check_valid_file_exits_zero() {
-    let output = bslc().args(["check", &fixture("valid.os")]).output().unwrap();
+    let output = bslco().args(["check", &fixture("valid.os")]).output().unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -3644,7 +3644,7 @@ fn check_valid_file_exits_zero() {
 
 #[test]
 fn check_invalid_file_reports_position_and_exits_one() {
-    let output = bslc().args(["check", &fixture("invalid.os")]).output().unwrap();
+    let output = bslco().args(["check", &fixture("invalid.os")]).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("invalid.os:3:1: error["), "stdout: {stdout}");
@@ -3656,7 +3656,7 @@ fn check_directory_recursively_finds_os_files() {
     let dir = fixture("")
         .trim_end_matches(|c: char| c == '/' || c == '\\')
         .to_string();
-    let output = bslc().args(["check", &dir]).output().unwrap();
+    let output = bslco().args(["check", &dir]).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("2 files checked"), "stdout: {stdout}");
@@ -3665,11 +3665,11 @@ fn check_directory_recursively_finds_os_files() {
 
 #[test]
 fn version_and_unknown_command() {
-    let version = bslc().arg("--version").output().unwrap();
+    let version = bslco().arg("--version").output().unwrap();
     assert!(version.status.success());
-    assert!(String::from_utf8_lossy(&version.stdout).contains("bslc 0.1.0"));
+    assert!(String::from_utf8_lossy(&version.stdout).contains("bslco 0.1.0"));
 
-    let unknown = bslc().arg("bogus").output().unwrap();
+    let unknown = bslco().arg("bogus").output().unwrap();
     assert_eq!(unknown.status.code(), Some(2));
 }
 ```
@@ -3701,7 +3701,7 @@ version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "bslc"
+name = "bslco"
 path = "src/main.rs"
 
 [dependencies]
@@ -3721,7 +3721,7 @@ fn main() -> ExitCode {
         Some("check") => {
             let paths = &args[1..];
             if paths.is_empty() {
-                eprintln!("usage: bslc check <file-or-dir>...");
+                eprintln!("usage: bslco check <file-or-dir>...");
                 return ExitCode::from(2);
             }
             match check::run_check(paths) {
@@ -3734,16 +3734,16 @@ fn main() -> ExitCode {
             }
         }
         Some("--version") | Some("-V") => {
-            println!("bslc 0.1.0");
+            println!("bslco 0.1.0");
             ExitCode::SUCCESS
         }
         Some("--help") | Some("-h") | None => {
-            println!("usage: bslc check <file-or-dir>...");
+            println!("usage: bslco check <file-or-dir>...");
             ExitCode::SUCCESS
         }
         Some(other) => {
             eprintln!("unknown command: {other}");
-            eprintln!("usage: bslc check <file-or-dir>...");
+            eprintln!("usage: bslco check <file-or-dir>...");
             ExitCode::from(2)
         }
     }
@@ -3829,7 +3829,7 @@ Expected: PASS (4 tests). The invalid fixture produces `parse.unexpected_keyword
 
 ```bash
 git add Cargo.toml Cargo.lock crates/bsl-cli
-git commit -m "feat(cli): add bslc check command"
+git commit -m "feat(cli): add bslco check command"
 ```
 
 ---
@@ -3845,7 +3845,7 @@ git commit -m "feat(cli): add bslc check command"
 
 **Interfaces:**
 - Consumes: `bsl_syntax::parse_module`, `bsl_syntax::{SourceId, SourceText, Severity}`.
-- Produces: ignored integration test `parse_all_reference_corpus` reading `BSLC_REFERENCE_TESTS`, always-on edge-case tests, deterministic no-panic fuzz test, README instructions.
+- Produces: ignored integration test `parse_all_reference_corpus` reading `BSLCO_REFERENCE_TESTS`, always-on edge-case tests, deterministic no-panic fuzz test, README instructions.
 
 - [ ] **Step 1: Add the parse-all and edge-case tests**
 
@@ -3878,10 +3878,10 @@ fn collect_os(path: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-#[ignore = "requires BSLC_REFERENCE_TESTS pointing at the OneScript tests directory"]
+#[ignore = "requires BSLCO_REFERENCE_TESTS pointing at the OneScript tests directory"]
 fn parse_all_reference_corpus() {
-    let root = std::env::var("BSLC_REFERENCE_TESTS")
-        .expect("BSLC_REFERENCE_TESTS must point to the OneScript tests directory");
+    let root = std::env::var("BSLCO_REFERENCE_TESTS")
+        .expect("BSLCO_REFERENCE_TESTS must point to the OneScript tests directory");
     let mut files = Vec::new();
     collect_os(Path::new(&root), &mut files);
     files.sort();
@@ -4038,13 +4038,13 @@ fn parser_never_panics_on_garbage() {
 Run: `cargo test`
 Expected: all non-ignored tests pass. Then run the ignored parse-all test:
 
-Run: `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-cli --test parse_all -- --ignored --nocapture`
+Run: `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-cli --test parse_all -- --ignored --nocapture`
 Expected: `parsed N files (2 expected-error fixtures)` where N is all `.os` files under `tests/`; the two intentionally-invalid fixtures are `preprocessor/use-fail.os` and `preprocessor/multiline-fail.os` (they must produce errors). If any other file fails, minimize each failure to the smallest snippet, add it to `crates/bsl-cli/tests/corpus_edge_cases.rs`, fix the lexer/preprocessor/parser, and repeat until parse-all passes. Likely areas to check: annotations in `tests/annotations.os`, preprocessor fixtures in `tests/preprocessor/`, labels in `tests/goto.os`, handlers in `tests/events.os`, `Выполнить` in `tests/eval.os`, multiline strings in `tests/eratosthenes.os`/`tests/cgi-output.os`, `#native` in `tests/native-module.os` and `tests/native-lib/*`, BOM/CRLF files.
 
 - [ ] **Step 3: Run CLI smoke check on the reference corpus**
 
-Run: `cargo run -p bsl-cli --bin bslc -- check C:/w/onescript/OneScript/tests`
-Expected: exit code 1, and the only `error[` lines are diagnostics for `preprocessor/multiline-fail.os` and `preprocessor/use-fail.os` (the same two expected-error fixtures); every other `.os` file reports no errors. Verify: `cargo run -p bsl-cli --bin bslc -- check C:/w/onescript/OneScript/tests | grep "error\\["` shows only those two paths.
+Run: `cargo run -p bsl-cli --bin bslco -- check C:/w/onescript/OneScript/tests`
+Expected: exit code 1, and the only `error[` lines are diagnostics for `preprocessor/multiline-fail.os` and `preprocessor/use-fail.os` (the same two expected-error fixtures); every other `.os` file reports no errors. Verify: `cargo run -p bsl-cli --bin bslco -- check C:/w/onescript/OneScript/tests | grep "error\\["` shows only those two paths.
 
 - [ ] **Step 4: Add Windows/Linux CI workflow**
 
@@ -4074,11 +4074,11 @@ jobs:
 Replace `README.md` content:
 
 ```markdown
-# bslc
+# bslco
 
 Независимая (clean-room) реализация исполнителя скриптов BSL и компилятора в нативный код через LLVM на Rust.
 
-- Статус: **M0 — frontend skeleton** (лексер, препроцессор, парсер, `bslc check`).
+- Статус: **M0 — frontend skeleton** (лексер, препроцессор, парсер, `bslco check`).
 - Дизайн: [docs/superpowers/specs/2026-12-25-bsl-native-design.md](docs/superpowers/specs/2026-12-25-bsl-native-design.md).
 - План M0: [docs/superpowers/plans/2026-12-25-m0-frontend-skeleton.md](docs/superpowers/plans/2026-12-25-m0-frontend-skeleton.md).
 - Референс поведения — существующая C#-реализация OneScript и её корпус тестов `tests/*.os` (только внешний оракул, код не заимствуется).
@@ -4087,8 +4087,8 @@ Replace `README.md` content:
 
 ```bash
 cargo test
-BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-cli --test parse_all -- --ignored --nocapture
-cargo run -p bsl-cli --bin bslc -- check C:/w/onescript/OneScript/tests
+BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-cli --test parse_all -- --ignored --nocapture
+cargo run -p bsl-cli --bin bslco -- check C:/w/onescript/OneScript/tests
 ```
 ```
 
@@ -4103,9 +4103,9 @@ git commit -m "test(syntax): add reference parse-all, edge cases, fuzz tests and
 
 ## M0 Acceptance Checklist
 
-- [ ] `cargo test` passes in `C:\w\rust\bslc`.
-- [ ] `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-cli --test parse_all -- --ignored --nocapture` passes (all files parse cleanly except the two expected-error fixtures, which fail by design).
-- [ ] `cargo run -p bsl-cli --bin bslc -- check C:/w/onescript/OneScript/tests` exits 1 and reports errors only for `preprocessor/multiline-fail.os` and `preprocessor/use-fail.os`.
+- [ ] `cargo test` passes in `C:\w\rust\bslco`.
+- [ ] `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-cli --test parse_all -- --ignored --nocapture` passes (all files parse cleanly except the two expected-error fixtures, which fail by design).
+- [ ] `cargo run -p bsl-cli --bin bslco -- check C:/w/onescript/OneScript/tests` exits 1 and reports errors only for `preprocessor/multiline-fail.os` and `preprocessor/use-fail.os`.
 - [ ] All diagnostics use `file:line:col: error[code]: message` in CLI output.
 - [ ] `.github/workflows/ci.yml` runs `cargo test --workspace` on `ubuntu-latest` and `windows-latest`.
-- [ ] No changes outside `C:\w\rust\bslc`; no code copied from the OneScript C# repository.
+- [ ] No changes outside `C:\w\rust\bslco`; no code copied from the OneScript C# repository.

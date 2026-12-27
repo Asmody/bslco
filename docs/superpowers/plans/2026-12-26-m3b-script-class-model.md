@@ -1,4 +1,4 @@
-# bslc M3b-1 — Script/Class Object Model, Dynamic Script Loading and Custom Iterators
+# bslco M3b-1 — Script/Class Object Model, Dynamic Script Loading and Custom Iterators
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task.
 
@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Repo `C:\w\rust\bslc`; clean-room; no external crates; `bsl-runtime` only `std`; work only in repo; implementers do not modify spec/plan docs; commit on feature branch `m3b-script-class-model`.
+- Repo `C:\w\rust\bslco`; clean-room; no external crates; `bsl-runtime` only `std`; work only in repo; implementers do not modify spec/plan docs; commit on feature branch `m3b-script-class-model`.
 - **Script object model:** a module is class-like: module vars are fields (exported vars are public fields), methods are module functions, `ПриСозданииОбъекта` is constructor (case-insensitive; required count = last non-optional param + 1), `ЭтотОбъект`/`This` is current frame's `this`. Default module instance has fields `None` and reads/writes module globals (preserves existing behavior); `Новый <Class>` creates `ScriptInstance` with `fields: Some(vec![Undefined; globals.len()])`. Exported member access only via `MemberGet` on ScriptInstance: exported field or exported method -> `BoundMethod` receiver; non-exported method/missing -> BSL error containing `"Метод объекта не обнаружен"` when a non-exported method exists; internal VM calls (constructor, magic method, iterator protocol) find module methods by name regardless export.
 - **Constructors:** find function named `ПриСозданииОбъекта` case-insensitively. Missing constructor: args non-empty -> BSL error containing `"Конструктор не определен"`; no args -> empty instance (e.g. `collection.os`). Arity check: for too many args: `"Слишком много фактических параметров: необходимых параметров: K, передано параметров N"`; for too few: `"Недостаточно фактических параметров: необходимых параметров: K, передано параметров N"` (K = last required index+1, N=args.len(); both expected substrings in `constructor.os` covered). Optional/omitted params use existing default-thunk binding.
 - **Magic representation:** if instance module has method `ОбработкаПолученияПредставления` (case-insensitive), call with two by-ref cells: string `""` and bool `Истина`; read cells after; if standard flag is `Ложь` and string is non-empty/any -> use that string; otherwise default representation = instance `type_name` (class alias used in `Новый`, e.g. `"Проверка"`; for script loaded via `ЗагрузитьСценарий*` type name `"Сценарий"`). Used by `Строка(instance)` and `string + instance` (`Binary Add` when either operand is ScriptInstance). `value_to_string` runtime fallback for ScriptInstance is `type_name`.
@@ -44,9 +44,9 @@
 - Binder/lower: unknown `Новый` identifier -> `HirNewType::Unresolved` no diagnostic; lower `Unresolved` no diagnostic; VM New uses class registry first then runtime.new_object; ensure `Новый ("Области")` dynamic string works.
 - Conformance registry: register type `Файл` constructible; global functions `ПодключитьСценарий(2)`, `ЗагрузитьСценарий(1)`, `ЗагрузитьСценарийИзСтроки(1)`, `ТекущийСценарий(0)`, `ПодробноеПредставлениеОшибки(1)`, `ОбъединитьПути(2 required + 2 optional or 2..4)` (choose 2 required + 2 optional by_value); preserve existing matrix.
 - Conformance harness: `AssertionHost` negation/`Не_()` spawning via `take_spawned_host`; `Содержит`/`Равно` etc honor negated flag; ensure `Ожидаем.Что(...).Не_().Содержит(...)` works and GC roots maintained.
-- Tests: runtime ScriptInstance GC/type/value helpers; VM class/instance tests (constructor/magic fields/This/default instance, default/extra args messages, class alias visibility export-only, dynamic file/source loading paths, `directives.os`-style `Новый ("Имя")`); asserts negation; update any M1/M2 tests affected by binder unknown-type behavior (`compile.rs` unknown type expectation -> adapt to a still-diagnosed case or remove diagnostic test). Target reference: `directives.os` (4) and `constructor.os` (10) via `bslc test` / direct harness test.
+- Tests: runtime ScriptInstance GC/type/value helpers; VM class/instance tests (constructor/magic fields/This/default instance, default/extra args messages, class alias visibility export-only, dynamic file/source loading paths, `directives.os`-style `Новый ("Имя")`); asserts negation; update any M1/M2 tests affected by binder unknown-type behavior (`compile.rs` unknown type expectation -> adapt to a still-diagnosed case or remove diagnostic test). Target reference: `directives.os` (4) and `constructor.os` (10) via `bslco test` / direct harness test.
 
-**Steps:** [ ] write tests RED for runtime/VM/conformance class/dynamic/asserts behavior; [ ] implement; [ ] verify targeted reference tests manually via `bslc test` on `directives.os` and `constructor.os` (must be all green); [ ] workspace + parse-all + reference_m2/m3 green, warning-free; commit `feat(vm): script class model, dynamic loading and constructors`.
+**Steps:** [ ] write tests RED for runtime/VM/conformance class/dynamic/asserts behavior; [ ] implement; [ ] verify targeted reference tests manually via `bslco test` on `directives.os` and `constructor.os` (must be all green); [ ] workspace + parse-all + reference_m2/m3 green, warning-free; commit `feat(vm): script class model, dynamic loading and constructors`.
 
 ---
 
@@ -58,7 +58,7 @@
 - Parser accepts `#Итератор`/`#iterator` as module directive at top (same placement rules as `#Обходимое`); binder validation emits diagnostic `sem.iterator_missing_next` message containing exactly `"Обязательный метод Следующий отсутствует"` when module directive is iterator/итератор and no method `Следующий` exists (case-insensitive); static/dynamic compilations surface it.
 - VM iterator protocol per Global Constraints: ScriptInstance collection -> internal `ПолучитьИтератор` call; ScriptInstance iterator -> `Следующий` + `ТекущийЭлемент`; Array iterator unchanged; errors propagate as BSL exceptions; `Для Каждого` tests existing green; `collection.os` `#Обходимое` + `iterator.os` no annotation both work; annotated/method-style scripts load and work.
 - Harness `ПроверитьКодСОшибкой(code, expected)` validates source (parse_module + bind_module with standard registry + lower_module diagnostics; no execution); pass when error message contains expected substring; else push failure; handle missing args. Expose validation helper in conformance compile/lib.
-- Tests/conformance: add temporary/direct harness test reproducing `iterators/test-iterators.os` cases; compile validation test for `#Итератор` missing method; run all 3 tests of `iterators/test-iterators.os` through `bslc test` green.
+- Tests/conformance: add temporary/direct harness test reproducing `iterators/test-iterators.os` cases; compile validation test for `#Итератор` missing method; run all 3 tests of `iterators/test-iterators.os` through `bslco test` green.
 
 **Steps:** [ ] tests RED; [ ] implement parser/binder/VM/harness; [ ] verify `iterators/test-iterators.os` 3/3; [ ] workspace + parse-all + reference_m2/m3 green; commit `feat(vm): custom iterator protocol and iterator annotation validation`.
 
@@ -69,9 +69,9 @@
 **Files:** create `crates/bsl-conformance/tests/reference_m3b.rs`; modify `README.md`; optionally add integration tests for directives/constructor/iterators; fix any remaining integration gaps in Tasks 1–2.
 
 **Produced:**
-- `reference_m3b.rs` ignored requiring `BSLC_REFERENCE_TESTS`: files expected counts `directives.os` 4, `constructor.os` 10, `iterators/test-iterators.os` 3; assert `total_tests == expected`, `failed_tests == 0`, `ok()`, `checks > 0` (use reference path join `iterators/test-iterators.os`).
+- `reference_m3b.rs` ignored requiring `BSLCO_REFERENCE_TESTS`: files expected counts `directives.os` 4, `constructor.os` 10, `iterators/test-iterators.os` 3; assert `total_tests == expected`, `failed_tests == 0`, `ok()`, `checks > 0` (use reference path join `iterators/test-iterators.os`).
 - README update status: M3b-1 — script/class object model, dynamic loading and custom iterators; mention targeted reference files passing; keep previous commands and add `reference_m3b` command.
-- Run full verification: `cargo test --workspace` (warning-free), parse-all ignored, `reference_m2`, `reference_m3`, `reference_m3b` ignored tests, and `bslc test` on the three reference files; fix remaining failures (within Tasks 1–2 scope or minimal integration fixes; report any uncovered issue).
+- Run full verification: `cargo test --workspace` (warning-free), parse-all ignored, `reference_m2`, `reference_m3`, `reference_m3b` ignored tests, and `bslco test` on the three reference files; fix remaining failures (within Tasks 1–2 scope or minimal integration fixes; report any uncovered issue).
 - Commit `test(conformance): add M3b-1 script/class/iterator acceptance tests and README`.
 
 ---

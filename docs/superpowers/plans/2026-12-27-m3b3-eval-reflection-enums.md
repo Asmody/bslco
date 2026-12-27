@@ -13,10 +13,10 @@
 ## Global Constraints
 
 - Clean-room: do not copy code from the C# OneScript project; `C:/w/onescript/OneScript` and its `tests/*.os` corpus are read-only behavioral reference/oracle. Do not modify or vendor reference tests.
-- Work only in `C:\w\rust\bslc`. Do not add external crates; `bsl-runtime` must depend only on `std` (existing workspace path dependencies are allowed).
+- Work only in `C:\w\rust\bslco`. Do not add external crates; `bsl-runtime` must depend only on `std` (existing workspace path dependencies are allowed).
 - Do not modify spec or plan documents during implementation; implementers report discrepancies instead.
-- Verify with `cargo test` from `C:/w/rust/bslc` (0 failures, no new warnings).
-- Reference tests are ignored and gated by `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests`.
+- Verify with `cargo test` from `C:/w/rust/bslco` (0 failures, no new warnings).
+- Reference tests are ignored and gated by `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests`.
 - Keep prior reference tests green: `reference_m2` (3), `reference_m3` (136), `reference_m3b` (17), `reference_m3b2` (111), plus `parse_all` (186 files, 2 expected-error fixtures).
 - Runtime errors/BSL exceptions that reach BSL code must be catchable as BSL exceptions; existing VM handler behavior must remain intact.
 - GC correctness: values held only in Rust locals across a VM call/safepoint must be rooted via the VM transient root stack.
@@ -59,7 +59,7 @@
   - `dynamic_remap_shifts_module_objects_ids`: unit test (or `bsl-vm` test) that remapping a `VmModule` with `module_objects` shifts values by base.
 
 - [ ] **Step 2: Run the tests to verify they fail**
-  Run: `cargo test -p bsl-semantics --test module_graph --test link` from `C:/w/rust/bslc`.
+  Run: `cargo test -p bsl-semantics --test module_graph --test link` from `C:/w/rust/bslco`.
   Expected: compile/test failures for missing `extra_targets`/`module_objects` or not-loaded directory modules.
 
 - [ ] **Step 3: Implement directory import resolution**
@@ -74,7 +74,7 @@
   - In `append_compiled_unit`, after shifting bytecode module ids by `base`, also add `base` to every `module.module_objects` value before pushing the dynamic module (add a regression test that a dynamic unit with directory import has shifted module-object ids).
 
 - [ ] **Step 4: Run the tests and full workspace**
-  Run: `cargo test` (workspace) and `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m3b2 -- --ignored` from `C:/w/rust/bslc`.
+  Run: `cargo test` (workspace) and `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m3b2 -- --ignored` from `C:/w/rust/bslco`.
   Expected: all green; no warnings.
 
 - [ ] **Step 5: Commit**
@@ -155,7 +155,7 @@
 
 - [ ] **Step 5: Run unit tests and reference `eval.os`**
   Run: `cargo test -p bsl-vm --test vm_eval`.
-  Then add a temporary or permanent conformance test; compile and run `eval.os` with `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests` (or `cargo run -p bsl-cli --bin bslc -- test C:/w/onescript/OneScript/tests/eval.os`). Expected: 20/20 tests pass, 0 failures. If not, inspect failures and fix; do not modify reference test or spec.
+  Then add a temporary or permanent conformance test; compile and run `eval.os` with `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests` (or `cargo run -p bsl-cli --bin bslco -- test C:/w/onescript/OneScript/tests/eval.os`). Expected: 20/20 tests pass, 0 failures. If not, inspect failures and fix; do not modify reference test or spec.
 
 - [ ] **Step 6: Commit**
   ```bash
@@ -223,8 +223,8 @@
 - [ ] **Step 5: Run unit tests and reference `annotations.os`/`enum.os`**
   Run: `cargo test -p bsl-runtime -p bsl-vm`.
   Run:
-  `cargo run --quiet -p bsl-cli --bin bslc -- test C:/w/onescript/OneScript/tests/annotations.os`
-  `cargo run --quiet -p bsl-cli --bin bslc -- test C:/w/onescript/OneScript/tests/enum.os`
+  `cargo run --quiet -p bsl-cli --bin bslco -- test C:/w/onescript/OneScript/tests/annotations.os`
+  `cargo run --quiet -p bsl-cli --bin bslco -- test C:/w/onescript/OneScript/tests/enum.os`
   Expected: annotations 6/6 and enum 4/4, 0 failures. Fix failures; do not modify reference tests.
 
 - [ ] **Step 6: Commit**
@@ -244,27 +244,27 @@
 
 **Interfaces:**
 - Consumes: `bsl_conformance::run_test_file`; Task 1–3 implementations.
-- Produces: ignored integration test `m3b3_reference_tests_pass_on_vm` reading `BSLC_REFERENCE_TESTS` and asserting:
+- Produces: ignored integration test `m3b3_reference_tests_pass_on_vm` reading `BSLCO_REFERENCE_TESTS` and asserting:
   - `eval.os`: 20 tests, 0 failed, `ok()`, `checks > 0`
   - `annotations.os`: 6 tests, 0 failed, `ok()`, `checks > 0`
   - `enum.os`: 4 tests, 0 failed, `ok()`, `checks > 0`
   - `symbols.os`: 4 tests, 0 failed, `ok()` only (this file reports `checks == 0` on success because it asserts only via exception-catch; do **not** require `checks > 0` for `symbols.os`)
 
-- [ ] **Step 1: Add reference test file** mirroring `reference_m3b2.rs` style with targets and counts above. Keep `#[ignore = "requires BSLC_REFERENCE_TESTS pointing at OneScript tests directory"]`.
+- [ ] **Step 1: Add reference test file** mirroring `reference_m3b2.rs` style with targets and counts above. Keep `#[ignore = "requires BSLCO_REFERENCE_TESTS pointing at OneScript tests directory"]`.
 
 - [ ] **Step 2: Run the ignored suite**
-  Run: `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m3b3 -- --ignored --nocapture`.
+  Run: `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m3b3 -- --ignored --nocapture`.
   Expected: 4/4 files pass, 34 tests, all `failed_tests == 0`, `ok()`; `checks > 0` required for `eval.os`, `annotations.os`, `enum.os`.
 
 - [ ] **Step 3: Run full verification**
-  From `C:/w/rust/bslc`:
+  From `C:/w/rust/bslco`:
   - `cargo test`
-  - `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m2 -- --ignored`
-  - `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m3 -- --ignored`
-  - `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m3b -- --ignored`
-  - `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m3b2 -- --ignored`
-  - `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m3b3 -- --ignored`
-  - `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-cli --test parse_all -- --ignored --nocapture`
+  - `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m2 -- --ignored`
+  - `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m3 -- --ignored`
+  - `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m3b -- --ignored`
+  - `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m3b2 -- --ignored`
+  - `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m3b3 -- --ignored`
+  - `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-cli --test parse_all -- --ignored --nocapture`
   Expected: workspace all pass with 0 failures; all reference suites pass; parse-all 186 files with 2 expected parse-error fixtures green.
 
 - [ ] **Step 4: Update `README.md`**

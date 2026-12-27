@@ -2,7 +2,7 @@
 //!
 //! Each scenario compiles the same BSL source through the VM pipeline and
 //! through `build_executable`, runs the VM (normal and GC stress) and the
-//! native executable (normal and `BSLC_GC_STRESS=1`), and compares exact
+//! native executable (normal and `BSLCO_GC_STRESS=1`), and compares exact
 //! stdout bytes, exit codes and error text. Toolchain-dependent tests skip
 //! cleanly only when clang/linker discovery fails, but fail loudly when the
 //! toolchain is present and the runtime static library is missing.
@@ -36,7 +36,7 @@ impl TempDir {
         let id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
         let mut path = std::env::temp_dir();
         path.push(format!(
-            "bslc_aot_e2e_{name}_{}_{}_{}",
+            "bslco_aot_e2e_{name}_{}_{}_{}",
             std::process::id(),
             id,
             std::time::SystemTime::now()
@@ -158,9 +158,9 @@ struct AotOutcome {
 
 fn run_exe(exe: &Path, gc_stress: bool) -> AotOutcome {
     let mut command = Command::new(exe);
-    command.env_remove("BSLC_GC_STRESS");
+    command.env_remove("BSLCO_GC_STRESS");
     if gc_stress {
-        command.env("BSLC_GC_STRESS", "1");
+        command.env("BSLCO_GC_STRESS", "1");
     }
     let output = command
         .output()
@@ -264,7 +264,7 @@ fn run_test_mode_case(
     }
     assert_eq!(
         outcomes[0], outcomes[1],
-        "AOT test outcome must be deterministic under BSLC_GC_STRESS=1 for {name}"
+        "AOT test outcome must be deterministic under BSLCO_GC_STRESS=1 for {name}"
     );
 }
 
@@ -380,17 +380,17 @@ fn run_differential(case: DifferentialCase<'_>) {
     );
     assert_eq!(
         stress.stdout, normal.stdout,
-        "AOT stdout must be identical with BSLC_GC_STRESS=1 for {}",
+        "AOT stdout must be identical with BSLCO_GC_STRESS=1 for {}",
         case.name
     );
     assert_eq!(
         stress.exit_code, normal.exit_code,
-        "AOT exit code must be identical with BSLC_GC_STRESS=1 for {}",
+        "AOT exit code must be identical with BSLCO_GC_STRESS=1 for {}",
         case.name
     );
     assert_eq!(
         stress.stderr, normal.stderr,
-        "AOT stderr must be identical with BSLC_GC_STRESS=1 for {}",
+        "AOT stderr must be identical with BSLCO_GC_STRESS=1 for {}",
         case.name
     );
 

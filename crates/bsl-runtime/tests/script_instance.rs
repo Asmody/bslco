@@ -85,7 +85,7 @@ fn alloc_structure_with_builds_named_fields() {
 fn file_constructor_exposes_file_object_with_path_parts() {
     let mut rt = Runtime::new();
     let full_path: PathBuf = std::env::temp_dir()
-        .join("bslc_runtime_file_test")
+        .join("bslco_runtime_file_test")
         .join("sample.os");
     let full_text = full_path.to_string_lossy().to_string();
     let path_value = rt.alloc_string(&full_text);
@@ -118,7 +118,7 @@ fn file_constructor_exposes_file_object_with_path_parts() {
 #[test]
 fn path_join_builtin_joins_all_arguments() {
     let mut rt = Runtime::new();
-    let base = std::env::temp_dir().join("bslc_runtime_path_join");
+    let base = std::env::temp_dir().join("bslco_runtime_path_join");
     let base_text = base.to_string_lossy().to_string();
     let base_value = rt.alloc_string(&base_text);
     let sub_value = rt.alloc_string("testdata");

@@ -121,7 +121,7 @@ fn compile_two_modules(
     lib_source: &str,
 ) -> (LinkedProgram, Vec<AirModule>) {
     let mut dir = std::env::temp_dir();
-    dir.push(format!("bslc_m4a_task3_{}_{}", name, std::process::id()));
+    dir.push(format!("bslco_m4a_task3_{}_{}", name, std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let entry = dir.join("main.os");
@@ -2033,7 +2033,7 @@ fn by_value_param_prologue_path_is_emitted_and_compiles_with_clang() {
     };
     let mut dir: PathBuf = std::env::temp_dir();
     dir.push(format!(
-        "bslc_m4a_task4_by_value_clang_{}",
+        "bslco_m4a_task4_by_value_clang_{}",
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&dir);
@@ -2156,7 +2156,7 @@ fn clang_compiles_emitted_ir() {
     cases.push(("imports", imports));
 
     let mut dir: PathBuf = std::env::temp_dir();
-    dir.push(format!("bslc_m4a_task3_clang_{}", std::process::id()));
+    dir.push(format!("bslco_m4a_task3_clang_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let mut failures = Vec::new();

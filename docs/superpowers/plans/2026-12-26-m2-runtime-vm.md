@@ -1,10 +1,10 @@
-# bslc M2 — Runtime, Heap/GC and Register VM Implementation Plan
+# bslco M2 — Runtime, Heap/GC and Register VM Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Execute the register bytecode from M1 on our own clean-room BSL runtime/VM and pass the first reference tests (`values-test.os`, `example-test.os`, `goto.os`) through a `ЮнитТестирование` conformance harness.
 
-**Architecture:** Three new crates: `bsl-runtime` (16-byte tagged `Value`, `ObjId` handles, heap mark-sweep GC with stress mode, minimal Decimal, UTF-16 strings, arrays/structures/maps, host-object trait, semantic ops and builtins), `bsl-vm` (bytecode program metadata, frames/registers/slots, interpreter, by-ref aliases, handler-table exceptions, iterators, default thunks), and `bsl-conformance` (standard `ContextRegistry`, compile pipeline `ModuleLoader → bind_graph → lower_program → optimize → encode`, `UnitTestHost`, test runner). `bsl-cli` gains `bslc test <file-or-dir>...`. Runtime has no dependency on compiler crates; VM depends on runtime + bytecode/metadata crates; conformance depends on all.
+**Architecture:** Three new crates: `bsl-runtime` (16-byte tagged `Value`, `ObjId` handles, heap mark-sweep GC with stress mode, minimal Decimal, UTF-16 strings, arrays/structures/maps, host-object trait, semantic ops and builtins), `bsl-vm` (bytecode program metadata, frames/registers/slots, interpreter, by-ref aliases, handler-table exceptions, iterators, default thunks), and `bsl-conformance` (standard `ContextRegistry`, compile pipeline `ModuleLoader → bind_graph → lower_program → optimize → encode`, `UnitTestHost`, test runner). `bsl-cli` gains `bslco test <file-or-dir>...`. Runtime has no dependency on compiler crates; VM depends on runtime + bytecode/metadata crates; conformance depends on all.
 
 **Tech Stack:** Rust 1.101 (edition 2021); cargo; **no external crates** (zero-dependency workspace, hand-written minimal Decimal).
 
@@ -12,12 +12,12 @@
 
 ## Scope split (M2)
 
-- **In M2:** `Value` 16-byte tag/payload + `ObjId` generation handles; heap arena + mark-sweep GC + GC-stress; minimal Decimal (parse/format/compare/add/sub/mul; no full .NET rounding — M3); UTF-16 strings + basic literal decoding; Array/Structure/Map collections with core methods; HostObject trait; semantic unary/binary/truthiness/equality/string conversion; minimal builtins (`ТипЗнч`, `Строка`, `Число`, `СтрДлина`); VM executing **all** `BytecodeInstr` variants needed by the slice: registers/constants/slots/globals, direct/imported/dynamic calls, `New`, member/index access, refs & by-ref slots, branches/jumps/return/raise, exception handler table + stack trace, iterators, default-param thunks (literal thunks evaluated directly); module globals/init; conformance standard registry + compile pipeline + UnitTestHost + test runner + CLI `bslc test`; acceptance tests for the three reference files.
+- **In M2:** `Value` 16-byte tag/payload + `ObjId` generation handles; heap arena + mark-sweep GC + GC-stress; minimal Decimal (parse/format/compare/add/sub/mul; no full .NET rounding — M3); UTF-16 strings + basic literal decoding; Array/Structure/Map collections with core methods; HostObject trait; semantic unary/binary/truthiness/equality/string conversion; minimal builtins (`ТипЗнч`, `Строка`, `Число`, `СтрДлина`); VM executing **all** `BytecodeInstr` variants needed by the slice: registers/constants/slots/globals, direct/imported/dynamic calls, `New`, member/index access, refs & by-ref slots, branches/jumps/return/raise, exception handler table + stack trace, iterators, default-param thunks (literal thunks evaluated directly); module globals/init; conformance standard registry + compile pipeline + UnitTestHost + test runner + CLI `bslco test`; acceptance tests for the three reference files.
 - **Out of M2 (explicit):** full T0 corpus (annotations/Eval/events/constructors/enums/`Выполнить` — `Execute`/`AddHandler`/`RemoveHandler` raise a BSL exception/unsupported in M2; `This` sets `dest = Undefined`, classes out of M2), full T1/T2 stdlib, `.NET` decimal rounding/overflow conformance, binary bytecode serialization, `bsl-abi` 16-byte ABI binding, LLVM/AOT (M4), GC-compaction/generations. `Value` layout is ABI-shaped 16 bytes; raw ABI export is M4.
 
 ## Global Constraints
 
-- Repo `C:\w\rust\bslc`; clean-room: never copy code from the OneScript C# repo; reference tests are behavioral oracle only and must not be modified/vendored.
+- Repo `C:\w\rust\bslco`; clean-room: never copy code from the OneScript C# repo; reference tests are behavioral oracle only and must not be modified/vendored.
 - Rust 1.101, edition 2021; **no external crates**; no runtime/VM/LLVM/LLVM-ABI code beyond M2 scope.
 - `bsl-runtime` must NOT depend on `bsl-syntax`/`bsl-semantics`/`bsl-ir`; depend only on `std`. It owns semantic ops via its own `BinOp`/`UnOp` enums. `bsl-vm` depends on `bsl-ir`, `bsl-semantics`, `bsl-syntax`, `bsl-runtime`. `bsl-conformance` depends on syntax/semantics/ir/runtime/vm. `bsl-cli` adds `bsl-conformance`.
 - `Value`: exactly 16 bytes (`size_of::<Value>() == 16`, `#[repr(C)]`, tag `ValueTag` + `u64` payload); derives `Clone, Copy, Debug, PartialEq, Eq`; `ValueTag` repr(u8) derives `Clone, Copy, Debug, PartialEq, Eq, Hash`; `ObjId { index: u32, generation: u32 }` derives `Clone, Copy, Debug, PartialEq, Eq, Hash`; heap references only as `ObjId`; stale handles return `RuntimeError::InvalidHandle`; heap marks only from explicit roots. `Value::heap_obj() -> Option<ObjId>` returns Some for `Decimal`/`Str`/`Obj`/`Ref`; `Value::is_heap_ref() -> bool` is true for those four tags.
@@ -29,7 +29,7 @@
 - `This { dest }` sets `dest = Value::undefined()` (classes/this out of M2); `GlobalProperty` raises a BSL exception "Свойство не найдено"; `Execute`/`AddHandler`/`RemoveHandler` raise a BSL exception (Unsupported) in M2.
 - Module init: `VmProgram::from_linked` maps `LinkedProgram` modules/exports + indexed bytecodes (same ModuleId order); `Vm::call_export` initializes all modules' `$entry` once in ModuleId order (postorder dependencies first) before calling an exported method by name; imported calls/vars resolve via export id → `target_symbol` → function/global map. `VmProgram`/`VmModule`/`VmExport`/`VmBuildError` derive `Debug, Clone, PartialEq, Eq` (where fields allow); all fields public.
 - Standard registry builtins (`ТипЗнч`, `Строка`, `Число`, `СтрДлина`) are registered with `ParamInfo::required(...).by_value()` so variable arguments are passed by value (not `Value::Ref`) to builtin dispatch.
-- Work only inside `C:\w\rust\bslc`; implementers do not modify spec/plan docs; commit on feature branch; commit `Cargo.lock` if changed. Tests use TDD (fail first, then implement); final workspace + parse-all + conformance reference tests green, warning-free.
+- Work only inside `C:\w\rust\bslco`; implementers do not modify spec/plan docs; commit on feature branch; commit `Cargo.lock` if changed. Tests use TDD (fail first, then implement); final workspace + parse-all + conformance reference tests green, warning-free.
 
 ## Review Focus
 
@@ -37,7 +37,7 @@
 2. **Runtime semantics** — UTF-16 string decode/equality, Int/Decimal numeric equality and arithmetic, Null/Undefined equality and truthiness, Array/Structure/Map methods/indexing, HostObject dispatch, builtins.
 3. **VM core correctness** — every bytecode opcode mapped; slot/register/global addressing; direct/imported/dynamic/builtin/host calls; by-ref alias round-trip; module globals/init ordering; branches/goto loops; operand order.
 4. **VM exceptions/iterators/default args** — handler range landing, CatchException/Raise None/rethrow, trace, cleanup handlers, iterator next/close, default thunk values, error separation.
-5. **Conformance/e2e** — standard registry resolves `Массив`/builtins, compile pipeline diagnostics, UnitTestHost assertion reporting, inline harness pass/fail tests, all three reference files green (`values-test`, `example-test`, `goto`), CLI `bslc test` exit codes, README M2, prior 164 tests + parse-all stay green.
+5. **Conformance/e2e** — standard registry resolves `Массив`/builtins, compile pipeline diagnostics, UnitTestHost assertion reporting, inline harness pass/fail tests, all three reference files green (`values-test`, `example-test`, `goto`), CLI `bslco test` exit codes, README M2, prior 164 tests + parse-all stay green.
 
 ---
 
@@ -461,7 +461,7 @@ compiles with no diagnostics and AIR/bytecode call target is Global builtin (no 
     - clear `current_test = None` after each test.
   - `total_tests = names.len(); failed_tests` = count of test names with at least one failure; `passed_tests = total_tests - failed_tests`; `checks = state.borrow().checks`; `failures` may contain multiple entries per test (each failed assertion and/or exception); `module = module_name`.
 - `pub fn run_test_files(files: &[PathBuf]) -> Vec<(PathBuf, Result<TestReport, RunError>)>` (calls `run_test_file` per path).
-- CLI `bslc test <file-or-dir>...`: collect `.os` files recursively; run each via `bsl_conformance::run_test_file`; print per file `"<file>: <passed>/<total> passed (<checks> checks)"`, failures `"  FAIL <test>: <message>"`, errors `"ERROR <file>: <error>"`; exit 0 iff all reports `ok()` and no errors, 1 if any test failure/error, 2 if no paths/usage. Update `--help` and unknown-command usage to include `test`. Add `bsl-conformance = { path = "../bsl-conformance" }` to bsl-cli deps.
+- CLI `bslco test <file-or-dir>...`: collect `.os` files recursively; run each via `bsl_conformance::run_test_file`; print per file `"<file>: <passed>/<total> passed (<checks> checks)"`, failures `"  FAIL <test>: <message>"`, errors `"ERROR <file>: <error>"`; exit 0 iff all reports `ok()` and no errors, 1 if any test failure/error, 2 if no paths/usage. Update `--help` and unknown-command usage to include `test`. Add `bsl-conformance = { path = "../bsl-conformance" }` to bsl-cli deps.
 - CLI tests `test_cli.rs`: temp valid test file (valid BSL):
 ```bsl
 Перем юТест;
@@ -475,16 +475,16 @@ compiles with no diagnostics and AIR/bytecode call target is Global builtin (no 
     юТест.ПроверитьРавенство(1 + 1, 2);
 КонецПроцедуры
 ```
-`bslc test <file>` exits 0 and stdout contains `"1/1 passed"` and `"1 checks"`; failing script with `юТест.ПроверитьРавенство(1, 2, "сообщение")` exits 1 and stdout contains failure + `"сообщение"`; usage no args exits 2. Existing check tests remain green.
+`bslco test <file>` exits 0 and stdout contains `"1/1 passed"` and `"1 checks"`; failing script with `юТест.ПроверитьРавенство(1, 2, "сообщение")` exits 1 and stdout contains failure + `"сообщение"`; usage no args exits 2. Existing check tests remain green.
 - Reference integration test `tests/reference_m2.rs`:
 ```rust
 use std::path::Path;
 use bsl_conformance::run_test_file;
 
 #[test]
-#[ignore = "requires BSLC_REFERENCE_TESTS pointing at OneScript tests directory"]
+#[ignore = "requires BSLCO_REFERENCE_TESTS pointing at OneScript tests directory"]
 fn first_reference_tests_pass_on_vm() {
-    let root = std::env::var("BSLC_REFERENCE_TESTS").expect("BSLC_REFERENCE_TESTS");
+    let root = std::env::var("BSLCO_REFERENCE_TESTS").expect("BSLCO_REFERENCE_TESTS");
     for (file, expected_tests) in [("values-test.os", 1usize), ("example-test.os", 1), ("goto.os", 10)] {
         let report = run_test_file(&Path::new(&root).join(file)).expect("run test file");
         assert_eq!(report.total_tests, expected_tests, "{file}: {report:?}");
@@ -494,8 +494,8 @@ fn first_reference_tests_pass_on_vm() {
 }
 ```
 - Inline harness tests `tests/harness.rs`: temp passing test file (like CLI fixture) report 1/1 and checks; failing assertion report includes message/test name and failed_tests==1; test method that throws BSL exception (`А = 1 / 0;`) reported as failed with message; test with one failed assertion then exception records both failure entries but failed_tests==1; valid `ПолучитьСписокТестов` returning strings works; list of non-string content yields `RunError::InvalidTestList`.
-- README M2 status bullet and verification commands for `BSLC_REFERENCE_TESTS=... cargo test -p bsl-conformance --test reference_m2 -- --ignored --nocapture` and `bslc test`; replace M1c status line.
-- Commit message `feat(conformance): add UnitTestHost harness, first reference tests and bslc test`.
+- README M2 status bullet and verification commands for `BSLCO_REFERENCE_TESTS=... cargo test -p bsl-conformance --test reference_m2 -- --ignored --nocapture` and `bslco test`; replace M1c status line.
+- Commit message `feat(conformance): add UnitTestHost harness, first reference tests and bslco test`.
 
 **Steps:** [ ] write failing tests for Task 6 files and run `cargo test -p bsl-conformance -p bsl-cli` (RED) → implement harness/report/CLI/README → run focused tests → `cargo test --workspace` + reference ignored tests → commit.
 
@@ -504,8 +504,8 @@ fn first_reference_tests_pass_on_vm() {
 ## M2 Acceptance Checklist
 
 - [ ] `cargo test --workspace` green (prior 164 + new M2 tests), warning-free; parse-all remains green.
-- [ ] First reference tests pass on VM via harness: `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m2 -- --ignored --nocapture` -> values-test 1/1, example-test 1/1, goto 10/10.
+- [ ] First reference tests pass on VM via harness: `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m2 -- --ignored --nocapture` -> values-test 1/1, example-test 1/1, goto 10/10.
 - [ ] `rustc` value size 16; GC mark/sweep + stress tests; Decimal/String/collections/host/builtins tests green.
 - [ ] VM executes all needed bytecode ops; by-ref alias updates caller; try/catch/raise/rethrow/handler ranges; iterators; default thunk; imported vars/calls; module init; trace tests green.
-- [ ] Conformance compile pipeline diagnostics and UnitTestHost reporting; CLI `bslc test` exits 0 on green test file, 1 on failing; README M2.
+- [ ] Conformance compile pipeline diagnostics and UnitTestHost reporting; CLI `bslco test` exits 0 on green test file, 1 on failing; README M2.
 - [ ] No external crates; `bsl-runtime` has no compiler-crate deps; clean-room; out-of-scope ops explicitly error/unsupported.

@@ -24,10 +24,10 @@ fn collect_os(path: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-#[ignore = "requires BSLC_REFERENCE_TESTS pointing at the OneScript tests directory"]
+#[ignore = "requires BSLCO_REFERENCE_TESTS pointing at the OneScript tests directory"]
 fn parse_all_reference_corpus() {
-    let root = std::env::var("BSLC_REFERENCE_TESTS")
-        .expect("BSLC_REFERENCE_TESTS must point to the OneScript tests directory");
+    let root = std::env::var("BSLCO_REFERENCE_TESTS")
+        .expect("BSLCO_REFERENCE_TESTS must point to the OneScript tests directory");
     let mut files = Vec::new();
     collect_os(Path::new(&root), &mut files);
     files.sort();

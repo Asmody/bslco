@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn bslc() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_bslc"))
+fn bslco() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_bslco"))
 }
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
@@ -18,7 +18,7 @@ impl TempDir {
         let id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
         let mut path = std::env::temp_dir();
         path.push(format!(
-            "bslc_build_cli_{name}_{}_{}",
+            "bslco_build_cli_{name}_{}_{}",
             std::process::id(),
             id
         ));
@@ -64,7 +64,7 @@ fn require_build_support() -> bool {
             true
         }
         Err(error) => {
-            eprintln!("skipping bslc build test: toolchain unavailable: {error}");
+            eprintln!("skipping bslco build test: toolchain unavailable: {error}");
             false
         }
     }
@@ -82,7 +82,7 @@ fn build_command_builds_and_runs_executable() {
     } else {
         "hello_built"
     });
-    let output = bslc()
+    let output = bslco()
         .args([
             "build",
             script.to_str().unwrap(),
@@ -90,7 +90,7 @@ fn build_command_builds_and_runs_executable() {
             exe.to_str().unwrap(),
         ])
         .output()
-        .expect("run bslc build");
+        .expect("run bslco build");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
@@ -123,7 +123,7 @@ fn build_command_default_output_and_emit_llvm_dir() {
         "Сообщить(\"по умолчанию\");\n",
     );
     let llvm_dir = dir.path().join("ir");
-    let output = bslc()
+    let output = bslco()
         .current_dir(dir.path())
         .args([
             "build",
@@ -132,7 +132,7 @@ fn build_command_default_output_and_emit_llvm_dir() {
             llvm_dir.to_str().unwrap(),
         ])
         .output()
-        .expect("run bslc build");
+        .expect("run bslco build");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
@@ -168,11 +168,11 @@ fn build_command_default_output_and_emit_llvm_dir() {
 fn build_command_reports_compile_error_to_stderr() {
     let dir = TempDir::new("invalid");
     let script = write_script(dir.path(), "broken.os", "Процедура Сломан(\n");
-    let output = bslc()
+    let output = bslco()
         .args(["build", script.to_str().unwrap()])
         .current_dir(dir.path())
         .output()
-        .expect("run bslc build");
+        .expect("run bslco build");
     assert!(!output.status.success(), "invalid source must fail");
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -186,25 +186,25 @@ fn build_command_reports_compile_error_to_stderr() {
 
 #[test]
 fn build_usage_help_and_bad_arguments() {
-    let help = bslc().arg("--help").output().unwrap();
+    let help = bslco().arg("--help").output().unwrap();
     assert!(help.status.success());
     let help_stdout = String::from_utf8_lossy(&help.stdout);
     assert!(
-        help_stdout.contains("bslc build <script.os> [-o <exe>] [--emit-llvm <dir>]"),
+        help_stdout.contains("bslco build <script.os> [-o <exe>] [--emit-llvm <dir>]"),
         "help: {help_stdout}"
     );
 
-    let no_args = bslc().arg("build").output().unwrap();
+    let no_args = bslco().arg("build").output().unwrap();
     assert_eq!(no_args.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&no_args.stderr);
-    assert!(stderr.contains("usage: bslc build"), "stderr: {stderr}");
+    assert!(stderr.contains("usage: bslco build"), "stderr: {stderr}");
 
-    let unknown = bslc().args(["build", "x.os", "--bogus"]).output().unwrap();
+    let unknown = bslco().args(["build", "x.os", "--bogus"]).output().unwrap();
     assert_eq!(unknown.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&unknown.stderr);
-    assert!(stderr.contains("usage: bslc build"), "stderr: {stderr}");
+    assert!(stderr.contains("usage: bslco build"), "stderr: {stderr}");
 
-    let missing_value = bslc().args(["build", "x.os", "-o"]).output().unwrap();
+    let missing_value = bslco().args(["build", "x.os", "-o"]).output().unwrap();
     assert_eq!(missing_value.status.code(), Some(2));
 }
 
@@ -236,7 +236,7 @@ fn aot_test_command_runs_passing_script_without_path_line() {
     } else {
         "passing_built"
     });
-    let output = bslc()
+    let output = bslco()
         .args([
             "aot-test",
             script.to_str().unwrap(),
@@ -244,7 +244,7 @@ fn aot_test_command_runs_passing_script_without_path_line() {
             exe.to_str().unwrap(),
         ])
         .output()
-        .expect("run bslc aot-test");
+        .expect("run bslco aot-test");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
@@ -280,11 +280,11 @@ fn aot_test_command_resolves_relative_output_before_changing_child_cwd() {
     } else {
         "relative_out"
     };
-    let output = bslc()
+    let output = bslco()
         .current_dir(root.path())
         .args(["aot-test", "nested/main.os", "-o", relative_exe])
         .output()
-        .expect("run bslc aot-test with relative output");
+        .expect("run bslco aot-test with relative output");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
@@ -333,11 +333,11 @@ fn aot_test_command_runs_script_in_its_own_directory_for_relative_fixtures() {
 КонецПроцедуры
 "#;
     fs::write(script_dir.join("cwd_test.os"), script).unwrap();
-    let output = bslc()
+    let output = bslco()
         .current_dir(root.path())
         .args(["aot-test", "script_dir/cwd_test.os"])
         .output()
-        .expect("run bslc aot-test with cwd fixture");
+        .expect("run bslco aot-test with cwd fixture");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
@@ -384,7 +384,7 @@ fn aot_test_command_propagates_child_failures_and_exit_codes() {
     } else {
         "failing_built"
     });
-    let output = bslc()
+    let output = bslco()
         .args([
             "aot-test",
             script.to_str().unwrap(),
@@ -392,7 +392,7 @@ fn aot_test_command_propagates_child_failures_and_exit_codes() {
             exe.to_str().unwrap(),
         ])
         .output()
-        .expect("run bslc aot-test failure");
+        .expect("run bslco aot-test failure");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
@@ -419,7 +419,7 @@ fn aot_test_command_propagates_child_failures_and_exit_codes() {
     } else {
         "internal_built"
     });
-    let output = bslc()
+    let output = bslco()
         .args([
             "aot-test",
             internal_script.to_str().unwrap(),
@@ -427,7 +427,7 @@ fn aot_test_command_propagates_child_failures_and_exit_codes() {
             internal_exe.to_str().unwrap(),
         ])
         .output()
-        .expect("run bslc aot-test internal failure");
+        .expect("run bslco aot-test internal failure");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
@@ -445,39 +445,39 @@ fn aot_test_command_propagates_child_failures_and_exit_codes() {
 
 #[test]
 fn aot_test_command_usage_and_build_errors() {
-    let help = bslc().arg("--help").output().unwrap();
+    let help = bslco().arg("--help").output().unwrap();
     assert!(help.status.success());
     let help_stdout = String::from_utf8_lossy(&help.stdout);
     assert!(
-        help_stdout.contains("bslc aot-test <script.os> [-o <exe>] [--emit-llvm <dir>]"),
+        help_stdout.contains("bslco aot-test <script.os> [-o <exe>] [--emit-llvm <dir>]"),
         "help: {help_stdout}"
     );
-    let command_help = bslc().args(["aot-test", "--help"]).output().unwrap();
+    let command_help = bslco().args(["aot-test", "--help"]).output().unwrap();
     assert!(command_help.status.success());
     let command_help_stdout = String::from_utf8_lossy(&command_help.stdout);
     assert!(
-        command_help_stdout.contains("usage: bslc aot-test"),
+        command_help_stdout.contains("usage: bslco aot-test"),
         "help: {command_help_stdout}"
     );
 
-    let no_args = bslc().arg("aot-test").output().unwrap();
+    let no_args = bslco().arg("aot-test").output().unwrap();
     assert_eq!(no_args.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&no_args.stderr);
-    assert!(stderr.contains("usage: bslc aot-test"), "stderr: {stderr}");
+    assert!(stderr.contains("usage: bslco aot-test"), "stderr: {stderr}");
 
-    let unknown = bslc().args(["aot-test", "x.os", "--bogus"]).output().unwrap();
+    let unknown = bslco().args(["aot-test", "x.os", "--bogus"]).output().unwrap();
     assert_eq!(unknown.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&unknown.stderr);
-    assert!(stderr.contains("usage: bslc aot-test"), "stderr: {stderr}");
+    assert!(stderr.contains("usage: bslco aot-test"), "stderr: {stderr}");
 
-    let missing_value = bslc().args(["aot-test", "x.os", "-o"]).output().unwrap();
+    let missing_value = bslco().args(["aot-test", "x.os", "-o"]).output().unwrap();
     assert_eq!(missing_value.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&missing_value.stderr);
-    assert!(stderr.contains("usage: bslc aot-test"), "stderr: {stderr}");
+    assert!(stderr.contains("usage: bslco aot-test"), "stderr: {stderr}");
 
     let dir = TempDir::new("aot_test_error");
     let broken = write_script(dir.path(), "broken.os", "Процедура Сломан(\n");
-    let output = bslc()
+    let output = bslco()
         .args(["aot-test", broken.to_str().unwrap()])
         .current_dir(dir.path())
         .output()

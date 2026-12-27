@@ -4,7 +4,7 @@
 //! stress), builds each file into a native static AOT test executable, runs
 //! the executable from the test file's canonical parent directory (the same
 //! working directory as `bsl_conformance::run_test_file`) with and without
-//! `BSLC_GC_STRESS=1`, and asserts exact parity of test counts, checks and
+//! `BSLCO_GC_STRESS=1`, and asserts exact parity of test counts, checks and
 //! output. Reference files are only read, never modified.
 //!
 //! Toolchain-dependent parts skip cleanly only when clang/linker discovery
@@ -33,7 +33,7 @@ impl TempDir {
         let id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
         let mut path = std::env::temp_dir();
         path.push(format!(
-            "bslc_ref_m4b_{name}_{}_{}_{}",
+            "bslco_ref_m4b_{name}_{}_{}_{}",
             std::process::id(),
             id,
             std::time::SystemTime::now()
@@ -167,9 +167,9 @@ struct AotOutcome {
 fn run_exe(exe: &Path, cwd: &Path, gc_stress: bool, context: &str) -> AotOutcome {
     let mut command = Command::new(exe);
     command.current_dir(cwd);
-    command.env_remove("BSLC_GC_STRESS");
+    command.env_remove("BSLCO_GC_STRESS");
     if gc_stress {
-        command.env("BSLC_GC_STRESS", "1");
+        command.env("BSLCO_GC_STRESS", "1");
     }
     let output = command
         .output()
@@ -401,11 +401,11 @@ fn check_file(
 }
 
 #[test]
-#[ignore = "requires BSLC_REFERENCE_TESTS pointing at OneScript tests directory"]
+#[ignore = "requires BSLCO_REFERENCE_TESTS pointing at OneScript tests directory"]
 fn static_reference_tests_pass_on_vm_and_aot_with_parity_and_gc_stress() {
     let reference_root = PathBuf::from(
-        std::env::var("BSLC_REFERENCE_TESTS")
-            .expect("BSLC_REFERENCE_TESTS must point at the OneScript tests directory"),
+        std::env::var("BSLCO_REFERENCE_TESTS")
+            .expect("BSLCO_REFERENCE_TESTS must point at the OneScript tests directory"),
     );
     let targets = static_reference_targets();
     assert_eq!(targets.len(), 26, "static reference target table must list 26 files");

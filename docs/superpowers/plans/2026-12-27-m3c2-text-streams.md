@@ -13,9 +13,9 @@
 ## Global Constraints
 
 - Clean-room: do not copy code from the C# OneScript project; `C:/w/onescript/OneScript/tests` and fixtures are read-only behavioral oracle. Never modify or vendor reference tests.
-- Work only in `C:\w\rust\bslc`. No external crates; `bsl-runtime` depends only on `std`.
+- Work only in `C:\w\rust\bslco`. No external crates; `bsl-runtime` depends only on `std`.
 - Do not modify spec/plan documents during implementation; implementers report discrepancies. No subagents inside implementers.
-- Verify with `cargo test` (warning-free). Reference suites are ignored and gated by `BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests`.
+- Verify with `cargo test` (warning-free). Reference suites are ignored and gated by `BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests`.
 - Keep prior reference suites green: `reference_m2` (3), `reference_m3` (136), `reference_m3b` (17), `reference_m3b2` (111), `reference_m3b3` (34), `reference_m3c1` (41 Windows/38 Linux), plus `parse_all` (186 files, 2 expected-error fixtures).
 - All filesystem paths go through the existing first-NUL truncation/sanitization; no hardcoded external paths in non-ignored tests; reference test counts/assertions must stay exact (text-read 11, text-write 21).
 
@@ -52,7 +52,7 @@
   - `ПотокВПамяти` minimal APIs: `Новый ПотокВПамяти()` (0 required args), `Перейти(offset, position_kind)` accepting `ПозицияВПотоке` enum values in order `Начало=0`, `Конец=1`, `Текущая=2`; `Размер() -> i64`; `Закрыть()` idempotent; `ПолучитьПотокТолькоДляЧтения()`; closed read/write raises exact BSL `"Ошибка обращения к закрытому потоку"`; write on read-only view raises exact `"Попытка записи в поток не поддерживающий запись"`. No buffer/capacity constructors, no `ЗакрытьИПолучитьДвоичныеДанные`, no extra position modes in this wave.
   - `ДвоичныеДанные(path)` reads file bytes (path sanitized at first NUL; used by `templateslib/TemplateData.txt`); `ЗаписьДанных(stream[, "UTF-8"])` + `Записать(ДвоичныеДанные)` writes raw bytes at current stream position without adding BOM and without closing the stream. `ПозицияВПотоке` installed as enum/Structure global property (not raw ints) and registered.
   - `ПроверитьКодСОшибкой` runtime path: preserve existing compile error formatting exactly (`CompileError::Display`, including `"Ошибки на этапе 'parse'"`); if `validate_source`/compile reports errors, compare expected substring without execution; else compile source to fresh `VmProgram`/`Runtime`/`Vm` with standard globals+registry, run module body (`Vm::run_module_body`-style public method), on BSL error compare `value_to_string` description substring, on success push failure message containing expected substring; increment one check; retain argument type errors; added tests for compile error, runtime error, success-without-error, non-string args. Existing `harness.rs`/engine tests must stay green.
-  - `run_test_file_inner` CWD setup: canonicalize test path first, acquire global mutex, set current dir to test file parent for test duration, restore previous dir via RAII even on errors/panics; ensures relative fixture paths in `text-read.os` resolve on Windows/Linux. `bslc test` and GC-stress runner use same entry.
+  - `run_test_file_inner` CWD setup: canonicalize test path first, acquire global mutex, set current dir to test file parent for test duration, restore previous dir via RAII even on errors/panics; ensures relative fixture paths in `text-read.os` resolve on Windows/Linux. `bslco test` and GC-stress runner use same entry.
   - Registry compile matrix updated deterministically (types `ПотокВПамяти`, `ДвоичныеДанные`, `ЗаписьДанных`, global property `ПозицияВПотоке`, `КодировкаТекста` enum values including `UTF8`; aliases/arities consistent with runtime).
 - [ ] **Step 1: Write failing tests** (`streams.rs`, harness/VM tests) covering stream/view/position/closed/read-only errors, binary data path bytes, data writer raw bytes, harness `ПроверитьКодСОшибкой` compile/runtime/success/non-string, CWD fixture resolution with relative path; run RED.
 - [ ] **Step 2: Implement** streams/binary primitives, runtime dispatch, globals/registry, VM module-body entry, compile/run harness path, report CWD guard; keep existing `engine-behaviors` compile-error checks green.
@@ -77,7 +77,7 @@
   - Reading semantics: `ПрочитатьСтроку()` returns next line (empty line -> `""`, EOF -> `Неопределено`, repeated EOF -> `Неопределено`); `Прочитать()` returns remaining text or `Неопределено` at EOF **including initially empty file**; `Прочитать(limit)` returns up to limit UTF-16 characters after EOL conversion (`Неопределено` at EOF). Stream reads use shared stream current position at read time (not snapshot at open); tests construct reader then `Перейти(0, Начало)`. Encoding accepts default UTF-8 (strip BOM on read), `"UTF-8"`, `КодировкаТекста.UTF8NoBOM`/`UTF8`/`ANSI`, and BOM stripping; implement cp1251 decode needed for tests.
   - Lock/exclusive semantics with Runtime open-file registry: writer holding file open blocks exclusive reader open (explicit true or omitted/default `Неопределено` -> BSL exception caught by caller), explicit `Ложь` allows opening; after writer closes all forms succeed. `Открыть` on same reader without prior `Закрыть` releases prior lock before acquiring new; failed opens must not leave stale locks; `Закрыть` releases; reader/writer switching targets releases old file lock. `Эксклюзив` behavior tested via `УдалосьОткрытьИПрочитать` with default/explicit/omitted.
   - Update existing workspace tests that contradict reference semantics: `filesystem_text.rs` no-arg constructors now succeed (unopened), empty-file `Прочитать()` -> `Неопределено`; writer default/encoding expectations updated in Task 3/this task as needed. Keep `encodings.os`, `text` fixtures and prior reference suites green.
-  - `text-read.os` 11/11 via `bslc test`; prior refs green.
+  - `text-read.os` 11/11 via `bslco test`; prior refs green.
 - [ ] **Step 1: Write failing tests** covering exact default/custom separator matrix, AnalyzeDefaultLineFeed constructor-vs-Open behavior, empty/EOF/limit reads, stream current-position reads, encoding/BOM/cp1251, lock exclusivity/release/reopen; run RED.
 - [ ] **Step 2: Implement** reader state/methods, minimal writer fixture arg support, encoding decode, and file locks; iterate against `text-read.os` until 11/11; never modify reference test.
 - [ ] **Step 3: Verify** `cargo test` warning-free + text-read 11/11 + prior reference suites + existing `filesystem_text`/`temp-files`/`encodings`/`null-character` targets green.
@@ -103,7 +103,7 @@
   - `Открыть` accepts same forms, switches target file↔stream (release old file lock; previous target retains earlier bytes, new target receives subsequent writes; opening file truncates/creates unless append flag), resets unopened/closed state; reopening same reader/writer handled per lock rules. Reopen tests expect file has `"Привет1"` and stream has `"Привет2"` in both directions without cross-contamination.
   - Encoding helpers UTF-8 with/without BOM and windows-1251 encode/decode for Cyrillic; `КодировкаТекста` runtime enum includes `ANSI`, `UTF8NoBOM`, `UTF8`; default file writer is UTF-8-with-BOM/CRLF; reader strips BOM; `encodings.os` UTF8NoBOM behavior remains green.
   - Update workspace tests that expected old M3c1 behavior (default writer no-BOM/LF, ANSI read UTF-8 bytes, no-arg constructor errors, old sizes); update `filesystem_text.rs`/`reflection_enums.rs`.
-  - `text-write.os` 21/21 via `bslc test`; all prior targets/suites green.
+  - `text-write.os` 21/21 via `bslco test`; all prior targets/suites green.
 - [ ] **Step 1: Write failing tests** for exact file/stream arg models, default BOM/CRLF and append exception, immediate writes/file sizes, cp1251/UTF-8 byte counts, stream BOM/read-only/closed errors, reopen file↔stream, separator translation/round-trip (`ПС`, `ВК+ПС`, `ВК`), unopened errors; run RED.
 - [ ] **Step 2: Implement** writer full semantics + encoding/separators/locks; iterate against `text-write.os` until 21/21.
 - [ ] **Step 3: Verify** `cargo test` warning-free + text-write 21/21 + text-read 11/11 + prior targets/suites green.
@@ -120,12 +120,12 @@
 
 **Interfaces:**
 - Consumes `bsl_conformance::run_test_file`; Tasks 1-3.
-- Produces: ignored `m3c2_reference_tests_pass_on_vm` reading `BSLC_REFERENCE_TESTS`, asserting:
+- Produces: ignored `m3c2_reference_tests_pass_on_vm` reading `BSLCO_REFERENCE_TESTS`, asserting:
   - `text-read.os`: 11 tests, 0 failed, `ok()`, checks > 0
   - `text-write.os`: 21 tests, 0 failed, `ok()`, checks > 0
 - [ ] **Step 1: Add reference_m3c2.rs** mirroring existing reference tests; exact file/count assertions.
 - [ ] **Step 2: Run ignored suite** expected 2 files / 32 tests green.
-- [ ] **Step 3: Full verification** from `C:/w/rust/bslc`: `cargo test`; ignored reference suites `reference_m2`, `reference_m3`, `reference_m3b`, `reference_m3b2`, `reference_m3b3`, `reference_m3c1`, `reference_m3c2`; `parse_all` (186 files, 2 expected errors). All green, warning-free.
+- [ ] **Step 3: Full verification** from `C:/w/rust/bslco`: `cargo test`; ignored reference suites `reference_m2`, `reference_m3`, `reference_m3b`, `reference_m3b2`, `reference_m3b3`, `reference_m3c1`, `reference_m3c2`; `parse_all` (186 files, 2 expected errors). All green, warning-free.
 - [ ] **Step 4: Update README** status line with M3c-2 text streams/stream primitives; new counts (32 tests; cumulative 31 reference files / 383 tests Windows, 380 Linux vs previous 29/351/348); add `reference_m3c2` command.
 - [ ] **Step 5: Commit** `test(conformance): add M3c-2 text stream reference acceptance`.
 

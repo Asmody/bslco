@@ -7,7 +7,7 @@ use bsl_semantics::{bind_graph, ContextRegistry};
 
 fn temp_dir(name: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
-    path.push(format!("bslc_m1c_e2e_{}_{}", name, std::process::id()));
+    path.push(format!("bslco_m1c_e2e_{}_{}", name, std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
     path

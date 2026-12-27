@@ -20,7 +20,7 @@ use bsl_conformance::{run_test_file, run_test_file_with_gc_stress, RunError, Tes
 const ENV_VAR: &str = "OS_HTTP_TEST_HOST";
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-const IMAGE_BODY: &[u8] = b"\x89PNG\r\n\x1a\nbslc-local-http-fixture-image";
+const IMAGE_BODY: &[u8] = b"\x89PNG\r\n\x1a\nbslco-local-http-fixture-image";
 
 struct LocalHttpFixture {
     base_url: String,
@@ -258,9 +258,9 @@ fn run_vm_pair(
 }
 
 #[test]
-#[ignore = "requires BSLC_REFERENCE_TESTS pointing at OneScript tests directory"]
+#[ignore = "requires BSLCO_REFERENCE_TESTS pointing at OneScript tests directory"]
 fn m3c3_reference_tests_pass_on_vm_normal_and_gc_stress() {
-    let root = std::env::var("BSLC_REFERENCE_TESTS").expect("BSLC_REFERENCE_TESTS");
+    let root = std::env::var("BSLCO_REFERENCE_TESTS").expect("BSLCO_REFERENCE_TESTS");
     let root = Path::new(&root);
     let targets: [(&str, usize, bool); 5] = [
         ("date-behavior.os", 20, true),

@@ -1,4 +1,4 @@
-# bslc M3 — Reference Test Wave: Core Semantics, Collections, Strings, JSON, Bitwise and Assert Harness
+# bslco M3 — Reference Test Wave: Core Semantics, Collections, Strings, JSON, Bitwise and Assert Harness
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task.
 
@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Repo `C:\w\rust\bslc`; clean-room; no external crates; `bsl-runtime` depends only on `std`; work only in repo; implementers do not modify spec/plan docs; commit on feature branch.
+- Repo `C:\w\rust\bslco`; clean-room; no external crates; `bsl-runtime` depends only on `std`; work only in repo; implementers do not modify spec/plan docs; commit on feature branch.
 - **Array indexing is 0-based** (`Массив[0]` first, `.ВГраница() == len-1`, empty `-1`, `.Найти` 0-based); update all M2 tests affected. **String indexing/positions remain 1-based** (`Сред`, `СтрНайти`, `Найти`, string index). Use separate helpers.
 - `RuntimeError::Bsl(String)` displays payload verbatim; use it for exact/contains messages: fixed array/map `index_set` = `"Индексированное значение доступно только для чтения"`; fixed map missing-key read = `"Значение, соответствующее ключу, не задано"`; invalid multidim dimension contains `"Неверное значение аргумента номер N"` (1-based arg index); empty-search string errors contain `"Недопустимое значение параметра"`. Other existing `RuntimeError` variants keep M2 Display.
 - **Dynamic calls:** binder marks only raw assignable `Var`/`Member`/`Index` args of `HirCallTarget::Dynamic` as `HirArgMode::ByRef` (not `Omitted`/`This`/imported); static calls keep M1b rules. Runtime collection methods deref value/key args with `ref_get`; `Структура.Свойство`/`ФиксированнаяСтруктура.Свойство` accept 1/2 args, return Bool, and for 2 args inspect raw second arg as `Value::Ref`, write field value or Undefined via `ref_set`; Host methods and `Runtime::call_builtin` deref all ref args before dispatch; VM `call_function` derefs `Value::Ref` args when `param.by_value == true` and aliases refs only for non-by-value params. `ref_get/ref_set` support Cell/Member (Structure/FixedStructure) and Index (Array/FixedArray/Structure/Map/FixedMap).
@@ -128,17 +128,17 @@
 
 **`asserts` module:** create `crates/bsl-conformance/stdlib/asserts.os` with comment/empty module; `compile_file` uses `ModuleLoader::new(vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("stdlib")])` so `#Использовать asserts` resolves; `run_test_file` creates `AssertRootHost` + `UnitTestHost` sharing state, calls `runtime.install_standard_globals()` and sets named global `Ожидаем` before VM execution; VM roots named globals/hosts (Task1). `asserts_compat` tests `#Использовать asserts` script with `Ожидаем.Что(...).Равно(...)` pass/fail and GC stress.
 
-**Reference acceptance test `reference_m3.rs`:** `#[ignore = "requires BSLC_REFERENCE_TESTS pointing at OneScript tests directory"]`; files expected counts exactly:
+**Reference acceptance test `reference_m3.rs`:** `#[ignore = "requires BSLCO_REFERENCE_TESTS pointing at OneScript tests directory"]`; files expected counts exactly:
 `values-test.os` not needed here (reference_m2 covers); M3 target table:
 `structure.os` 11, `collections.os` 9, `types.os` 6, `bitwise.os` 6, `global-json.os` 30, `stringoperations.os` 48, `array.os` 4, `fixed-array.os` 4, `fixed-structure.os` 10, `fixed-map.os` 8. For each assert `total_tests == expected`, `failed_tests == 0`, `ok()`, `checks > 0`; report failures with file/report debug on panic.
 
 **README:** update status to M3 (runtime/stdlib wave + harness asserts; listed reference tests pass); add verification commands:
-`BSLC_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m3 -- --ignored --nocapture`
-plus reference_m2/parse-all and `bslc test <file>` example (not whole corpus).
+`BSLCO_REFERENCE_TESTS=C:/w/onescript/OneScript/tests cargo test -p bsl-conformance --test reference_m3 -- --ignored --nocapture`
+plus reference_m2/parse-all and `bslco test <file>` example (not whole corpus).
 
 **Intentional M2 test updates (from Task1/2):** `crates/bsl-runtime/tests/runtime_ops.rs` (0-based array/`Найти`/`Вставить`/`Удалить`, `new_object("массив",&[int(1)])` size, Structure.Свойство, index refs); `crates/bsl-vm/tests/vm_core.rs` (`new_array_dynamic_method_and_index`, `structure_member_and_array_index_mutation`, `call_export_arguments_are_rooted_across_module_initialization`); `vm_features.rs` (`BY_REF_INDEX_SOURCE`, `GC_STRESS_SOURCE`, loop indexes); VM test helpers registry as needed. Add dedicated tests for dynamic-byref/out-param/fixed lvalue refs.
 
-**Steps:** [ ] write `asserts.os` stub, registry matrix, AssertRootHost/AssertionHost/UnitTestHost additions, `reference_m3`, asserts tests (RED); [ ] implement; [ ] update intentional M2 tests (Task1/2/5 overlap); [ ] run all target reference files via `bslc test` and fix failures until green; [ ] `cargo test --workspace`, parse-all ignored, reference_m2 and reference_m3 ignored green; [ ] commit `feat(conformance): reference assertions, M3 stdlib registry and acceptance tests`.
+**Steps:** [ ] write `asserts.os` stub, registry matrix, AssertRootHost/AssertionHost/UnitTestHost additions, `reference_m3`, asserts tests (RED); [ ] implement; [ ] update intentional M2 tests (Task1/2/5 overlap); [ ] run all target reference files via `bslco test` and fix failures until green; [ ] `cargo test --workspace`, parse-all ignored, reference_m2 and reference_m3 ignored green; [ ] commit `feat(conformance): reference assertions, M3 stdlib registry and acceptance tests`.
 
 ---
 

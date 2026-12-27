@@ -388,7 +388,7 @@ pub mod helpers {
     use super::{AbiType, HelperParam, HelperSpec};
 
     /// `bsl_rt_new(module_count: u32) -> *mut Rt`.
-    /// Allocates a runtime, installs standard globals, and applies `BSLC_GC_STRESS=1`.
+    /// Allocates a runtime, installs standard globals, and applies `BSLCO_GC_STRESS=1`.
     pub const RT_NEW: HelperSpec = HelperSpec {
         name: "bsl_rt_new",
         params: &[HelperParam::new("module_count", AbiType::U32)],

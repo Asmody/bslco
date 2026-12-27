@@ -5,8 +5,8 @@
 //! MSVC and Windows SDK library directories because clang cannot auto-discover
 //! Visual Studio 18 Build Tools. On Linux, clang's driver links the executable
 //! against the standard system libraries. Every discovery step has an
-//! environment override (`BSLC_CLANG`, `BSLC_LINK`, `BSLC_MSVC_LIB`,
-//! `BSLC_WINSDK_LIB`, `BSLC_RUNTIME_STATICLIB`) and reports actionable errors
+//! environment override (`BSLCO_CLANG`, `BSLCO_LINK`, `BSLCO_MSVC_LIB`,
+//! `BSLCO_WINSDK_LIB`, `BSLCO_RUNTIME_STATICLIB`) and reports actionable errors
 //! through [`LlvmBuildError`].
 
 use std::path::{Path, PathBuf};
@@ -38,11 +38,11 @@ pub struct Toolchain {
 
 /// Finds a usable `clang` executable.
 ///
-/// Search order: the `BSLC_CLANG` environment variable, the standard Windows
+/// Search order: the `BSLCO_CLANG` environment variable, the standard Windows
 /// LLVM installation path, then `PATH`. Returns `None` when no candidate is
 /// present; callers that only need syntax validation may skip cleanly.
 pub fn find_clang() -> Option<PathBuf> {
-    if let Some(value) = std::env::var_os("BSLC_CLANG") {
+    if let Some(value) = std::env::var_os("BSLCO_CLANG") {
         let path = PathBuf::from(value);
         if path.is_file() {
             return Some(path);
@@ -104,20 +104,20 @@ pub fn runtime_staticlib_name(target: AotTarget) -> &'static str {
 
 /// Finds the `bsl-runtime` static library used for linking.
 ///
-/// `BSLC_RUNTIME_STATICLIB` overrides discovery and must point to an existing
+/// `BSLCO_RUNTIME_STATICLIB` overrides discovery and must point to an existing
 /// file. Otherwise `target/{debug,release}/<bsl_runtime.lib|libbsl_runtime.a>`
 /// is searched relative to the current directory, the running executable, and
 /// the compiled crate's manifest directory.
 pub fn find_runtime_staticlib() -> Result<PathBuf, LlvmBuildError> {
     let target = AotTarget::host();
     let name = runtime_staticlib_name(target);
-    if let Some(value) = std::env::var_os("BSLC_RUNTIME_STATICLIB") {
+    if let Some(value) = std::env::var_os("BSLCO_RUNTIME_STATICLIB") {
         let path = PathBuf::from(value);
         if path.is_file() {
             return Ok(path);
         }
         return Err(LlvmBuildError::RuntimeLibrary(format!(
-            "BSLC_RUNTIME_STATICLIB points to missing file '{}'; build the runtime with \
+            "BSLCO_RUNTIME_STATICLIB points to missing file '{}'; build the runtime with \
              `cargo build -p bsl-runtime` or fix/unset the override",
             path.display()
         )));
@@ -134,7 +134,7 @@ pub fn find_runtime_staticlib() -> Result<PathBuf, LlvmBuildError> {
         .join(", ");
     Err(LlvmBuildError::RuntimeLibrary(format!(
         "runtime static library '{name}' not found (searched: {searched}); build it with \
-         `cargo build -p bsl-runtime` or set BSLC_RUNTIME_STATICLIB"
+         `cargo build -p bsl-runtime` or set BSLCO_RUNTIME_STATICLIB"
     )))
 }
 
@@ -210,13 +210,13 @@ fn push_unique(candidates: &mut Vec<PathBuf>, candidate: PathBuf) {
 }
 
 fn find_toolchain_clang() -> Result<PathBuf, LlvmBuildError> {
-    if let Some(value) = std::env::var_os("BSLC_CLANG") {
+    if let Some(value) = std::env::var_os("BSLCO_CLANG") {
         let path = PathBuf::from(value);
         if path.is_file() {
             return Ok(path);
         }
         return Err(LlvmBuildError::Toolchain(format!(
-            "BSLC_CLANG points to missing file '{}'",
+            "BSLCO_CLANG points to missing file '{}'",
             path.display()
         )));
     }
@@ -224,7 +224,7 @@ fn find_toolchain_clang() -> Result<PathBuf, LlvmBuildError> {
         return Ok(clang);
     }
     Err(LlvmBuildError::Toolchain(
-        "clang not found in PATH or standard locations; install LLVM or set BSLC_CLANG".to_string(),
+        "clang not found in PATH or standard locations; install LLVM or set BSLCO_CLANG".to_string(),
     ))
 }
 
@@ -329,11 +329,11 @@ fn find_in_path_dirs(names: &[&str], dirs: &[PathBuf]) -> Option<PathBuf> {
 
 #[cfg(windows)]
 fn discover_linker(clang: &Path) -> Result<LinkerKind, LlvmBuildError> {
-    if let Some(value) = std::env::var_os("BSLC_LINK") {
+    if let Some(value) = std::env::var_os("BSLCO_LINK") {
         let path = PathBuf::from(value);
         if !path.is_file() {
             return Err(LlvmBuildError::Toolchain(format!(
-                "BSLC_LINK points to missing file '{}'",
+                "BSLCO_LINK points to missing file '{}'",
                 path.display()
             )));
         }
@@ -349,7 +349,7 @@ fn discover_linker(clang: &Path) -> Result<LinkerKind, LlvmBuildError> {
             return Ok(LinkerKind::MsvcLink(path));
         }
         return Err(LlvmBuildError::Toolchain(format!(
-            "BSLC_LINK '{}' is not recognized as lld-link.exe or link.exe",
+            "BSLCO_LINK '{}' is not recognized as lld-link.exe or link.exe",
             path.display()
         )));
     }
@@ -377,7 +377,7 @@ fn discover_linker(clang: &Path) -> Result<LinkerKind, LlvmBuildError> {
         return Ok(LinkerKind::MsvcLink(link));
     }
     Err(LlvmBuildError::Toolchain(
-        "linker not found: install LLVM's lld-link.exe or MSVC link.exe, or set BSLC_LINK"
+        "linker not found: install LLVM's lld-link.exe or MSVC link.exe, or set BSLCO_LINK"
             .to_string(),
     ))
 }
@@ -399,11 +399,11 @@ fn sdk_or_llvm_bin_dirs() -> Vec<PathBuf> {
 
 #[cfg(windows)]
 fn discover_msvc_lib() -> Result<PathBuf, LlvmBuildError> {
-    if let Some(value) = std::env::var_os("BSLC_MSVC_LIB") {
+    if let Some(value) = std::env::var_os("BSLCO_MSVC_LIB") {
         let path = PathBuf::from(value);
         if !path.is_dir() {
             return Err(LlvmBuildError::Toolchain(format!(
-                "BSLC_MSVC_LIB directory does not exist: '{}'",
+                "BSLCO_MSVC_LIB directory does not exist: '{}'",
                 path.display()
             )));
         }
@@ -414,7 +414,7 @@ fn discover_msvc_lib() -> Result<PathBuf, LlvmBuildError> {
         };
         if !msvc_lib_directory_ok(&resolved) {
             return Err(LlvmBuildError::Toolchain(format!(
-                "BSLC_MSVC_LIB '{}' does not look like an MSVC x64 library directory \
+                "BSLCO_MSVC_LIB '{}' does not look like an MSVC x64 library directory \
                  (msvcrt.lib/libcmt.lib not found)",
                 resolved.display()
             )));
@@ -438,7 +438,7 @@ fn discover_msvc_lib() -> Result<PathBuf, LlvmBuildError> {
         .join(", ");
     Err(LlvmBuildError::Toolchain(format!(
         "MSVC x64 libraries not found (searched vswhere and standard Visual Studio roots: \
-         {searched}); install VS Build Tools with the C++ x64 toolset or set BSLC_MSVC_LIB"
+         {searched}); install VS Build Tools with the C++ x64 toolset or set BSLCO_MSVC_LIB"
     )))
 }
 
@@ -571,11 +571,11 @@ fn version_key(name: Option<&str>) -> Vec<u64> {
 
 #[cfg(windows)]
 fn discover_winsdk_libs() -> Result<(PathBuf, PathBuf), LlvmBuildError> {
-    if let Some(value) = std::env::var_os("BSLC_WINSDK_LIB") {
+    if let Some(value) = std::env::var_os("BSLCO_WINSDK_LIB") {
         let path = PathBuf::from(value);
         if !path.is_dir() {
             return Err(LlvmBuildError::Toolchain(format!(
-                "BSLC_WINSDK_LIB directory does not exist: '{}'",
+                "BSLCO_WINSDK_LIB directory does not exist: '{}'",
                 path.display()
             )));
         }
@@ -583,7 +583,7 @@ fn discover_winsdk_libs() -> Result<(PathBuf, PathBuf), LlvmBuildError> {
             return Ok(found);
         }
         return Err(LlvmBuildError::Toolchain(format!(
-            "BSLC_WINSDK_LIB '{}' does not contain Windows SDK x64 ucrt/um libraries \
+            "BSLCO_WINSDK_LIB '{}' does not contain Windows SDK x64 ucrt/um libraries \
              (expected <dir>/ucrt/x64 and <dir>/um/x64, or the Windows Kits/10/Lib root, \
              or a ucrt/x64 / um/x64 directory)",
             path.display()
@@ -620,7 +620,7 @@ fn discover_winsdk_libs() -> Result<(PathBuf, PathBuf), LlvmBuildError> {
     }
     Err(LlvmBuildError::Toolchain(format!(
         "Windows SDK x64 ucrt/um libraries not found (searched: {}); install the Windows 10/11 \
-         SDK or set BSLC_WINSDK_LIB",
+         SDK or set BSLCO_WINSDK_LIB",
         bases
             .iter()
             .map(|base| base.display().to_string())
@@ -698,7 +698,7 @@ mod tests {
     #[test]
     fn only_clang_names_are_accepted_not_cc_fallback() {
         let dir = std::env::temp_dir().join(format!(
-            "bslc_clang_discovery_{}_{}",
+            "bslco_clang_discovery_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

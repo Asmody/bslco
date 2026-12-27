@@ -1,8 +1,8 @@
-# bslc M1a — Semantics, HIR, Module Graph and T2 Audit Implementation Plan
+# bslco M1a — Semantics, HIR, Module Graph and T2 Audit Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Implement the compiler-facing semantic layer of `bslc` (M1a): `bsl-semantics` with `ContextRegistry`, symbol tables, HIR (bound AST), a binder resolving names/calls/local-vs-module semantics with diagnostics, a file-based module graph loader, and the T2 test audit document.
+**Goal:** Implement the compiler-facing semantic layer of `bslco` (M1a): `bsl-semantics` with `ContextRegistry`, symbol tables, HIR (bound AST), a binder resolving names/calls/local-vs-module semantics with diagnostics, a file-based module graph loader, and the T2 test audit document.
 
 **Architecture:** New crate `crates/bsl-semantics` depends only on `bsl-syntax` (no runtime/VM/LLVM). It owns the pure metadata model `ContextRegistry`, HIR types, `bind_module(&Module, &ContextRegistry) -> BindResult`, and `ModuleLoader::load(&Path) -> io::Result<ModuleGraph>`. Module graph loading parses modules, resolves `#Использовать` paths against importer dir + configured search paths, detects cycles, and records diagnostics; per-module binding is independent. M1b (separate plan) will add `bsl-ir` AIR/bytecode lowering on top of HIR.
 
@@ -18,7 +18,7 @@
 
 ## Global Constraints
 
-- Repo: `C:\w\rust\bslc`; clean-room: do not copy code from the OneScript C# repo (behavior/tests are the oracle only).
+- Repo: `C:\w\rust\bslco`; clean-room: do not copy code from the OneScript C# repo (behavior/tests are the oracle only).
 - Rust 1.101, edition 2021; no external crates.
 - `bsl-semantics` depends only on `bsl-syntax`; no runtime/VM/AIR/LLVM code; `bsl-syntax` existing APIs/tests must remain green.
 - Diagnostics: `bsl_syntax::Diagnostic` (`Severity`, `code: &'static str`, Russian message, byte `Span`), codes in `sem.*` / `mod.*` namespaces.
@@ -2085,7 +2085,7 @@ use bsl_syntax::Severity;
 
 fn temp_dir(name: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
-    path.push(format!("bslc_m1a_graph_{}_{}", name, std::process::id()));
+    path.push(format!("bslco_m1a_graph_{}_{}", name, std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
     path
@@ -2502,7 +2502,7 @@ grep -ohE "Новый +[А-Яа-яA-Za-z0-9_]+" tests/file-object.os tests/text-
 Replace the status bullet in `README.md`:
 
 ```markdown
-- Статус: **M0 — frontend skeleton** (лексер, препроцессор, парсер, `bslc check`).
+- Статус: **M0 — frontend skeleton** (лексер, препроцессор, парсер, `bslco check`).
 ```
 
 with:

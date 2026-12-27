@@ -220,7 +220,7 @@ fn extract_test_names_accepts_string_array_and_reports_exact_errors() {
 fn cleanup_temp_files_removes_registered_file_and_clears_list() {
     let id = NEXT_TEMP.fetch_add(1, Ordering::SeqCst);
     let path = std::env::temp_dir().join(format!(
-        "bslc_test_host_cleanup_{}_{}.tmp",
+        "bslco_test_host_cleanup_{}_{}.tmp",
         std::process::id(),
         id
     ));

@@ -75,7 +75,7 @@ fn compile_two_modules(
     lib_source: &str,
 ) -> (LinkedProgram, Vec<AirModule>) {
     let mut dir = std::env::temp_dir();
-    dir.push(format!("bslc_m4a_task4_{}_{}", name, std::process::id()));
+    dir.push(format!("bslco_m4a_task4_{}_{}", name, std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let entry = dir.join("main.os");
@@ -1200,7 +1200,7 @@ fn clang_compiles_advanced_ops_main_and_real_programs() {
     ));
 
     let mut dir: PathBuf = std::env::temp_dir();
-    dir.push(format!("bslc_m4a_task4_clang_{}", std::process::id()));
+    dir.push(format!("bslco_m4a_task4_clang_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let mut failures = Vec::new();

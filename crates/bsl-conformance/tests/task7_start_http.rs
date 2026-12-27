@@ -21,7 +21,7 @@ fn temp_dir(name: &str) -> PathBuf {
     let id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
     let mut path = std::env::temp_dir();
     path.push(format!(
-        "bslc_task7_start_http_{name}_{}_{id}",
+        "bslco_task7_start_http_{name}_{}_{id}",
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&path);
@@ -37,7 +37,7 @@ fn write_script(dir: &Path, name: &str, content: &str) -> PathBuf {
 
 fn reference_tests_dir() -> Option<PathBuf> {
     let mut candidates = Vec::new();
-    if let Ok(value) = std::env::var("BSLC_REFERENCE_TESTS") {
+    if let Ok(value) = std::env::var("BSLCO_REFERENCE_TESTS") {
         candidates.push(PathBuf::from(value));
     }
     candidates.push(PathBuf::from("C:/w/onescript/OneScript/tests"));
