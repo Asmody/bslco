@@ -64,6 +64,9 @@ fn read_export_name(export: &NativeExport) -> Result<String, String> {
     if export.name_ptr.is_null() {
         return Err("Нулевой указатель имени экспорта".to_string());
     }
+    if export.name_len as usize > isize::MAX as usize {
+        return Err("Некорректная длина имени экспорта".to_string());
+    }
     // SAFETY: non-null pointer with a non-zero length from a validated export
     // table; the ABI requires UTF-8 bytes for `name_len` bytes.
     let bytes = unsafe { std::slice::from_raw_parts(export.name_ptr, export.name_len as usize) };
@@ -278,9 +281,11 @@ pub(crate) unsafe fn run_test_module(rt: *mut Rt, exports: &[NativeExport]) -> S
         let aot = &mut *rt.cast::<AotRuntime>();
         aot.append_output(&report);
     }
-    if failed_tests > 0 || !failures.is_empty() {
+    {
         let aot = &mut *rt.cast::<AotRuntime>();
         aot.current_exception = None;
+    }
+    if failed_tests > 0 || !failures.is_empty() {
         STATUS_BSL
     } else {
         STATUS_OK

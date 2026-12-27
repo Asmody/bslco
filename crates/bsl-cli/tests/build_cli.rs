@@ -170,6 +170,7 @@ fn build_command_reports_compile_error_to_stderr() {
     let script = write_script(dir.path(), "broken.os", "Процедура Сломан(\n");
     let output = bslc()
         .args(["build", script.to_str().unwrap()])
+        .current_dir(dir.path())
         .output()
         .expect("run bslc build");
     assert!(!output.status.success(), "invalid source must fail");
@@ -478,6 +479,7 @@ fn aot_test_command_usage_and_build_errors() {
     let broken = write_script(dir.path(), "broken.os", "Процедура Сломан(\n");
     let output = bslc()
         .args(["aot-test", broken.to_str().unwrap()])
+        .current_dir(dir.path())
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));

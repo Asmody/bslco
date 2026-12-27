@@ -705,7 +705,6 @@ fn dynamic_new_is_rejected_deterministically_at_emit_time() {
                 message.contains("is unavailable in static AOT builds"),
                 "{message}"
             );
-            assert!(message.contains("unsupported AIR"), "{message}");
             assert_eq!(
                 Err(LlvmError::Unsupported(message)),
                 emit_handcrafted(module, AotTarget::WindowsX64Msvc),

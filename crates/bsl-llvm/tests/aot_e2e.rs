@@ -1005,7 +1005,7 @@ fn e2e_imported_module_init_error() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn e2e_internal_unsupported_exit_2_and_internal_error_precedence() {
+fn e2e_static_policy_rejects_vm_only_builtins_at_emit_time() {
     let source = r#"
 Перем Х;
 
@@ -1073,12 +1073,13 @@ fn e2e_internal_unsupported_exit_2_and_internal_error_precedence() {
 }
 
 // ---------------------------------------------------------------------------
-// STATUS_INTERNAL raised from a Try body must not be caught by its handler.
-// The source-level static policy rejects Вычислить before codegen.
+// The source-level static policy rejects VM-only builtins inside a Try body
+// at emission time before codegen. Runtime STATUS_INTERNAL non-catchability is
+// covered by the mutated-AIR test below.
 // ---------------------------------------------------------------------------
 
 #[test]
-fn e2e_internal_from_try_body_is_not_caught() {
+fn e2e_static_policy_rejects_vm_only_builtin_inside_try_body_at_emit_time() {
     let source = r#"
 Перем Х;
 

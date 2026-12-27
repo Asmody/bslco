@@ -1480,6 +1480,38 @@ fn global_property_and_builtin_helpers() {
 }
 
 #[test]
+fn current_script_builtin_enforces_zero_arity() {
+    let rt = new_rt(0);
+    let args = [Value::int(1)];
+    let name = "ТекущийСценарий";
+    let mut out = Value::int(7);
+    assert_eq!(
+        bsl_call_builtin(
+            rt,
+            name.as_ptr(),
+            name.len() as u32,
+            args.as_ptr(),
+            args.len() as u32,
+            &mut out,
+        ),
+        STATUS_BSL
+    );
+    let expected = "Неверное количество аргументов 'ТекущийСценарий': передано 1, ожидается 0";
+    assert_eq!(
+        aot(rt).current_exception_description().as_deref(),
+        Some(expected)
+    );
+    assert_eq!(aot(rt).internal_error, None);
+    assert_eq!(out, Value::int(7), "arity error must not return a structure");
+    let mut caught = Value::undefined();
+    assert_eq!(bsl_catch_exception(rt, &mut caught), STATUS_OK);
+    assert_eq!(text(rt, caught), expected);
+    assert_eq!(aot(rt).current_exception, None);
+    bsl_end_try(rt);
+    free_rt(rt);
+}
+
+#[test]
 fn call_dynamic_handles_bound_methods_builtins_and_unsupported_callables() {
     let rt = new_rt(0);
     let mut out = Value::undefined();

@@ -160,7 +160,7 @@ struct AotOutcome {
     exit_code: i32,
 }
 
-fn run_exe(exe: &Path, cwd: &Path, gc_stress: bool) -> AotOutcome {
+fn run_exe(exe: &Path, cwd: &Path, gc_stress: bool, context: &str) -> AotOutcome {
     let mut command = Command::new(exe);
     command.current_dir(cwd);
     command.env_remove("BSLC_GC_STRESS");
@@ -170,10 +170,23 @@ fn run_exe(exe: &Path, cwd: &Path, gc_stress: bool) -> AotOutcome {
     let output = command
         .output()
         .unwrap_or_else(|error| panic!("failed to run {}: {error}", exe.display()));
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let Some(exit_code) = output.status.code() else {
+        panic!(
+            "AOT executable terminated without an exit code\n{context}\nexe={}\ncwd={}\nraw status: {} ({:?})\nstdout:\n{}\nstderr:\n{}",
+            exe.display(),
+            cwd.display(),
+            output.status,
+            output.status,
+            stdout,
+            stderr
+        );
+    };
     AotOutcome {
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        exit_code: output.status.code().expect("process exit code"),
+        stdout,
+        stderr,
+        exit_code,
     }
 }
 
@@ -296,13 +309,16 @@ fn check_file(
         exe.display()
     );
 
-    let normal = run_exe(&exe, cwd, false);
-    let stress = run_exe(&exe, cwd, true);
+    let vm_context = format!(
+        "file={file}\nVM report: {}\nVM stress report: {}",
+        report_summary(&vm_normal),
+        report_summary(&vm_stress)
+    );
+    let normal = run_exe(&exe, cwd, false, &vm_context);
+    let stress = run_exe(&exe, cwd, true, &vm_context);
 
     let context = format!(
-        "file={file}\nVM report: {}\nVM stress report: {}\nAOT normal exit={} stderr={:?}\nAOT normal stdout:\n{}\nAOT stress exit={} stderr={:?}\nAOT stress stdout:\n{}",
-        report_summary(&vm_normal),
-        report_summary(&vm_stress),
+        "{vm_context}\nAOT normal exit={} stderr={:?}\nAOT normal stdout:\n{}\nAOT stress exit={} stderr={:?}\nAOT stress stdout:\n{}",
         normal.exit_code,
         normal.stderr,
         normal.stdout,

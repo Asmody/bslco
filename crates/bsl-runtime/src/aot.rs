@@ -271,7 +271,7 @@ impl AotRuntime {
     }
 
     /// Collects all GC roots: active frame slots, frame caught stacks, module
-    /// globals, named globals, host roots and the current exception.
+    /// globals, named globals, host roots, test roots and the current exception.
     pub fn collect_roots(&self) -> Vec<Value> {
         let mut roots = Vec::new();
         for frame in &self.frames {
@@ -503,6 +503,13 @@ fn dispatch_builtin(aot: &mut AotRuntime, name: &str, args: &[Value]) -> Result<
             Ok(aot.runtime.alloc_error_info(&description))
         }
         "текущийсценарий" => {
+            if !args.is_empty() {
+                let message = format!(
+                    "Неверное количество аргументов '{name}': передано {}, ожидается 0",
+                    args.len()
+                );
+                return Err(aot.fail_bsl_message(message));
+            }
             Ok(aot.runtime.alloc_current_script(aot.script_path.as_deref()))
         }
         "подробноепредставлениеошибки" => {
