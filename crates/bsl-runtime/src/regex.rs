@@ -12,7 +12,14 @@ use crate::value::{ObjId, Value, ValueTag};
 
 const MAX_NESTING_DEPTH: usize = 256;
 const MAX_REPEAT_COPIES: usize = 10_000;
-const MAX_MATCH_STEPS: usize = 2_000_000;
+const MAX_PROGRAM_INSTRUCTIONS: usize = 100_000;
+const MAX_ALTERNATION_BRANCHES: usize = 10_000;
+const MAX_COMPILE_DEPTH: usize = 1_024;
+const MAX_MATCH_STEPS: usize = 64_000_000;
+const MATCH_STEPS_FLOOR: usize = 500_000;
+const MATCH_STEPS_PER_UNIT: usize = 16;
+const MAX_CHOICE_POINTS: usize = 1_000_000;
+const MAX_UNDO_ENTRIES: usize = 1_000_000;
 
 /// Compilation/matching options. Both flags default to `true` to mirror the
 /// BSL object's default property values.
@@ -53,6 +60,7 @@ pub struct RegexMatch {
 pub struct Regex {
     program: Vec<Inst>,
     group_names: Vec<String>,
+    loop_slots: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +72,8 @@ enum Inst {
     End,
     SaveStart(usize),
     SaveEnd(usize),
+    SaveMark(usize),
+    CheckProgress(usize),
     Split(usize, usize),
     Jump(usize),
     Match,
@@ -580,53 +590,82 @@ impl<'a> Parser<'a> {
 
 struct Compiler {
     insts: Vec<Inst>,
+    loop_slots: usize,
+    depth: usize,
 }
 
 impl Compiler {
     fn new() -> Self {
-        Self { insts: Vec::new() }
+        Self {
+            insts: Vec::new(),
+            loop_slots: 0,
+            depth: 0,
+        }
     }
 
-    fn emit(&mut self, inst: Inst) -> usize {
+    fn emit(&mut self, inst: Inst) -> Result<usize, RuntimeError> {
+        if self.insts.len() >= MAX_PROGRAM_INSTRUCTIONS {
+            return Err(pattern_error(
+                "слишком большой размер регулярного выражения",
+            ));
+        }
         self.insts.push(inst);
-        self.insts.len() - 1
+        Ok(self.insts.len() - 1)
     }
 
-    fn compile_expr(&mut self, expr: &Expr, mapping: &[usize]) {
+    fn compile_expr(
+        &mut self,
+        expr: &Expr,
+        mapping: &[usize],
+    ) -> Result<(), RuntimeError> {
+        if self.depth >= MAX_COMPILE_DEPTH {
+            return Err(pattern_error("слишком глубокая вложенность выражения"));
+        }
+        self.depth += 1;
+        let result = self.compile_expr_inner(expr, mapping);
+        self.depth -= 1;
+        result
+    }
+
+    fn compile_expr_inner(
+        &mut self,
+        expr: &Expr,
+        mapping: &[usize],
+    ) -> Result<(), RuntimeError> {
         match expr {
             Expr::Empty => {}
             Expr::Char(unit) => {
-                self.emit(Inst::Char(*unit));
+                self.emit(Inst::Char(*unit))?;
             }
             Expr::Any => {
-                self.emit(Inst::Any);
+                self.emit(Inst::Any)?;
             }
             Expr::Class(class) => {
-                self.emit(Inst::Class(class.clone()));
+                self.emit(Inst::Class(class.clone()))?;
             }
             Expr::Start => {
-                self.emit(Inst::Start);
+                self.emit(Inst::Start)?;
             }
             Expr::End => {
-                self.emit(Inst::End);
+                self.emit(Inst::End)?;
             }
             Expr::Group { capture, expr } => {
                 if let Some(internal) = capture {
                     let index = mapping.get(*internal).copied().unwrap_or(0);
-                    self.emit(Inst::SaveStart(index));
-                    self.compile_expr(expr, mapping);
-                    self.emit(Inst::SaveEnd(index));
+                    self.emit(Inst::SaveStart(index))?;
+                    self.compile_expr(expr, mapping)?;
+                    self.emit(Inst::SaveEnd(index))?;
                 } else {
-                    self.compile_expr(expr, mapping);
+                    self.compile_expr(expr, mapping)?;
                 }
             }
             Expr::Concat(items) => {
                 for item in items {
-                    self.compile_expr(item, mapping);
+                    self.compile_expr(item, mapping)?;
                 }
             }
             Expr::Alt(branches) => {
-                self.compile_alt(branches, mapping);
+                self.compile_alt(branches, mapping)?;
             }
             Expr::Repeat {
                 expr,
@@ -635,64 +674,106 @@ impl Compiler {
                 greedy,
             } => {
                 for _ in 0..*min {
-                    self.compile_expr(expr, mapping);
+                    self.compile_expr(expr, mapping)?;
                 }
                 match max {
-                    None => self.compile_star(expr, *greedy, mapping),
+                    None => self.compile_star(expr, *greedy, mapping)?,
                     Some(max) => {
                         if *max > *min {
                             for _ in *min..*max {
-                                self.compile_optional(expr, *greedy, mapping);
+                                self.compile_optional(expr, *greedy, mapping)?;
                             }
                         }
                     }
                 }
             }
         }
+        Ok(())
     }
 
-    fn compile_alt(&mut self, branches: &[Expr], mapping: &[usize]) {
+    fn compile_alt(
+        &mut self,
+        branches: &[Expr],
+        mapping: &[usize],
+    ) -> Result<(), RuntimeError> {
         if branches.is_empty() {
-            return;
+            return Ok(());
+        }
+        if branches.len() > MAX_ALTERNATION_BRANCHES {
+            return Err(pattern_error(
+                "слишком много альтернатив в регулярном выражении",
+            ));
         }
         if branches.len() == 1 {
-            self.compile_expr(&branches[0], mapping);
-            return;
+            return self.compile_expr(&branches[0], mapping);
         }
-        let split = self.emit(Inst::Split(0, 0));
-        let first = self.insts.len();
-        self.compile_expr(&branches[0], mapping);
-        let jump = self.emit(Inst::Jump(0));
-        let second = self.insts.len();
-        self.compile_alt(&branches[1..], mapping);
+        let mut splits: Vec<(usize, usize, usize)> = Vec::with_capacity(branches.len() - 1);
+        let mut last_branch_start = 0usize;
+        for (index, branch) in branches.iter().enumerate() {
+            if index + 1 < branches.len() {
+                let split_pos = self.emit(Inst::Split(0, 0))?;
+                let branch_start = self.insts.len();
+                self.compile_expr(branch, mapping)?;
+                let jump_pos = self.emit(Inst::Jump(0))?;
+                splits.push((split_pos, branch_start, jump_pos));
+            } else {
+                last_branch_start = self.insts.len();
+                self.compile_expr(branch, mapping)?;
+            }
+        }
         let end = self.insts.len();
-        self.insts[split] = Inst::Split(first, second);
-        self.insts[jump] = Inst::Jump(end);
+        let split_count = splits.len();
+        for (index, &(split_pos, branch_start, jump_pos)) in splits.iter().enumerate() {
+            let second = if index + 1 < split_count {
+                splits[index + 1].0
+            } else {
+                last_branch_start
+            };
+            self.insts[split_pos] = Inst::Split(branch_start, second);
+            self.insts[jump_pos] = Inst::Jump(end);
+        }
+        Ok(())
     }
 
-    fn compile_star(&mut self, expr: &Expr, greedy: bool, mapping: &[usize]) {
-        let split = self.emit(Inst::Split(0, 0));
+    fn compile_star(
+        &mut self,
+        expr: &Expr,
+        greedy: bool,
+        mapping: &[usize],
+    ) -> Result<(), RuntimeError> {
+        let slot = self.loop_slots;
+        self.loop_slots += 1;
+        let split = self.emit(Inst::Split(0, 0))?;
         let body = self.insts.len();
-        self.compile_expr(expr, mapping);
-        self.emit(Inst::Jump(split));
+        self.emit(Inst::SaveMark(slot))?;
+        self.compile_expr(expr, mapping)?;
+        self.emit(Inst::CheckProgress(slot))?;
+        self.emit(Inst::Jump(split))?;
         let after = self.insts.len();
         self.insts[split] = if greedy {
             Inst::Split(body, after)
         } else {
             Inst::Split(after, body)
         };
+        Ok(())
     }
 
-    fn compile_optional(&mut self, expr: &Expr, greedy: bool, mapping: &[usize]) {
-        let split = self.emit(Inst::Split(0, 0));
+    fn compile_optional(
+        &mut self,
+        expr: &Expr,
+        greedy: bool,
+        mapping: &[usize],
+    ) -> Result<(), RuntimeError> {
+        let split = self.emit(Inst::Split(0, 0))?;
         let body = self.insts.len();
-        self.compile_expr(expr, mapping);
+        self.compile_expr(expr, mapping)?;
         let after = self.insts.len();
         self.insts[split] = if greedy {
             Inst::Split(body, after)
         } else {
             Inst::Split(after, body)
         };
+        Ok(())
     }
 }
 
@@ -724,11 +805,13 @@ impl Regex {
             }
         }
         let mut compiler = Compiler::new();
-        compiler.compile_expr(&ast, &mapping);
-        compiler.emit(Inst::Match);
+        compiler.compile_expr(&ast, &mapping)?;
+        compiler.emit(Inst::Match)?;
+        let loop_slots = compiler.loop_slots;
         Ok(Self {
             program: compiler.insts,
             group_names,
+            loop_slots,
         })
     }
 
@@ -746,11 +829,22 @@ impl Regex {
         from: usize,
         flags: RegexFlags,
     ) -> Result<Option<RegexMatch>, RuntimeError> {
+        let mut budget = MatchBudget::new(input);
+        self.find_from_with_budget(input, from, flags, &mut budget)
+    }
+
+    fn find_from_with_budget(
+        &self,
+        input: &[u16],
+        from: usize,
+        flags: RegexFlags,
+        budget: &mut MatchBudget,
+    ) -> Result<Option<RegexMatch>, RuntimeError> {
         if from > input.len() {
             return Ok(None);
         }
         for start in from..=input.len() {
-            if let Some(found) = self.match_at(input, start, flags)? {
+            if let Some(found) = self.match_at(input, start, flags, budget)? {
                 return Ok(Some(found));
             }
         }
@@ -766,13 +860,16 @@ impl Regex {
         input: &[u16],
         flags: RegexFlags,
     ) -> Result<Vec<RegexMatch>, RuntimeError> {
+        let mut budget = MatchBudget::new(input);
         let mut matches = Vec::new();
         let mut search_from = 0usize;
         loop {
             if search_from > input.len() {
                 break;
             }
-            let Some(found) = self.find_from(input, search_from, flags)? else {
+            let Some(found) =
+                self.find_from_with_budget(input, search_from, flags, &mut budget)?
+            else {
                 break;
             };
             let end = found.start + found.length;
@@ -839,20 +936,17 @@ impl Regex {
         input: &[u16],
         start: usize,
         flags: RegexFlags,
+        budget: &mut MatchBudget,
     ) -> Result<Option<RegexMatch>, RuntimeError> {
         let group_count = self.group_names.len();
         let mut caps = vec![(usize::MAX, usize::MAX); group_count];
+        let mut marks = vec![usize::MAX; self.loop_slots];
+        let mut undo: Vec<Undo> = Vec::new();
+        let mut choices: Vec<Choice> = Vec::new();
         let mut pc = 0usize;
         let mut pos = start;
-        let mut choices: Vec<(usize, usize, Vec<(usize, usize)>)> = Vec::new();
-        let mut steps = 0usize;
         loop {
-            steps += 1;
-            if steps > MAX_MATCH_STEPS {
-                return Err(RuntimeError::Bsl(
-                    "Слишком сложное регулярное выражение".to_string(),
-                ));
-            }
+            budget.consume_step()?;
             let mut failed = false;
             match &self.program[pc] {
                 Inst::Char(expected) => {
@@ -901,15 +995,55 @@ impl Regex {
                     }
                 }
                 Inst::SaveStart(group) => {
-                    caps[*group].0 = pos;
+                    let previous = caps[*group].0;
+                    if previous != pos {
+                        budget.consume_undo()?;
+                        undo.push(Undo::CaptureStart {
+                            group: *group,
+                            previous,
+                        });
+                        caps[*group].0 = pos;
+                    }
                     pc += 1;
                 }
                 Inst::SaveEnd(group) => {
-                    caps[*group].1 = pos;
+                    let previous = caps[*group].1;
+                    if previous != pos {
+                        budget.consume_undo()?;
+                        undo.push(Undo::CaptureEnd {
+                            group: *group,
+                            previous,
+                        });
+                        caps[*group].1 = pos;
+                    }
                     pc += 1;
                 }
+                Inst::SaveMark(slot) => {
+                    let previous = marks[*slot];
+                    if previous != pos {
+                        budget.consume_undo()?;
+                        undo.push(Undo::Mark {
+                            slot: *slot,
+                            previous,
+                        });
+                        marks[*slot] = pos;
+                    }
+                    pc += 1;
+                }
+                Inst::CheckProgress(slot) => {
+                    if pos == marks[*slot] {
+                        failed = true;
+                    } else {
+                        pc += 1;
+                    }
+                }
                 Inst::Split(first, second) => {
-                    choices.push((*second, pos, caps.clone()));
+                    budget.consume_choice()?;
+                    choices.push(Choice {
+                        pc: *second,
+                        pos,
+                        undo_len: undo.len(),
+                    });
                     pc = *first;
                 }
                 Inst::Jump(target) => {
@@ -953,16 +1087,93 @@ impl Regex {
             }
             if failed {
                 match choices.pop() {
-                    Some((next_pc, next_pos, next_caps)) => {
-                        pc = next_pc;
-                        pos = next_pos;
-                        caps = next_caps;
+                    Some(choice) => {
+                        rollback_undo(&mut undo, choice.undo_len, &mut caps, &mut marks);
+                        pc = choice.pc;
+                        pos = choice.pos;
                     }
                     None => return Ok(None),
                 }
             }
         }
     }
+}
+
+struct MatchBudget {
+    steps_remaining: usize,
+    choices_remaining: usize,
+    undo_remaining: usize,
+}
+
+impl MatchBudget {
+    fn new(input: &[u16]) -> Self {
+        let scaled = input
+            .len()
+            .saturating_mul(MATCH_STEPS_PER_UNIT)
+            .saturating_add(MATCH_STEPS_FLOOR);
+        Self {
+            steps_remaining: scaled.min(MAX_MATCH_STEPS),
+            choices_remaining: MAX_CHOICE_POINTS,
+            undo_remaining: MAX_UNDO_ENTRIES,
+        }
+    }
+
+    fn consume_step(&mut self) -> Result<(), RuntimeError> {
+        if self.steps_remaining == 0 {
+            return Err(complex_regex_error());
+        }
+        self.steps_remaining -= 1;
+        Ok(())
+    }
+
+    fn consume_choice(&mut self) -> Result<(), RuntimeError> {
+        if self.choices_remaining == 0 {
+            return Err(complex_regex_error());
+        }
+        self.choices_remaining -= 1;
+        Ok(())
+    }
+
+    fn consume_undo(&mut self) -> Result<(), RuntimeError> {
+        if self.undo_remaining == 0 {
+            return Err(complex_regex_error());
+        }
+        self.undo_remaining -= 1;
+        Ok(())
+    }
+}
+
+struct Choice {
+    pc: usize,
+    pos: usize,
+    undo_len: usize,
+}
+
+enum Undo {
+    CaptureStart { group: usize, previous: usize },
+    CaptureEnd { group: usize, previous: usize },
+    Mark { slot: usize, previous: usize },
+}
+
+fn rollback_undo(
+    undo: &mut Vec<Undo>,
+    target_len: usize,
+    caps: &mut [(usize, usize)],
+    marks: &mut [usize],
+) {
+    while undo.len() > target_len {
+        if let Some(entry) = undo.pop() {
+            match entry {
+                Undo::CaptureStart { group, previous } => caps[group].0 = previous,
+                Undo::CaptureEnd { group, previous } => caps[group].1 = previous,
+                Undo::Mark { slot, previous } => marks[slot] = previous,
+            }
+        }
+    }
+}
+
+fn complex_regex_error() -> RuntimeError {
+    RuntimeError::Bsl("Слишком сложное регулярное выражение".to_string())
 }
 
 fn expand_replacement(replacement: &[u16], matched: &RegexMatch, output: &mut Vec<u16>) {
@@ -974,6 +1185,7 @@ fn expand_replacement(replacement: &[u16], matched: &RegexMatch, output: &mut Ve
             index += 1;
             continue;
         }
+        let dollar_index = index;
         index += 1;
         if index >= replacement.len() {
             output.push(unit);
@@ -991,10 +1203,11 @@ fn expand_replacement(replacement: &[u16], matched: &RegexMatch, output: &mut Ve
             while index < replacement.len() && is_digit_unit(replacement[index]) {
                 index += 1;
             }
-            if let Some(number) = parse_small_number(&replacement[start..index]) {
-                if let Some(group) = matched.groups.get(number) {
-                    output.extend_from_slice(&group.units);
-                }
+            let group = parse_small_number(&replacement[start..index])
+                .and_then(|number| matched.groups.get(number));
+            match group {
+                Some(group) => output.extend_from_slice(&group.units),
+                None => output.extend_from_slice(&replacement[dollar_index..index]),
             }
         } else if next == byte(b'{') {
             let content_start = index + 1;
@@ -1004,8 +1217,9 @@ fn expand_replacement(replacement: &[u16], matched: &RegexMatch, output: &mut Ve
             }
             if cursor < replacement.len() {
                 let content = &replacement[content_start..cursor];
-                if let Some(group) = find_group(matched, content) {
-                    output.extend_from_slice(&group.units);
+                match find_group(matched, content) {
+                    Some(group) => output.extend_from_slice(&group.units),
+                    None => output.extend_from_slice(&replacement[dollar_index..=cursor]),
                 }
                 index = cursor + 1;
             } else {
@@ -1016,7 +1230,6 @@ fn expand_replacement(replacement: &[u16], matched: &RegexMatch, output: &mut Ve
         }
     }
 }
-
 fn find_group<'a>(matched: &'a RegexMatch, name: &[u16]) -> Option<&'a Capture> {
     if name.is_empty() {
         return None;
@@ -1346,34 +1559,43 @@ pub(crate) fn pattern_member_set(
     name: &str,
     value: Value,
 ) -> Result<(), RuntimeError> {
-    let flag = if value.tag() == ValueTag::Bool {
-        value.as_bool().unwrap_or(false)
+    match name.to_lowercase().as_str() {
+        "игнорироватьрегистр" | "ignorecase" => {
+            let flag = bool_argument(rt, value)?;
+            match rt.heap.get_mut(id)? {
+                HeapObject::RegexPattern(state) => {
+                    state.ignore_case = flag;
+                    Ok(())
+                }
+                _ => Err(RuntimeError::InvalidOperand(
+                    "Ожидался объект РегулярноеВыражение".to_string(),
+                )),
+            }
+        }
+        "многострочный" | "multiline" => {
+            let flag = bool_argument(rt, value)?;
+            match rt.heap.get_mut(id)? {
+                HeapObject::RegexPattern(state) => {
+                    state.multiline = flag;
+                    Ok(())
+                }
+                _ => Err(RuntimeError::InvalidOperand(
+                    "Ожидался объект РегулярноеВыражение".to_string(),
+                )),
+            }
+        }
+        _ => Err(RuntimeError::UnknownMember(name.to_string())),
+    }
+}
+
+fn bool_argument(rt: &Runtime, value: Value) -> Result<bool, RuntimeError> {
+    if value.tag() == ValueTag::Bool {
+        Ok(value.as_bool().unwrap_or(false))
     } else {
-        return Err(RuntimeError::TypeMismatch {
+        Err(RuntimeError::TypeMismatch {
             expected: "Булево",
             actual: ops::type_name(&rt.heap, value),
-        });
-    };
-    match name.to_lowercase().as_str() {
-        "игнорироватьрегистр" | "ignorecase" => match rt.heap.get_mut(id)? {
-            HeapObject::RegexPattern(state) => {
-                state.ignore_case = flag;
-                Ok(())
-            }
-            _ => Err(RuntimeError::InvalidOperand(
-                "Ожидался объект РегулярноеВыражение".to_string(),
-            )),
-        },
-        "многострочный" | "multiline" => match rt.heap.get_mut(id)? {
-            HeapObject::RegexPattern(state) => {
-                state.multiline = flag;
-                Ok(())
-            }
-            _ => Err(RuntimeError::InvalidOperand(
-                "Ожидался объект РегулярноеВыражение".to_string(),
-            )),
-        },
-        _ => Err(RuntimeError::UnknownMember(name.to_string())),
+        })
     }
 }
 
@@ -1406,12 +1628,24 @@ pub(crate) fn match_member_get(
     id: ObjId,
     name: &str,
 ) -> Result<Option<Value>, RuntimeError> {
-    let matched = match_state(&rt.heap, id)?.mat.clone();
-    match name.to_lowercase().as_str() {
-        "значение" | "value" => Ok(Some(rt.alloc_string_utf16(matched.units))),
-        "длина" | "length" => Ok(Some(Value::int(matched.length as i64))),
-        "индекс" | "index" => Ok(Some(Value::int(matched.start as i64))),
-        "группы" | "groups" => Ok(Some(alloc_group_collection(rt, matched.groups))),
+    let lower = name.to_lowercase();
+    match lower.as_str() {
+        "длина" | "length" => {
+            let length = match_state(&rt.heap, id)?.mat.length;
+            Ok(Some(Value::int(length as i64)))
+        }
+        "индекс" | "index" => {
+            let start = match_state(&rt.heap, id)?.mat.start;
+            Ok(Some(Value::int(start as i64)))
+        }
+        "значение" | "value" => {
+            let units = match_state(&rt.heap, id)?.mat.units.clone();
+            Ok(Some(rt.alloc_string_utf16(units)))
+        }
+        "группы" | "groups" => {
+            let groups = match_state(&rt.heap, id)?.mat.groups.clone();
+            Ok(Some(alloc_group_collection(rt, groups)))
+        }
         _ => Ok(None),
     }
 }
@@ -1421,12 +1655,24 @@ pub(crate) fn group_member_get(
     id: ObjId,
     name: &str,
 ) -> Result<Option<Value>, RuntimeError> {
-    let group = group_state(&rt.heap, id)?.group.clone();
-    match name.to_lowercase().as_str() {
-        "значение" | "value" => Ok(Some(rt.alloc_string_utf16(group.units))),
-        "длина" | "length" => Ok(Some(Value::int(group.length as i64))),
-        "индекс" | "index" => Ok(Some(Value::int(group.start as i64))),
-        "имя" | "name" => Ok(Some(rt.alloc_string(&group.name))),
+    let lower = name.to_lowercase();
+    match lower.as_str() {
+        "длина" | "length" => {
+            let length = group_state(&rt.heap, id)?.group.length;
+            Ok(Some(Value::int(length as i64)))
+        }
+        "индекс" | "index" => {
+            let start = group_state(&rt.heap, id)?.group.start;
+            Ok(Some(Value::int(start as i64)))
+        }
+        "значение" | "value" => {
+            let units = group_state(&rt.heap, id)?.group.units.clone();
+            Ok(Some(rt.alloc_string_utf16(units)))
+        }
+        "имя" | "name" => {
+            let group_name = group_state(&rt.heap, id)?.group.name.clone();
+            Ok(Some(rt.alloc_string(&group_name)))
+        }
         _ => Ok(None),
     }
 }

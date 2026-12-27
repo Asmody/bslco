@@ -700,3 +700,118 @@ fn case_builtins_convert_utf16_without_dropping_unicode() {
     assert!(rt.call_builtin("ВРег", &[]).is_err());
     assert!(rt.call_builtin("НРег", &[Value::int(1)]).is_err());
 }
+
+fn assert_compile_error(pattern: &str, context: &str) {
+    match Regex::compile(pattern) {
+        Err(RuntimeError::Bsl(_)) | Err(RuntimeError::InvalidOperand(_)) => {}
+        Err(other) => panic!("unexpected error for {context}: {other:?}"),
+        Ok(_) => panic!("expected compile error for {context}"),
+    }
+}
+
+#[test]
+fn engine_bounds_compilation_expansion_and_alternation() {
+    assert_compile_error("(a{10000}){10000}", "nested repeat expansion");
+    let long_alternation = format!("{}a", "a|".repeat(100_000));
+    assert_compile_error(&long_alternation, "long alternation");
+    let nested = format!("{}a{}", "(".repeat(300), ")".repeat(300));
+    assert_compile_error(&nested, "deep nesting");
+}
+
+#[test]
+fn engine_nullable_repeated_expressions_do_not_loop_forever() {
+    let flags = RegexFlags::default();
+    for pattern in ["(a*)*", "(a?)*", "(?:)*", "()*", "(a*)+"] {
+        let regex = Regex::compile(pattern).expect("compile nullable repeat");
+        let matched = regex
+            .find(&units("b"), flags)
+            .unwrap_or_else(|error| panic!("{pattern} failed: {error}"))
+            .unwrap_or_else(|| panic!("{pattern} should match empty"));
+        assert_eq!(matched.start, 0, "{pattern} start");
+        assert_eq!(matched.length, 0, "{pattern} length");
+    }
+    let regex = Regex::compile("(a*)*").unwrap();
+    let matched = regex.find(&units("aaa"), flags).unwrap().unwrap();
+    assert_eq!((matched.start, matched.length), (0, 3));
+}
+
+#[test]
+fn engine_handles_large_valid_input_and_bounds_pathological_backtracking() {
+    let flags = RegexFlags::default();
+    let regex = Regex::compile("\\w+").unwrap();
+    let large = units(&"a".repeat(667_000));
+    let matched = regex
+        .find(&large, flags)
+        .expect("large find should not fail")
+        .expect("large match");
+    assert_eq!((matched.start, matched.length), (0, 667_000));
+    assert!(regex.is_match(&large, flags).expect("large is_match"));
+
+    let pathological = Regex::compile("(a+)+b").unwrap();
+    let input = units(&"a".repeat(30));
+    match pathological.find(&input, flags) {
+        Err(RuntimeError::Bsl(_)) => {}
+        other => panic!("expected bounded complexity error, got {other:?}"),
+    }
+}
+
+#[test]
+fn engine_bounds_capture_backtracking_memory_for_many_groups() {
+    let mut pattern = String::from("a");
+    for _ in 0..25 {
+        pattern = format!("({pattern})");
+    }
+    pattern.push('*');
+    let regex = Regex::compile(&pattern).expect("compile many groups");
+    let input = units(&"a".repeat(100_000));
+    match regex.find(&input, RegexFlags::default()) {
+        Err(RuntimeError::Bsl(_)) => {}
+        other => panic!("expected bounded memory/complexity error, got {other:?}"),
+    }
+}
+
+#[test]
+fn engine_replacement_keeps_invalid_group_references_literal() {
+    let flags = RegexFlags::default();
+    let regex = Regex::compile("(a)").unwrap();
+    let replaced = regex.replace_all(&units("a"), &units("$12"), flags).unwrap();
+    assert_eq!(text(&replaced), "$12");
+    let replaced = regex
+        .replace_all(&units("a"), &units("${nope}"), flags)
+        .unwrap();
+    assert_eq!(text(&replaced), "${nope}");
+    let replaced = regex
+        .replace_all(&units("a"), &units("$1-$12-${nope}-$$"), flags)
+        .unwrap();
+    assert_eq!(text(&replaced), "a-$12-${nope}-$");
+    let replaced = regex.replace_all(&units("a"), &units("$99"), flags).unwrap();
+    assert_eq!(text(&replaced), "$99");
+}
+
+#[test]
+fn property_access_is_typed_and_scalar_properties_do_not_allocate() {
+    let mut rt = Runtime::new();
+    let pattern = new_pattern(&mut rt, "a");
+    match rt.member_set(pattern, "НетТакого", Value::int(1)) {
+        Err(RuntimeError::UnknownMember(_)) => {}
+        other => panic!("expected UnknownMember, got {other:?}"),
+    }
+    match rt.member_set(pattern, "Многострочный", Value::int(1)) {
+        Err(RuntimeError::TypeMismatch { .. }) => {}
+        other => panic!("expected TypeMismatch, got {other:?}"),
+    }
+    let collection = matches_of(&mut rt, pattern, "a");
+    let matched = indexed(&mut rt, collection, 0);
+    let groups = member(&mut rt, matched, "Группы");
+    let group = indexed(&mut rt, groups, 0);
+    let before = rt.heap.live_count();
+    assert_eq!(member_int(&mut rt, matched, "Индекс"), 0);
+    assert_eq!(member_int(&mut rt, matched, "Длина"), 1);
+    assert_eq!(member_int(&mut rt, group, "Индекс"), 0);
+    assert_eq!(member_int(&mut rt, group, "Длина"), 1);
+    assert_eq!(
+        rt.heap.live_count(),
+        before,
+        "scalar property access must not allocate"
+    );
+}
