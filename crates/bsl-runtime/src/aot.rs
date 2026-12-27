@@ -202,10 +202,8 @@ impl AotRuntime {
     /// Renders only the current exception description (caught top first, then
     /// pending current exception), ignoring internal errors.
     pub fn current_exception_description(&self) -> Option<String> {
-        self.current_exception_value().map(|value| {
-            crate::ops::value_to_string(&self.runtime.heap, value)
-                .unwrap_or_else(|_| "Ошибка".to_string())
-        })
+        self.current_exception_value()
+            .map(|value| crate::ops::value_to_string(&self.runtime.heap, value).unwrap_or_default())
     }
 
     /// Renders the current exception description, else the internal-error
@@ -521,10 +519,16 @@ fn dispatch_builtin(aot: &mut AotRuntime, name: &str, args: &[Value]) -> Result<
 }
 
 /// Allocates a runtime with `module_count` module slots, installs standard
-/// globals and reads `BSLC_GC_STRESS=1`.
+/// globals and reads `BSLC_GC_STRESS=1`. Returns null if construction panics
+/// (panics never unwind across the FFI boundary).
 #[no_mangle]
 pub extern "C" fn bsl_rt_new(module_count: u32) -> *mut Rt {
-    Box::into_raw(Box::new(AotRuntime::new(module_count))).cast::<Rt>()
+    match catch_unwind(AssertUnwindSafe(|| {
+        Box::into_raw(Box::new(AotRuntime::new(module_count))).cast::<Rt>()
+    })) {
+        Ok(rt) => rt,
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 
 /// Releases a runtime created by [`bsl_rt_new`]; null is a no-op.
@@ -621,6 +625,17 @@ pub extern "C" fn bsl_rt_print_exception(rt: *mut Rt) {
             let _ = stderr.flush();
         }
     });
+}
+
+/// Records a deterministic internal-error message and returns
+/// [`STATUS_INTERNAL`]. Used by emitted code for unreachable branches and
+/// other non-BSL failures so process exit status 2 has a non-empty diagnostic.
+#[no_mangle]
+pub extern "C" fn bsl_fail_internal(rt: *mut Rt, msg_ptr: *const u8, msg_len: u32) -> Status {
+    with_rt_status(rt, |aot| match read_utf8(msg_ptr, msg_len) {
+        Ok(message) => aot.fail_internal(message),
+        Err(error) => aot.fail_internal(error),
+    })
 }
 
 /// Registers a shadow frame covering `desc.slot_count` values at `slots`.

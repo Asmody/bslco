@@ -269,6 +269,7 @@ fn module_init_runs_once_and_preserves_globals() {
 }
 
 static ORDER_LOG: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static GC_STRESS_ENV_LOCK: Mutex<()> = Mutex::new(());
 static ORDER_CALLS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 
 fn report(rt: *mut Rt, raw_literal: &str) -> Status {
@@ -1835,6 +1836,9 @@ fn null_required_pointers_map_to_internal_and_void_helpers_noop() {
 
 #[test]
 fn bsl_rt_new_reads_gc_stress_env_and_test_apis_handle_null() {
+    let _env_guard = GC_STRESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let previous = std::env::var("BSLC_GC_STRESS").ok();
     std::env::set_var("BSLC_GC_STRESS", "1");
     let stressed = new_rt(0);
@@ -1919,5 +1923,50 @@ fn aot_output_method_syncs_direct_runtime_mutations() {
     // AotRuntime::output() must sync from the shared Runtime buffer first.
     assert_eq!(aot(rt).output(), "первая\nвторая\n");
     assert_eq!(aot(rt).output, "первая\nвторая\n");
+    free_rt(rt);
+}
+
+#[test]
+fn fail_internal_helper_sets_message_and_returns_internal_status() {
+    let rt = new_rt(0);
+    let message = "Достигнута недостижимая инструкция";
+    assert_eq!(
+        bsl_fail_internal(rt, message.as_ptr(), message.len() as u32),
+        STATUS_INTERNAL
+    );
+    assert_eq!(aot(rt).internal_error.as_deref(), Some(message));
+    assert_eq!(aot(rt).exit_description().as_deref(), Some(message));
+
+    assert_eq!(
+        bsl_fail_internal(std::ptr::null_mut(), message.as_ptr(), message.len() as u32),
+        STATUS_INTERNAL
+    );
+
+    let invalid = [0xFFu8];
+    assert_eq!(
+        bsl_fail_internal(rt, invalid.as_ptr(), invalid.len() as u32),
+        STATUS_INTERNAL
+    );
+    assert!(aot(rt)
+        .internal_error
+        .as_deref()
+        .unwrap_or("")
+        .contains("UTF-8"));
+    free_rt(rt);
+}
+
+#[test]
+fn stale_exception_handle_description_falls_back_to_empty_string() {
+    let rt = new_rt(0);
+    let stale = Value::obj(bsl_abi::ObjId {
+        index: 424_242,
+        generation: 0,
+    });
+    assert_eq!(bsl_raise_value(rt, &stale), STATUS_BSL);
+    assert_eq!(
+        aot(rt).current_exception_description().as_deref(),
+        Some("")
+    );
+    assert_eq!(aot(rt).exit_description().as_deref(), Some(""));
     free_rt(rt);
 }

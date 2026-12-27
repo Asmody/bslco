@@ -191,6 +191,33 @@ pub fn build_executable(
     let (linked, air_modules) = compile_file_air(source).map_err(LlvmBuildError::Compile)?;
     let program =
         emit_program_core(&linked, &air_modules, options.target).map_err(LlvmBuildError::Emit)?;
+    build_program(&program, output, options)
+}
+
+/// Builds a native executable from an already-emitted [`LlvmProgram`].
+///
+/// This is the shared codegen/link stage used by [`build_executable`]; callers
+/// that emit AIR/LLVM IR themselves (including differential tests that mutate
+/// AIR before emission) can reuse the same toolchain discovery and linking
+/// pipeline.
+pub fn build_program(
+    program: &LlvmProgram,
+    output: &Path,
+    options: BuildOptions,
+) -> Result<BuildOutput, LlvmBuildError> {
+    let host = AotTarget::host();
+    if options.target != host {
+        return Err(LlvmBuildError::Toolchain(format!(
+            "cross-compilation is not supported in M4a: requested {:?} on host {:?}",
+            options.target, host
+        )));
+    }
+    if program.target != options.target {
+        return Err(LlvmBuildError::Toolchain(format!(
+            "LLVM program target {:?} does not match requested build target {:?}",
+            program.target, options.target
+        )));
+    }
 
     let toolchain = discover_toolchain()?;
     let runtime_lib = find_runtime_staticlib()?;
@@ -276,7 +303,7 @@ pub fn build_executable(
 
     Ok(BuildOutput {
         executable: output.to_path_buf(),
-        program,
+        program: program.clone(),
         emitted_files,
     })
 }

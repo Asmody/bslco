@@ -50,6 +50,7 @@ declare i32 @bsl_raise_current(ptr)
 declare i32 @bsl_catch_exception(ptr, ptr)
 declare void @bsl_end_try(ptr)
 declare void @bsl_current_exception_value(ptr, ptr)
+declare i32 @bsl_fail_internal(ptr, ptr, i32)
 
 ; module constants
 @bsl.str.m0.0 = private unnamed_addr constant [70 x i8] c"\D0\A1\D0\BB\D0\B8\D1\88\D0\BA\D0\BE\D0\BC \D0\BC\D0\BD\D0\BE\D0\B3\D0\BE \D1\84\D0\B0\D0\BA\D1\82\D0\B8\D1\87\D0\B5\D1\81\D0\BA\D0\B8\D1\85 \D0\BF\D0\B0\D1\80\D0\B0\D0\BC\D0\B5\D1\82\D1\80\D0\BE\D0\B2\00", align 1

@@ -24,6 +24,7 @@ use bsl_syntax::{BinaryOp, UnaryOp};
 
 const TOO_MANY_ARGS_MESSAGE: &str = "Слишком много фактических параметров";
 const NOT_ENOUGH_ARGS_MESSAGE: &str = "Недостаточно фактических параметров";
+const UNREACHABLE_MESSAGE: &str = "Достигнута недостижимая инструкция";
 
 /// Supported AOT targets (M4a: Windows x64 MSVC and Linux x64 GNU).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -430,16 +431,25 @@ fn emit_main_ir(
         let module_id = module_index as ModuleId;
         let symbol = match &meta.entry_symbol {
             Some(symbol) => symbol.clone(),
-            None => modules
-                .get(module_index)
-                .and_then(|module| module.functions.first())
-                .map(|function| function_symbol(module_id, function.id))
-                .ok_or_else(|| {
-                    LlvmError::InvalidProgram(format!(
-                        "module '{}' (id {module_id}) has no entry function named '$entry'",
-                        meta.name
-                    ))
-                })?,
+            None => {
+                // Compatibility for minimal single-function handcrafted AIR
+                // fixtures: only a one-function module may omit `$entry`.
+                // Real lowered modules always carry `$entry`; malformed
+                // multi-function modules are rejected deterministically.
+                let functions = modules
+                    .get(module_index)
+                    .map(|module| module.functions.as_slice())
+                    .unwrap_or(&[]);
+                match functions {
+                    [only] => function_symbol(module_id, only.id),
+                    _ => {
+                        return Err(LlvmError::InvalidProgram(format!(
+                            "module '{}' (id {module_id}) has no entry function named '$entry'",
+                            meta.name
+                        )));
+                    }
+                }
+            }
         };
         entries.push((symbol, meta.global_count));
     }
@@ -649,6 +659,9 @@ fn scan_module(
     }
     for function in &module.functions {
         for block in &function.blocks {
+            if matches!(block.terminator, AirTerminator::Unreachable) {
+                strings.intern(UNREACHABLE_MESSAGE);
+            }
             for (op_index, op) in block.ops.iter().enumerate() {
                 match &op.instr {
                     AirInstr::Const { value, .. } => match value {
@@ -1875,6 +1888,12 @@ impl<'a> FunctionEmitter<'a> {
                 self.raise_switch(&status, *unwind);
             }
             AirTerminator::Unreachable => {
+                let symbol = self.strings.symbol(UNREACHABLE_MESSAGE);
+                let status = self.temp("st");
+                self.emit_line(&format!(
+                    "{status} = call i32 @bsl_fail_internal(ptr %rt, ptr @{symbol}, i32 {})",
+                    UNREACHABLE_MESSAGE.len()
+                ));
                 self.emit_line("br label %bsl.exit.internal");
             }
         }

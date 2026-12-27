@@ -825,6 +825,18 @@ pub mod helpers {
         ret: AbiType::Void,
     };
 
+    /// `bsl_fail_internal(rt, msg_ptr, msg_len) -> Status`.
+    /// Records a deterministic internal-error message and returns `STATUS_INTERNAL`.
+    pub const FAIL_INTERNAL: HelperSpec = HelperSpec {
+        name: "bsl_fail_internal",
+        params: &[
+            HelperParam::new("rt", AbiType::PtrMutRt),
+            HelperParam::new("msg_ptr", AbiType::PtrConstU8),
+            HelperParam::new("msg_len", AbiType::U32),
+        ],
+        ret: AbiType::Status,
+    };
+
     /// All runtime ABI helpers in canonical declaration order.
     pub const ALL: &[HelperSpec] = &[
         RT_NEW,
@@ -870,6 +882,7 @@ pub mod helpers {
         CATCH_EXCEPTION,
         END_TRY,
         CURRENT_EXCEPTION_VALUE,
+        FAIL_INTERNAL,
     ];
 }
 
@@ -1127,6 +1140,7 @@ mod tests {
             "bsl_catch_exception(*mut Rt rt, *mut Value out) -> Status",
             "bsl_end_try(*mut Rt rt) -> void",
             "bsl_current_exception_value(*mut Rt rt, *mut Value out) -> void",
+            "bsl_fail_internal(*mut Rt rt, *const u8 msg_ptr, u32 msg_len) -> Status",
         ];
         let actual: Vec<String> = HELPERS.iter().map(render).collect();
         assert_eq!(actual, expected);
@@ -1134,7 +1148,7 @@ mod tests {
 
     #[test]
     fn helper_manifest_entries_are_well_formed_and_retrievable() {
-        assert_eq!(HELPERS.len(), 43);
+        assert_eq!(HELPERS.len(), 44);
         let mut seen = std::collections::BTreeSet::new();
         for spec in HELPERS {
             assert!(spec.name.starts_with("bsl_"), "{}", spec.name);

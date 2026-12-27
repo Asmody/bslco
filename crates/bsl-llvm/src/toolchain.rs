@@ -68,11 +68,18 @@ pub fn find_clang() -> Option<PathBuf> {
                 return Some(candidate);
             }
         }
-        find_in_path(&["clang.exe", "clang"])
+    }
+    find_in_path(clang_executable_names())
+}
+
+fn clang_executable_names() -> &'static [&'static str] {
+    #[cfg(windows)]
+    {
+        &["clang.exe", "clang"]
     }
     #[cfg(not(windows))]
     {
-        find_in_path(&["clang"])
+        &["clang"]
     }
 }
 
@@ -216,12 +223,6 @@ fn find_toolchain_clang() -> Result<PathBuf, LlvmBuildError> {
     if let Some(clang) = find_clang() {
         return Ok(clang);
     }
-    #[cfg(not(windows))]
-    {
-        if let Some(cc) = find_in_path(&["cc"]) {
-            return Ok(cc);
-        }
-    }
     Err(LlvmBuildError::Toolchain(
         "clang not found in PATH or standard locations; install LLVM or set BSLC_CLANG".to_string(),
     ))
@@ -310,7 +311,12 @@ fn discover_linux_toolchain(
 
 fn find_in_path(names: &[&str]) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    for directory in std::env::split_paths(&path) {
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    find_in_path_dirs(names, &dirs)
+}
+
+fn find_in_path_dirs(names: &[&str], dirs: &[PathBuf]) -> Option<PathBuf> {
+    for directory in dirs {
         for name in names {
             let candidate = directory.join(name);
             if candidate.is_file() {
@@ -687,5 +693,33 @@ mod tests {
         assert_eq!(version_key(Some("14.50.35717")), vec![14, 50, 35717]);
         assert!(version_key(Some("10.0.26100.0")) > version_key(Some("10.0.22621.0")));
         assert_eq!(version_key(None), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn only_clang_names_are_accepted_not_cc_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "bslc_clang_discovery_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let cc_name = if cfg!(windows) { "cc.exe" } else { "cc" };
+        std::fs::write(dir.join(cc_name), b"").expect("write cc");
+        assert_eq!(
+            find_in_path_dirs(clang_executable_names(), std::slice::from_ref(&dir)),
+            None,
+            "a cc/gcc executable must not be accepted as clang"
+        );
+
+        let clang_name = clang_executable_names()[0];
+        std::fs::write(dir.join(clang_name), b"").expect("write clang");
+        assert_eq!(
+            find_in_path_dirs(clang_executable_names(), std::slice::from_ref(&dir)),
+            Some(dir.join(clang_name))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

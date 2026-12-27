@@ -349,7 +349,7 @@ fn helper_declarations_match_abi_manifest() {
         .collect();
     let expected_refs: Vec<&str> = expected.iter().map(String::as_str).collect();
     assert_eq!(actual, expected_refs);
-    assert_eq!(actual.len(), 43);
+    assert_eq!(actual.len(), 44);
     assert!(ir.contains("%bsl.Value = type { i8, [7 x i8], i64 }"));
     assert!(ir.contains("%bsl.FrameDesc = type { i32, i32 }"));
     assert!(!ir.contains("ptr addrspace"));
@@ -1359,6 +1359,35 @@ fn unsupported_air_instructions_are_rejected_deterministically() {
             other => panic!("expected Unsupported for {label}, got {other:?}"),
         }
     }
+}
+
+#[test]
+fn unreachable_terminator_sets_internal_error_message() {
+    let mut module = module_with_instr(
+        AirInstr::Const {
+            dest: 0,
+            value: AirConst::Undefined,
+        },
+        1,
+    );
+    module.functions[0].blocks[0].ops.clear();
+    module.functions[0].blocks[0].terminator = AirTerminator::Unreachable;
+    let emitted = emit_handcrafted(module).expect("emit unreachable terminator");
+    let ir = &emitted.modules[0].ir;
+    let message = "Достигнута недостижимая инструкция";
+    let literal = format!("c\"{}\\00\"", llvm_escape(message.as_bytes()));
+    assert!(ir.contains(&literal), "missing message literal in:\n{ir}");
+    let fail_line = ir
+        .lines()
+        .find(|line| line.contains("call i32 @bsl_fail_internal"))
+        .unwrap_or_else(|| panic!("missing fail_internal call in:\n{ir}"));
+    assert!(fail_line.contains("ptr %rt"), "{fail_line}");
+    assert!(
+        fail_line.contains(&format!("i32 {}", message.len())),
+        "{fail_line}"
+    );
+    let function_ir = extract_function(ir, "bsl_fn_m0_f0");
+    assert!(function_ir.contains("br label %bsl.exit.internal"));
 }
 
 #[test]

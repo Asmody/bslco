@@ -13,13 +13,14 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
-use bsl_conformance::{compile_file, standard_registry};
+use bsl_conformance::{compile_file, compile_file_air, standard_registry};
+use bsl_ir::{encode_module, AirCallTarget, AirInstr};
 use bsl_llvm::{
-    build_executable, discover_toolchain, find_runtime_staticlib, AotTarget, BuildOptions,
-    LinkerKind, LlvmBuildError, LlvmError,
+    build_executable, build_program as build_llvm_program, discover_toolchain, emit_program_core,
+    find_runtime_staticlib, AotTarget, BuildOptions, LinkerKind, LlvmBuildError, LlvmError,
 };
 use bsl_runtime::{AotRuntime, Runtime};
-use bsl_vm::{Vm, VmError};
+use bsl_vm::{Vm, VmError, VmProgram};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -409,6 +410,7 @@ fn e2e_arrays_structures_iterators_format_strings() {
 Сообщить(СтрНайти("abcdef", "cd"));
 Сообщить(Формат(123, "ЧЦ=5; ЧДЦ=2; L=en_US"));
 Сообщить(Формат(12345.678, "L=en_US"));
+Сообщить(СтрШаблон("шаблон %1 и %2", "А", 42));
 Части = СтрРазделить("а,б,в", ",");
 Сообщить(СтрСоединить(Части, "|"));
 Итог = "";
@@ -421,7 +423,7 @@ fn e2e_arrays_structures_iterators_format_strings() {
         name: "strings",
         files: &[("main.os", source)],
         main: "main.os",
-        expected_stdout: "15\nбета\nгамма\n6\nпробелы\nИстина\nabc\nef\nbcd\nв-б-в\n3\n123.00\n12,345.678\nа|б|в\nа;б;в;\n",
+        expected_stdout: "15\nбета\nгамма\n6\nпробелы\nИстина\nabc\nef\nbcd\nв-б-в\n3\n123.00\n12,345.678\nшаблон А и 42\nа|б|в\nа;б;в;\n",
         expected_exit: 0,
         expected_error: None,
     });
@@ -628,6 +630,251 @@ fn e2e_report_output_ordering() {
 }
 
 // ---------------------------------------------------------------------------
+// By-reference alias mutation inside Try/Catch (Review Focus #2).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn e2e_try_byref_alias_mutation() {
+    let source = r#"
+Перем Х;
+
+Процедура Увеличить(Значение)
+    Значение = Значение + 1;
+КонецПроцедуры
+
+Функция ЛокальнаяПопытка()
+    Л = 5;
+    Попытка
+        Увеличить(Л);
+        ВызватьИсключение "сбой";
+    Исключение
+        Увеличить(Л);
+    КонецПопытки;
+    Возврат Л;
+КонецФункции
+
+Х = 1;
+Попытка
+    Увеличить(Х);
+Исключение
+КонецПопытки;
+Сообщить(Х);
+Попытка
+    Увеличить(Х);
+    ВызватьИсключение "сбой";
+Исключение
+    Увеличить(Х);
+КонецПопытки;
+Сообщить(Х);
+Сообщить(ЛокальнаяПопытка());
+"#;
+    run_differential(DifferentialCase {
+        name: "try_byref",
+        files: &[("main.os", source)],
+        main: "main.os",
+        expected_stdout: "2\n4\n7\n",
+        expected_exit: 0,
+        expected_error: None,
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Exception inside Для Каждого exercises iterator cleanup/unwind
+// (Review Focus #3).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn e2e_foreach_iterator_exception_cleanup() {
+    let source = r#"
+Перем М, Э;
+
+М = Новый Массив;
+М.Добавить(1);
+М.Добавить(2);
+М.Добавить(3);
+Попытка
+    Для Каждого Э Из М Цикл
+        Сообщить(Э);
+        Если Э = 2 Тогда
+            ВызватьИсключение "стоп";
+        КонецЕсли;
+    КонецЦикла;
+    Сообщить("не достигнуто");
+Исключение
+    Сообщить("поймано: " + ОписаниеОшибки());
+КонецПопытки;
+Сообщить("после");
+"#;
+    run_differential(DifferentialCase {
+        name: "foreach_cleanup",
+        files: &[("main.os", source)],
+        main: "main.os",
+        expected_stdout: "1\n2\nпоймано: стоп\nпосле\n",
+        expected_exit: 0,
+        expected_error: None,
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Arity error (callee prologue BSL error) caught by caller handler.
+//
+// The binder rejects statically known wrong-arity calls in BSL source, so the
+// differential test compiles a valid source and mutates the two AIR Call args
+// (fewer and extra arguments) before encoding/running VM bytecode and emitting
+// AOT code. This directly exercises the callee prologue -> STATUS_BSL ->
+// caller handler path on both backends.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn e2e_arity_error_caught_by_caller() {
+    if !require_build_support() {
+        return;
+    }
+    let source = r#"
+Перем Х;
+
+Функция Сумма(А, Б)
+    Возврат А + Б;
+КонецФункции
+
+Попытка
+    Х = Сумма(1, 2);
+Исключение
+    Сообщить("мало: " + ОписаниеОшибки());
+КонецПопытки;
+Попытка
+    Х = Сумма(1, 2);
+Исключение
+    Сообщить("много: " + ОписаниеОшибки());
+КонецПопытки;
+Сообщить("готово");
+"#;
+    let dir = TempDir::new("arity_try");
+    let main_path = write_script(dir.path(), "main.os", source);
+    let (linked, mut modules) =
+        compile_file_air(&main_path).expect("compile_file_air for arity fixture");
+    let mut calls = 0usize;
+    for module in &mut modules {
+        for function in &mut module.functions {
+            for block in &mut function.blocks {
+                for op in &mut block.ops {
+                    if let AirInstr::Call {
+                        target: AirCallTarget::Method { name, .. },
+                        args,
+                        ..
+                    } = &mut op.instr
+                    {
+                        if name.eq_ignore_ascii_case("Сумма") {
+                            match calls {
+                                0 => args.truncate(1),
+                                1 => {
+                                    let extra = *args.last().expect("call args");
+                                    args.push(extra);
+                                }
+                                _ => {}
+                            }
+                            calls += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(calls, 2, "expected two mutated calls to Сумма");
+    for module in &modules {
+        module.validate().expect("mutated AIR must validate");
+    }
+
+    let expected = "мало: Недостаточно фактических параметров\n\
+                    много: Слишком много фактических параметров\n\
+                    готово\n";
+    let bytecodes: Vec<_> = modules
+        .iter()
+        .map(|module| encode_module(module).expect("encode mutated AIR"))
+        .collect();
+    for gc_stress in [false, true] {
+        let program =
+            VmProgram::from_linked(&linked, bytecodes.clone()).expect("VmProgram::from_linked");
+        let mut runtime = Runtime::new();
+        if gc_stress {
+            runtime.heap.set_gc_stress(true);
+        }
+        runtime.install_standard_globals();
+        let mut vm = Vm::new(program, runtime);
+        vm.set_registry(standard_registry());
+        let result = vm.run_module_body();
+        let stdout = vm.runtime().output().to_string();
+        match result {
+            Ok(_) => {}
+            Err(VmError::BslException { message, .. }) => {
+                panic!("unexpected VM BSL exception: {message}")
+            }
+            Err(other) => panic!("unexpected VM error: {other}"),
+        }
+        assert_eq!(stdout, expected, "VM stdout (gc_stress={gc_stress})");
+    }
+
+    let emitted =
+        emit_program_core(&linked, &modules, AotTarget::host()).expect("emit mutated AIR for AOT");
+    let exe = dir.path().join(if cfg!(windows) {
+        "arity_try.exe"
+    } else {
+        "arity_try"
+    });
+    let built = build_llvm_program(
+        &emitted,
+        &exe,
+        BuildOptions {
+            target: AotTarget::host(),
+            emit_llvm_dir: None,
+            optimize: true,
+        },
+    )
+    .expect("build_program for arity fixture");
+    assert!(built.executable.is_file());
+    for gc_stress in [false, true] {
+        let outcome = run_exe(&exe, gc_stress);
+        assert_eq!(outcome.exit_code, 0, "stderr: {}", outcome.stderr);
+        assert_eq!(outcome.stdout, expected);
+        assert!(outcome.stderr.is_empty(), "stderr: {}", outcome.stderr);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Imported module initialization error: VM `run_module_body` and AOT main
+// eagerly ensure modules 0..N before running the main module body, so a
+// dependency initialization failure is uncaught (not catchable from main's
+// module body) and preserves lib-before-main stdout order.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn e2e_imported_module_init_error() {
+    let lib = r#"
+Перем Значение Экспорт;
+Сообщить("lib init start");
+ВызватьИсключение "сбой инициализации";
+"#;
+    let main = r#"
+#Использовать lib
+Перем Итог;
+Попытка
+    Итог = lib.Значение;
+    Сообщить("main body");
+Исключение
+    Сообщить("поймано в main");
+КонецПопытки;
+"#;
+    run_differential(DifferentialCase {
+        name: "import_init_error",
+        files: &[("lib.os", lib), ("main.os", main)],
+        main: "main.os",
+        expected_stdout: "lib init start\n",
+        expected_exit: 1,
+        expected_error: Some("сбой инициализации"),
+    });
+}
+
+// ---------------------------------------------------------------------------
 // Internal (unsupported at runtime) status: exit 2, stdout flushed, internal
 // error preferred over an in-flight caught BSL exception.
 // ---------------------------------------------------------------------------
@@ -678,6 +925,48 @@ fn e2e_internal_unsupported_exit_2_and_internal_error_precedence() {
             "internal exit must not print the caught BSL exception: {:?}",
             outcome.stderr
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// STATUS_INTERNAL raised from a Try body must not be caught by its handler.
+// VM does not participate (the VM supports Вычислить, while AOT treats it as
+// an unsupported VM-only builtin returning STATUS_INTERNAL).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn e2e_internal_from_try_body_is_not_caught() {
+    if !require_build_support() {
+        return;
+    }
+    let source = r#"
+Перем Х;
+
+Сообщить("до");
+Попытка
+    Х = Вычислить("1 + 1");
+    Сообщить("внутри");
+Исключение
+    Сообщить("поймано");
+КонецПопытки;
+Сообщить("после");
+"#;
+    let dir = TempDir::new("internal_try_body");
+    let main_path = write_script(dir.path(), "main.os", source);
+    let exe = build_program(dir.path(), &main_path, "internal_try_body");
+    for gc_stress in [false, true] {
+        let outcome = run_exe(&exe, gc_stress);
+        assert_eq!(outcome.exit_code, 2, "stderr: {}", outcome.stderr);
+        assert_eq!(outcome.stdout, "до\n");
+        assert!(outcome.stderr.contains("Вычислить"), "{:?}", outcome.stderr);
+        assert!(
+            outcome.stderr.contains("не поддерживается"),
+            "{:?}",
+            outcome.stderr
+        );
+        assert!(!outcome.stderr.contains("поймано"), "{:?}", outcome.stderr);
+        assert!(!outcome.stdout.contains("внутри"));
+        assert!(!outcome.stdout.contains("после"));
     }
 }
 

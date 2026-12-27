@@ -911,6 +911,39 @@ fn main_ir_registers_entry_function_named_dollar_entry() {
 }
 
 #[test]
+fn main_ir_rejects_multi_function_module_without_entry() {
+    let module = AirModule {
+        name: "main".to_string(),
+        module_id: Some(0),
+        span: Span::default(),
+        globals: Vec::new(),
+        functions: vec![simple_function(0, "Первая"), simple_function(1, "Вторая")],
+    };
+    let error = emit_handcrafted(module, AotTarget::WindowsX64Msvc)
+        .expect_err("multi-function module without $entry must be rejected");
+    assert!(
+        matches!(&error, LlvmError::InvalidProgram(message)
+            if message.contains("$entry") && message.contains("main")),
+        "{error:?}"
+    );
+
+    // Single-function handcrafted modules retain the sole-function fallback.
+    let single = AirModule {
+        name: "main".to_string(),
+        module_id: Some(0),
+        span: Span::default(),
+        globals: Vec::new(),
+        functions: vec![simple_function(0, "Одна")],
+    };
+    let emitted = emit_handcrafted(single, AotTarget::WindowsX64Msvc)
+        .expect("single-function module fallback");
+    assert_eq!(emitted.modules[0].entry_symbol, None);
+    assert!(emitted
+        .main_ir
+        .contains("call i32 @bsl_rt_register_module(ptr %rt, i32 0, i32 0, ptr @bsl_fn_m0_f0)"));
+}
+
+#[test]
 fn main_ir_handles_empty_program() {
     let program = LinkedProgram {
         modules: Vec::new(),
