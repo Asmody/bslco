@@ -5,7 +5,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "usage: bslco check <file-or-dir>...\n       bslco test <file-or-dir>...\n       bslco build <script.os> [-o <exe>] [--emit-llvm <dir>]\n       bslco aot-test <script.os> [-o <exe>] [--emit-llvm <dir>]";
+const USAGE: &str = "usage: bslco check <file-or-dir>...\n       bslco test <file-or-dir>...\n       bslco run <script.os>\n       bslco build <script.os> [-o <exe>] [--emit-llvm <dir>]\n       bslco aot-test <script.os> [-o <exe>] [--emit-llvm <dir>]";
+const RUN_USAGE: &str = "usage: bslco run <script.os>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -26,10 +27,11 @@ fn main() -> ExitCode {
             }
         }
         Some("test") => run_test(&args[1..]),
+        Some("run") => run_script(&args[1..]),
         Some("build") => run_build(&args[1..]),
         Some("aot-test") => run_aot_test(&args[1..]),
         Some("--version") | Some("-V") => {
-            println!("bslco 0.1.0");
+            println!("bslco {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
         Some("--help") | Some("-h") | None => {
@@ -89,6 +91,83 @@ fn run_test(paths: &[String]) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
+    }
+}
+
+enum ParsedRun {
+    Help,
+    Script(PathBuf),
+}
+
+fn parse_run_args(args: &[String]) -> Result<ParsedRun, ExitCode> {
+    let mut script: Option<PathBuf> = None;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!("{RUN_USAGE}");
+                return Ok(ParsedRun::Help);
+            }
+            value if value.starts_with('-') && value != "-" => {
+                eprintln!("error: unknown option '{value}'");
+                eprintln!("{RUN_USAGE}");
+                return Err(ExitCode::from(2));
+            }
+            _ => {
+                if script.replace(PathBuf::from(arg)).is_some() {
+                    eprintln!("error: expected one input script");
+                    eprintln!("{RUN_USAGE}");
+                    return Err(ExitCode::from(2));
+                }
+            }
+        }
+    }
+    match script {
+        Some(script) => Ok(ParsedRun::Script(script)),
+        None => {
+            eprintln!("{RUN_USAGE}");
+            Err(ExitCode::from(2))
+        }
+    }
+}
+
+fn run_script(args: &[String]) -> ExitCode {
+    let script = match parse_run_args(args) {
+        Ok(ParsedRun::Help) => return ExitCode::SUCCESS,
+        Ok(ParsedRun::Script(script)) => script,
+        Err(code) => return code,
+    };
+    let run = match bsl_conformance::run_script_file(&script) {
+        Ok(run) => run,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let mut stdout = io::stdout();
+    if stdout
+        .write_all(run.output.as_bytes())
+        .and_then(|_| stdout.flush())
+        .is_err()
+    {
+        return ExitCode::from(2);
+    }
+    match run.outcome {
+        bsl_conformance::ScriptOutcome::Success => ExitCode::SUCCESS,
+        bsl_conformance::ScriptOutcome::BslException { message, trace } => {
+            eprint!("error: {message}");
+            for frame in &trace {
+                eprint!(
+                    "\n    в {} (модуль {}, pc {})",
+                    frame.function, frame.module, frame.pc
+                );
+            }
+            eprintln!();
+            ExitCode::from(1)
+        }
+        bsl_conformance::ScriptOutcome::Internal(message) => {
+            eprintln!("error: {message}");
+            ExitCode::from(2)
+        }
     }
 }
 

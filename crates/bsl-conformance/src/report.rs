@@ -60,6 +60,67 @@ impl fmt::Display for RunError {
 
 impl std::error::Error for RunError {}
 
+/// Outcome of executing a standalone script module body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptOutcome {
+    Success,
+    BslException {
+        message: String,
+        trace: Vec<TraceFrame>,
+    },
+    Internal(String),
+}
+
+/// Captured output and outcome of a standalone script execution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptRun {
+    pub output: String,
+    pub outcome: ScriptOutcome,
+}
+
+/// Executes the module body of a script file without a test host and captures
+/// its output.
+pub fn run_script_file(path: &Path) -> Result<ScriptRun, RunError> {
+    let _cwd_guard_lock = RUN_TEST_CWD_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let canonical_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let previous_dir = std::env::current_dir().ok();
+    let _cwd_restore = CurrentDirRestore {
+        previous: previous_dir,
+    };
+    if let Some(parent) = canonical_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::env::set_current_dir(parent).map_err(|error| {
+            RunError::Vm(VmError::Internal(format!(
+                "Ошибка установки текущего каталога '{}': {error}",
+                parent.display()
+            )))
+        })?;
+    }
+
+    let program = compile_file(&canonical_path).map_err(RunError::Compile)?;
+    let mut runtime = Runtime::new();
+    runtime.install_standard_globals();
+    let mut vm = Vm::new(program, runtime);
+    vm.set_registry(crate::registry::standard_registry());
+    vm.set_search_paths(vec![crate::compile::stdlib_path()]);
+    vm.set_start_script_path(Some(canonical_path.clone()));
+
+    let result = vm.run_module_body();
+    let output = vm.runtime().output().to_string();
+    let outcome = match result {
+        Ok(_) => ScriptOutcome::Success,
+        Err(VmError::BslException { message, trace }) => {
+            ScriptOutcome::BslException { message, trace }
+        }
+        Err(error) => ScriptOutcome::Internal(error.to_string()),
+    };
+    Ok(ScriptRun { output, outcome })
+}
+
 pub fn run_test_file(path: &Path) -> Result<TestReport, RunError> {
     run_test_file_inner(path, false)
 }

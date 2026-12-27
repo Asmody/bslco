@@ -46,7 +46,7 @@ fn check_directory_recursively_finds_os_files() {
 fn version_and_unknown_command() {
     let version = bslco().arg("--version").output().unwrap();
     assert!(version.status.success());
-    assert!(String::from_utf8_lossy(&version.stdout).contains("bslco 0.1.0"));
+    assert!(String::from_utf8_lossy(&version.stdout).contains("bslco 1.0.0"));
 
     let unknown = bslco().arg("bogus").output().unwrap();
     assert_eq!(unknown.status.code(), Some(2));
