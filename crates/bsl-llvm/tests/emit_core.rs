@@ -266,7 +266,10 @@ fn snapshot_empty_module_windows() {
     assert_eq!(module.file, "module_0_main.ll");
     assert_eq!(module.global_count, 1);
     assert_eq!(module.entry_symbol.as_deref(), Some("bsl_fn_m0_f0"));
-    assert_eq!(module.ir, include_str!("snapshots/empty_module_windows.ll"));
+    assert_eq!(
+        module.ir,
+        include_str!("snapshots/empty_module_windows.ll").replace("\r\n", "\n")
+    );
 }
 
 #[test]
@@ -280,7 +283,10 @@ fn snapshot_core_function_windows() {
     );
     let ir = &program.modules[0].ir;
     let function = extract_function(ir, "bsl_fn_m0_f1");
-    assert_eq!(function, include_str!("snapshots/core_function_windows.ll"));
+    assert_eq!(
+        function,
+        include_str!("snapshots/core_function_windows.ll").replace("\r\n", "\n")
+    );
 }
 
 // ---------------------------------------------------------------------------

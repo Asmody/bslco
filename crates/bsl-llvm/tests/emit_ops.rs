@@ -403,7 +403,7 @@ fn snapshot_advanced_ops_windows() {
     assert_eq!(emitted.modules[0].file, "module_0_main.ll");
     assert_eq!(
         emitted.modules[0].ir,
-        include_str!("snapshots/advanced_ops_windows.ll")
+        include_str!("snapshots/advanced_ops_windows.ll").replace("\r\n", "\n")
     );
 }
 
@@ -725,7 +725,7 @@ fn main_ir_snapshot_and_status_paths() {
     let emitted = emit_program_core(&program, &modules, AotTarget::WindowsX64Msvc).unwrap();
     assert_eq!(
         emitted.main_ir,
-        include_str!("snapshots/main_two_modules_windows.ll")
+        include_str!("snapshots/main_two_modules_windows.ll").replace("\r\n", "\n")
     );
 
     let main_ir = &emitted.main_ir;
