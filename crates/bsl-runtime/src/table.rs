@@ -39,8 +39,13 @@ pub(crate) fn duplicate_column_error(name: &str) -> RuntimeError {
     RuntimeError::Bsl(format!("Колонка с именем '{name}' уже существует"))
 }
 
-pub(crate) fn names_equal(left: &str, right: &str) -> bool {
-    left.to_lowercase() == right.to_lowercase()
+pub fn names_equal(left: &str, right: &str) -> bool {
+    if left == right || left.eq_ignore_ascii_case(right) {
+        return true;
+    }
+    left.chars()
+        .flat_map(char::to_lowercase)
+        .eq(right.chars().flat_map(char::to_lowercase))
 }
 
 pub(crate) fn validate_column_name(name: &str) -> Result<(), RuntimeError> {
@@ -68,42 +73,50 @@ pub(crate) fn new_value_table(runtime: &mut Runtime) -> Value {
     Value::obj(id)
 }
 
+fn name_in(name: &str, names: &[&str]) -> bool {
+    names.iter().any(|candidate| names_equal(name, candidate))
+}
+
 pub(crate) fn is_table_method(name: &str) -> bool {
-    matches!(
-        name.to_lowercase().as_str(),
-        "добавить"
-            | "вставить"
-            | "удалить"
-            | "сдвинуть"
-            | "получить"
-            | "количество"
-            | "очистить"
-            | "индекс"
-            | "скопировать"
-            | "скопироватьколонки"
-            | "выгрузитьколонку"
-            | "загрузитьколонку"
-            | "найти"
-            | "найтистроки"
-            | "сортировать"
-            | "свернуть"
-            | "заполнитьзначения"
-            | "итог"
+    name_in(
+        name,
+        &[
+            "добавить",
+            "вставить",
+            "удалить",
+            "сдвинуть",
+            "получить",
+            "количество",
+            "очистить",
+            "индекс",
+            "скопировать",
+            "скопироватьколонки",
+            "выгрузитьколонку",
+            "загрузитьколонку",
+            "найти",
+            "найтистроки",
+            "сортировать",
+            "свернуть",
+            "заполнитьзначения",
+            "итог",
+        ],
     )
 }
 
 pub(crate) fn is_table_columns_method(name: &str) -> bool {
-    matches!(
-        name.to_lowercase().as_str(),
-        "добавить"
-            | "вставить"
-            | "удалить"
-            | "сдвинуть"
-            | "найти"
-            | "индекс"
-            | "получить"
-            | "количество"
-            | "очистить"
+    name_in(
+        name,
+        &[
+            "добавить",
+            "вставить",
+            "удалить",
+            "сдвинуть",
+            "найти",
+            "индекс",
+            "получить",
+            "количество",
+            "очистить",
+        ],
     )
 }
 
@@ -112,14 +125,11 @@ pub(crate) fn is_table_column_method(_name: &str) -> bool {
 }
 
 pub(crate) fn is_table_row_method(name: &str) -> bool {
-    matches!(name.to_lowercase().as_str(), "получить" | "владелец")
+    name_in(name, &["получить", "владелец"])
 }
 
 pub(crate) fn is_table_indices_method(name: &str) -> bool {
-    matches!(
-        name.to_lowercase().as_str(),
-        "добавить" | "удалить" | "количество" | "очистить"
-    )
+    name_in(name, &["добавить", "удалить", "количество", "очистить"])
 }
 
 pub(crate) fn is_table_index_method(_name: &str) -> bool {
@@ -201,10 +211,15 @@ fn find_column_index(
     table_id: ObjId,
     name: &str,
 ) -> Result<Option<usize>, RuntimeError> {
-    let columns = column_handles(heap, table_id)?;
-    for (index, handle) in columns.iter().copied().enumerate() {
-        let column_name = column_name_of(heap, handle)?;
-        if names_equal(&column_name, name) {
+    let column_count = table_state(heap, table_id)?.columns.len();
+    for index in 0..column_count {
+        let handle = table_state(heap, table_id)?
+            .columns
+            .get(index)
+            .copied()
+            .ok_or_else(index_range_error)?;
+        let column_id = handle.as_obj().ok_or(RuntimeError::InvalidHandle)?;
+        if names_equal(&column_state(heap, column_id)?.name, name) {
             return Ok(Some(index));
         }
     }
@@ -212,8 +227,8 @@ fn find_column_index(
 }
 
 fn column_name_at(heap: &Heap, table_id: ObjId, column_index: usize) -> Result<String, RuntimeError> {
-    let columns = column_handles(heap, table_id)?;
-    let handle = columns
+    let handle = table_state(heap, table_id)?
+        .columns
         .get(column_index)
         .copied()
         .ok_or_else(index_range_error)?;
@@ -225,8 +240,8 @@ fn column_type_desc_at(
     table_id: ObjId,
     column_index: usize,
 ) -> Result<Value, RuntimeError> {
-    let columns = column_handles(heap, table_id)?;
-    let handle = columns
+    let handle = table_state(heap, table_id)?
+        .columns
         .get(column_index)
         .copied()
         .ok_or_else(index_range_error)?;
@@ -338,11 +353,13 @@ pub(crate) fn table_get_property(
     id: ObjId,
     name: &str,
 ) -> Result<Option<Value>, RuntimeError> {
-    match name.to_lowercase().as_str() {
-        "колонки" => Ok(Some(ensure_columns_collection(runtime, id)?)),
-        "индексы" => Ok(Some(ensure_indices_collection(runtime, id)?)),
-        _ => Ok(None),
+    if names_equal(name, "колонки") {
+        return Ok(Some(ensure_columns_collection(runtime, id)?));
     }
+    if names_equal(name, "индексы") {
+        return Ok(Some(ensure_indices_collection(runtime, id)?));
+    }
+    Ok(None)
 }
 
 pub(crate) fn table_columns_get_property(
@@ -448,7 +465,7 @@ pub(crate) fn table_row_get_property(
         let column_id = handle.as_obj().ok_or(RuntimeError::InvalidHandle)?;
         return Ok(Some(row_cell_by_column_handle(runtime, id, column_id)?));
     }
-    if name.eq_ignore_ascii_case("индекс") || name.to_lowercase() == "индекс" {
+    if names_equal(name, "индекс") {
         return Ok(Some(Value::int(index as i64)));
     }
     Ok(None)
@@ -567,8 +584,8 @@ fn set_row_cell(
     column_index: usize,
     value: Value,
 ) -> Result<(), RuntimeError> {
-    let columns = column_handles(&runtime.heap, table_id)?;
-    let handle = columns
+    let handle = table_state(&runtime.heap, table_id)?
+        .columns
         .get(column_index)
         .copied()
         .ok_or_else(index_range_error)?;
@@ -935,8 +952,8 @@ fn row_cell_at(
     row_handle: Value,
     column_index: usize,
 ) -> Result<Value, RuntimeError> {
-    let columns = column_handles(heap, table_id)?;
-    let handle = columns
+    let handle = table_state(heap, table_id)?
+        .columns
         .get(column_index)
         .copied()
         .ok_or_else(index_range_error)?;
@@ -1022,22 +1039,31 @@ fn add_row_value_to_indices(
     column_index: usize,
     value: Value,
 ) -> Result<(), RuntimeError> {
+    if is_skipped_index_value(value) {
+        return Ok(());
+    }
+    let index_handles = {
+        let state = table_state(&runtime.heap, table_id)?;
+        if state.indices.is_empty() {
+            return Ok(());
+        }
+        state.indices.clone()
+    };
     let column_name = column_name_at(&runtime.heap, table_id, column_index)?;
-    let index_handles = table_state(&runtime.heap, table_id)?.indices.clone();
+    let key = index_key(&runtime.heap, value);
     for handle in index_handles {
         let Some(index_id) = handle.as_obj() else {
             continue;
         };
-        let columns = index_state(&runtime.heap, index_id)?.columns.clone();
-        if columns.len() != 1 || !names_equal(&columns[0], &column_name) {
+        let matches = {
+            let state = index_state(&runtime.heap, index_id)?;
+            state.columns.len() == 1 && names_equal(&state.columns[0], &column_name)
+        };
+        if !matches {
             continue;
         }
-        if is_skipped_index_value(value) {
-            continue;
-        }
-        let key = index_key(&runtime.heap, value);
         if let HeapObject::TableIndex(state) = runtime.heap.get_mut(index_id)? {
-            match (&mut state.map, key) {
+            match (&mut state.map, key.clone()) {
                 (Some(map), Some(key)) => {
                     let bucket = map.entry(key).or_default();
                     if !bucket.contains(&row_value) {
@@ -1064,22 +1090,37 @@ fn update_index_after_cell_change(
     if !row_belongs_to_table(runtime, table_id, row_value)? {
         return Ok(());
     }
+    let index_handles = {
+        let state = table_state(&runtime.heap, table_id)?;
+        if state.indices.is_empty() {
+            return Ok(());
+        }
+        state.indices.clone()
+    };
+    let column_name = column_name_at(&runtime.heap, table_id, column_index)?;
+    let matching_indexes: Vec<ObjId> = {
+        let mut matched = Vec::new();
+        for handle in index_handles {
+            let Some(index_id) = handle.as_obj() else {
+                continue;
+            };
+            let state = index_state(&runtime.heap, index_id)?;
+            if state.columns.len() == 1 && names_equal(&state.columns[0], &column_name) {
+                matched.push(index_id);
+            }
+        }
+        matched
+    };
+    if matching_indexes.is_empty() {
+        return Ok(());
+    }
     let old_state = index_value_state(&runtime.heap, old_value);
     let new_state = index_value_state(&runtime.heap, new_value);
     if old_state == new_state {
         return Ok(());
     }
-    let column_name = column_name_at(&runtime.heap, table_id, column_index)?;
-    let index_handles = table_state(&runtime.heap, table_id)?.indices.clone();
     let new_unkeyable = matches!(new_state, IndexValueState::Unkeyable);
-    for handle in index_handles {
-        let Some(index_id) = handle.as_obj() else {
-            continue;
-        };
-        let columns = index_state(&runtime.heap, index_id)?.columns.clone();
-        if columns.len() != 1 || !names_equal(&columns[0], &column_name) {
-            continue;
-        }
+    for index_id in matching_indexes {
         if let HeapObject::TableIndex(state) = runtime.heap.get_mut(index_id)? {
             if new_unkeyable {
                 // Decimals and other non-keyable values require the linear
@@ -1122,8 +1163,11 @@ fn lookup_indexed_row(
         let Some(index_id) = handle.as_obj() else {
             continue;
         };
-        let columns = index_state(&runtime.heap, index_id)?.columns.clone();
-        if columns.len() == 1 && names_equal(&columns[0], &column_name) {
+        let matches = {
+            let state = index_state(&runtime.heap, index_id)?;
+            state.columns.len() == 1 && names_equal(&state.columns[0], &column_name)
+        };
+        if matches {
             matched_index = Some(index_id);
             break;
         }
@@ -1134,21 +1178,34 @@ fn lookup_indexed_row(
     let Some(needle_key) = index_key(&runtime.heap, needle) else {
         return Ok(None);
     };
-    let (map_present, bucket) = {
+    let (map_present, bucket_len) = {
         let state = index_state(&runtime.heap, index_id)?;
         match &state.map {
-            None => (false, Vec::new()),
-            Some(map) => (true, map.get(&needle_key).cloned().unwrap_or_default()),
+            None => (false, 0usize),
+            Some(map) => (
+                true,
+                map.get(&needle_key).map(|bucket| bucket.len()).unwrap_or(0),
+            ),
         }
     };
     if !map_present {
         return Ok(None);
     }
-    if bucket.is_empty() {
+    if bucket_len == 0 {
         return Ok(Some(Value::undefined()));
     }
     let mut best: Option<(usize, Value)> = None;
-    for candidate in bucket {
+    for slot in 0..bucket_len {
+        let candidate = {
+            let state = index_state(&runtime.heap, index_id)?;
+            state
+                .map
+                .as_ref()
+                .and_then(|map| map.get(&needle_key))
+                .and_then(|bucket| bucket.get(slot))
+                .copied()
+                .unwrap_or(Value::undefined())
+        };
         if !row_belongs_to_table(runtime, table_id, candidate)? {
             continue;
         }
@@ -1334,7 +1391,7 @@ pub(crate) fn call_table_method(
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let args = runtime.deref_args(args)?;
+    let args = runtime.deref_args_cow(args)?;
     match name.to_lowercase().as_str() {
         "добавить" => {
             if args.len() > 1 {
@@ -1351,7 +1408,7 @@ pub(crate) fn call_table_method(
             } else {
                 default_values(runtime, table_id)?
             };
-            let position = row_handles(&runtime.heap, table_id)?.len();
+            let position = table_state(&runtime.heap, table_id)?.rows.len();
             let columns = column_handles(&runtime.heap, table_id)?;
             let row = alloc_row(runtime, table_id, &columns, position, values.clone())?;
             table_state_mut(&mut runtime.heap, table_id)?
@@ -1375,7 +1432,7 @@ pub(crate) fn call_table_method(
             if raw_index < 0 {
                 return Err(index_range_error());
             }
-            let len = row_handles(&runtime.heap, table_id)?.len();
+            let len = table_state(&runtime.heap, table_id)?.rows.len();
             let position = (raw_index as usize).min(len);
             let values = if let Some(arg) = args.get(1).copied() {
                 if matches!(arg.tag(), ValueTag::Undefined | ValueTag::Omitted) {
@@ -1415,7 +1472,7 @@ pub(crate) fn call_table_method(
             }
             let source = resolve_row_position(runtime, table_id, args[0])? as i64;
             let offset = parse_index_arg(&runtime.heap, args[1])?;
-            let len = row_handles(&runtime.heap, table_id)?.len() as i64;
+            let len = table_state(&runtime.heap, table_id)?.rows.len() as i64;
             let target = source as i128 + offset as i128;
             if target < 0 || target >= len as i128 {
                 return Err(invalid_move_error());
@@ -1441,7 +1498,7 @@ pub(crate) fn call_table_method(
                     "Слишком много фактических параметров".to_string(),
                 ));
             }
-            Ok(Value::int(row_handles(&runtime.heap, table_id)?.len() as i64))
+            Ok(Value::int(table_state(&runtime.heap, table_id)?.rows.len() as i64))
         }
         "очистить" => {
             if !args.is_empty() {
@@ -1477,7 +1534,7 @@ pub(crate) fn call_table_method(
             if !matches!(runtime.heap.get(id)?, HeapObject::TableRow(_)) {
                 return Err(invalid_argument_type_error());
             }
-            let rows = row_handles(&runtime.heap, table_id)?;
+            let rows = &table_state(&runtime.heap, table_id)?.rows;
             match rows.iter().position(|handle| *handle == arg) {
                 Some(position) => Ok(Value::int(position as i64)),
                 None => Ok(Value::int(-1)),
@@ -1628,14 +1685,38 @@ pub(crate) fn call_table_method(
                     return Ok(result);
                 }
             }
-            let rows = row_handles(&runtime.heap, table_id)?;
-            for handle in rows {
-                let mut matched = false;
+            let column_ids: Vec<ObjId> = {
+                let table = table_state(&runtime.heap, table_id)?;
+                let mut ids = Vec::with_capacity(selected_columns.len());
                 for column_index in &selected_columns {
-                    let actual = row_cell_at(&runtime.heap, table_id, handle, *column_index)?;
-                    if values_equal(&runtime.heap, actual, needle)? {
-                        matched = true;
-                        break;
+                    let handle = table
+                        .columns
+                        .get(*column_index)
+                        .copied()
+                        .ok_or_else(index_range_error)?;
+                    ids.push(handle.as_obj().ok_or(RuntimeError::InvalidHandle)?);
+                }
+                ids
+            };
+            let row_count = table_state(&runtime.heap, table_id)?.rows.len();
+            for row_index in 0..row_count {
+                let handle = table_state(&runtime.heap, table_id)?.rows[row_index];
+                let Some(row_id) = handle.as_obj() else {
+                    continue;
+                };
+                let mut matched = false;
+                {
+                    let state = row_state(&runtime.heap, row_id)?;
+                    for column_id in &column_ids {
+                        let actual = state
+                            .cells
+                            .get(column_id)
+                            .copied()
+                            .unwrap_or(Value::undefined());
+                        if values_equal(&runtime.heap, actual, needle)? {
+                            matched = true;
+                            break;
+                        }
                     }
                 }
                 if matched {
@@ -2175,7 +2256,7 @@ pub(crate) fn call_table_columns_method(
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let args = runtime.deref_args(args)?;
+    let args = runtime.deref_args_cow(args)?;
     let table_id = match runtime.heap.get(columns_id)? {
         HeapObject::TableColumns(state) => state.table,
         _ => {
@@ -2430,7 +2511,7 @@ pub(crate) fn call_table_row_method(
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let args = runtime.deref_args(args)?;
+    let args = runtime.deref_args_cow(args)?;
     let owner = row_state(&runtime.heap, row_id)?.owner;
     match name.to_lowercase().as_str() {
         "получить" => {
@@ -2479,7 +2560,7 @@ pub(crate) fn call_table_indices_method(
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let args = runtime.deref_args(args)?;
+    let args = runtime.deref_args_cow(args)?;
     let table_id = match runtime.heap.get(indices_id)? {
         HeapObject::TableIndices(state) => state.table,
         _ => {

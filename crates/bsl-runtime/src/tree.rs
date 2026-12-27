@@ -96,9 +96,15 @@ fn find_tree_column_index(
     tree_id: ObjId,
     name: &str,
 ) -> Result<Option<usize>, RuntimeError> {
-    let columns = tree_column_handles(heap, tree_id)?;
-    for (index, handle) in columns.iter().copied().enumerate() {
-        if names_equal(&column_name_of(heap, handle)?, name) {
+    let column_count = tree_state(heap, tree_id)?.columns.len();
+    for index in 0..column_count {
+        let handle = tree_state(heap, tree_id)?
+            .columns
+            .get(index)
+            .copied()
+            .ok_or_else(index_range_error)?;
+        let column_id = handle.as_obj().ok_or(RuntimeError::InvalidHandle)?;
+        if names_equal(&column_state(heap, column_id)?.name, name) {
             return Ok(Some(index));
         }
     }
@@ -110,8 +116,8 @@ fn column_type_desc_at(
     tree_id: ObjId,
     column_index: usize,
 ) -> Result<Value, RuntimeError> {
-    let columns = tree_column_handles(heap, tree_id)?;
-    let handle = columns
+    let handle = tree_state(heap, tree_id)?
+        .columns
         .get(column_index)
         .copied()
         .ok_or_else(index_range_error)?;
@@ -225,6 +231,17 @@ fn collection_rows(
     match parent {
         Some(row_id) => Ok(row_state(heap, row_id)?.children.clone()),
         None => Ok(tree_state(heap, tree_id)?.rows.clone()),
+    }
+}
+
+fn collection_rows_len(
+    heap: &Heap,
+    tree_id: ObjId,
+    parent: Option<ObjId>,
+) -> Result<usize, RuntimeError> {
+    match parent {
+        Some(row_id) => Ok(row_state(heap, row_id)?.children.len()),
+        None => Ok(tree_state(heap, tree_id)?.rows.len()),
     }
 }
 
@@ -396,22 +413,22 @@ fn set_row_cell(
 }
 
 pub(crate) fn is_tree_method(name: &str) -> bool {
-    matches!(name.to_lowercase().as_str(), "скопировать")
+    names_equal(name, "скопировать")
 }
 
 pub(crate) fn is_tree_columns_method(name: &str) -> bool {
-    matches!(
-        name.to_lowercase().as_str(),
-        "добавить"
-            | "вставить"
-            | "удалить"
-            | "сдвинуть"
-            | "найти"
-            | "индекс"
-            | "получить"
-            | "количество"
-            | "очистить"
-    )
+    const NAMES: &[&str] = &[
+        "добавить",
+        "вставить",
+        "удалить",
+        "сдвинуть",
+        "найти",
+        "индекс",
+        "получить",
+        "количество",
+        "очистить",
+    ];
+    NAMES.iter().any(|candidate| names_equal(name, candidate))
 }
 
 pub(crate) fn is_tree_column_method(_name: &str) -> bool {
@@ -419,27 +436,27 @@ pub(crate) fn is_tree_column_method(_name: &str) -> bool {
 }
 
 pub(crate) fn is_tree_row_method(name: &str) -> bool {
-    matches!(name.to_lowercase().as_str(), "уровень")
+    names_equal(name, "уровень")
 }
 
 pub(crate) fn is_tree_rows_method(name: &str) -> bool {
-    matches!(
-        name.to_lowercase().as_str(),
-        "добавить"
-            | "вставить"
-            | "удалить"
-            | "сдвинуть"
-            | "получить"
-            | "количество"
-            | "очистить"
-            | "индекс"
-            | "выгрузитьколонку"
-            | "загрузитьколонку"
-            | "найти"
-            | "найтистроки"
-            | "сортировать"
-            | "итог"
-    )
+    const NAMES: &[&str] = &[
+        "добавить",
+        "вставить",
+        "удалить",
+        "сдвинуть",
+        "получить",
+        "количество",
+        "очистить",
+        "индекс",
+        "выгрузитьколонку",
+        "загрузитьколонку",
+        "найти",
+        "найтистроки",
+        "сортировать",
+        "итог",
+    ];
+    NAMES.iter().any(|candidate| names_equal(name, candidate))
 }
 
 pub(crate) fn tree_get_property(
@@ -447,11 +464,13 @@ pub(crate) fn tree_get_property(
     id: ObjId,
     name: &str,
 ) -> Result<Option<Value>, RuntimeError> {
-    match name.to_lowercase().as_str() {
-        "колонки" => Ok(Some(ensure_columns_collection(runtime, id)?)),
-        "строки" => Ok(Some(ensure_rows_collection(runtime, id, None)?)),
-        _ => Ok(None),
+    if names_equal(name, "колонки") {
+        return Ok(Some(ensure_columns_collection(runtime, id)?));
     }
+    if names_equal(name, "строки") {
+        return Ok(Some(ensure_rows_collection(runtime, id, None)?));
+    }
+    Ok(None)
 }
 
 pub(crate) fn tree_columns_get_property(
@@ -506,8 +525,7 @@ pub(crate) fn tree_row_get_property(
     id: ObjId,
     name: &str,
 ) -> Result<Option<Value>, RuntimeError> {
-    let lower = name.to_lowercase();
-    if lower == "строки" {
+    if names_equal(name, "строки") {
         let tree_id = row_state(&runtime.heap, id)?.tree;
         return Ok(Some(ensure_rows_collection(
             runtime,
@@ -515,26 +533,24 @@ pub(crate) fn tree_row_get_property(
             Some(id),
         )?));
     }
-    if lower == "родитель" {
+    if names_equal(name, "родитель") {
         let parent = row_state(&runtime.heap, id)?.parent;
         return Ok(Some(
             parent.map(Value::obj).unwrap_or(Value::undefined()),
         ));
     }
-    let (tree_id, index, values) = {
-        let state = row_state(&runtime.heap, id)?;
-        (state.tree, state.index, state.values.clone())
-    };
-    if let Some(column_index) = find_tree_column_index(&runtime.heap, tree_id, name)? {
+    let state = row_state(&runtime.heap, id)?;
+    if let Some(column_index) = find_tree_column_index(&runtime.heap, state.tree, name)? {
         return Ok(Some(
-            values
+            state
+                .values
                 .get(column_index)
                 .copied()
                 .unwrap_or(Value::undefined()),
         ));
     }
-    if lower == "индекс" {
-        return Ok(Some(Value::int(index as i64)));
+    if names_equal(name, "индекс") {
+        return Ok(Some(Value::int(state.index as i64)));
     }
     Ok(None)
 }
@@ -546,18 +562,17 @@ pub(crate) fn tree_row_member_set(
     value: Value,
 ) -> Result<(), RuntimeError> {
     let value = runtime.deref_value(value)?;
-    let lower = name.to_lowercase();
-    if lower == "родитель" {
+    if names_equal(name, "родитель") {
         return Err(RuntimeError::Bsl(PARENT_READ_ONLY_MESSAGE.to_string()));
     }
-    if lower == "строки" {
+    if names_equal(name, "строки") {
         return Err(RuntimeError::Bsl(CHILDREN_READ_ONLY_MESSAGE.to_string()));
     }
     let tree_id = row_state(&runtime.heap, id)?.tree;
     if let Some(column_index) = find_tree_column_index(&runtime.heap, tree_id, name)? {
         return set_row_cell(runtime, tree_id, id, column_index, value);
     }
-    if lower == "индекс" {
+    if names_equal(name, "индекс") {
         return Err(RuntimeError::Bsl(INDEX_READ_ONLY_MESSAGE.to_string()));
     }
     Err(missing_column_error(name))
@@ -701,12 +716,26 @@ pub(crate) fn tree_rows_index_get(
 ) -> Result<Value, RuntimeError> {
     let index = runtime.deref_value(index)?;
     let state = rows_collection_state(&runtime.heap, rows_id)?;
-    let rows = collection_rows(&runtime.heap, state.tree, state.parent)?;
+    let tree_id = state.tree;
+    let parent = state.parent;
+    let len = collection_rows_len(&runtime.heap, tree_id, parent)?;
     let position = parse_index_arg(&runtime.heap, index)?;
-    if position < 0 || position as u128 >= rows.len() as u128 {
+    if position < 0 || position as u128 >= len as u128 {
         return Err(index_range_error());
     }
-    Ok(rows[position as usize])
+    let position = position as usize;
+    match parent {
+        Some(row_id) => Ok(row_state(&runtime.heap, row_id)?
+            .children
+            .get(position)
+            .copied()
+            .ok_or_else(index_range_error)?),
+        None => Ok(tree_state(&runtime.heap, tree_id)?
+            .rows
+            .get(position)
+            .copied()
+            .ok_or_else(index_range_error)?),
+    }
 }
 
 pub(crate) fn tree_row_index_get(
@@ -715,10 +744,8 @@ pub(crate) fn tree_row_index_get(
     index: Value,
 ) -> Result<Value, RuntimeError> {
     let index = runtime.deref_value(index)?;
-    let (tree_id, values) = {
-        let state = row_state(&runtime.heap, row_id)?;
-        (state.tree, state.values.clone())
-    };
+    let state = row_state(&runtime.heap, row_id)?;
+    let tree_id = state.tree;
     let column_index = match index.tag() {
         ValueTag::Str => {
             let name = decode_string(&runtime.heap, index)?;
@@ -727,14 +754,15 @@ pub(crate) fn tree_row_index_get(
         }
         ValueTag::Int | ValueTag::Decimal => {
             let position = parse_strict_index(&runtime.heap, index)?;
-            if position < 0 || position as u128 >= values.len() as u128 {
+            if position < 0 || position as u128 >= state.values.len() as u128 {
                 return Err(index_range_error());
             }
             position as usize
         }
         _ => return Err(invalid_argument_type_error()),
     };
-    values
+    state
+        .values
         .get(column_index)
         .copied()
         .ok_or_else(index_range_error)
@@ -1146,7 +1174,7 @@ pub(crate) fn call_tree_method(
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let args = runtime.deref_args(args)?;
+    let args = runtime.deref_args_cow(args)?;
     match name.to_lowercase().as_str() {
         "скопировать" => {
             if !args.is_empty() {
@@ -1175,27 +1203,25 @@ pub(crate) fn call_tree_row_method(
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let args = runtime.deref_args(args)?;
-    match name.to_lowercase().as_str() {
-        "уровень" => {
-            if !args.is_empty() {
-                return Err(RuntimeError::Bsl(
-                    "Слишком много фактических параметров".to_string(),
-                ));
-            }
-            let mut level = 0i64;
-            let mut current = row_state(&runtime.heap, row_id)?.parent;
-            while let Some(parent_id) = current {
-                level += 1;
-                current = match runtime.heap.get(parent_id)? {
-                    HeapObject::TreeRow(state) => state.parent,
-                    _ => None,
-                };
-            }
-            Ok(Value::int(level))
-        }
-        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
+    if !names_equal(name, "уровень") {
+        return Err(RuntimeError::UnknownMethod(name.to_string()));
     }
+    let args = runtime.deref_args_cow(args)?;
+    if !args.is_empty() {
+        return Err(RuntimeError::Bsl(
+            "Слишком много фактических параметров".to_string(),
+        ));
+    }
+    let mut level = 0i64;
+    let mut current = row_state(&runtime.heap, row_id)?.parent;
+    while let Some(parent_id) = current {
+        level += 1;
+        current = match runtime.heap.get(parent_id)? {
+            HeapObject::TreeRow(state) => state.parent,
+            _ => None,
+        };
+    }
+    Ok(Value::int(level))
 }
 
 pub(crate) fn call_tree_columns_method(
@@ -1204,7 +1230,7 @@ pub(crate) fn call_tree_columns_method(
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let args = runtime.deref_args(args)?;
+    let args = runtime.deref_args_cow(args)?;
     let tree_id = match runtime.heap.get(columns_id)? {
         HeapObject::TreeColumns(state) => state.tree,
         _ => {
@@ -1437,7 +1463,7 @@ pub(crate) fn call_tree_rows_method(
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let args = runtime.deref_args(args)?;
+    let args = runtime.deref_args_cow(args)?;
     let collection = rows_collection_state(&runtime.heap, rows_id)?;
     let tree_id = collection.tree;
     let parent = collection.parent;
@@ -1449,8 +1475,7 @@ pub(crate) fn call_tree_rows_method(
                 ));
             }
             let values = default_values_for_tree(runtime, tree_id)?;
-            let rows = collection_rows(&runtime.heap, tree_id, parent)?;
-            let position = rows.len();
+            let position = collection_rows_len(&runtime.heap, tree_id, parent)?;
             let row = alloc_tree_row(runtime, tree_id, parent, position, values)?;
             push_collection_row(runtime, tree_id, parent, row)?;
             Ok(row)
@@ -1535,7 +1560,7 @@ pub(crate) fn call_tree_rows_method(
                 ));
             }
             Ok(Value::int(
-                collection_rows(&runtime.heap, tree_id, parent)?.len() as i64
+                collection_rows_len(&runtime.heap, tree_id, parent)? as i64
             ))
         }
         "очистить" => {

@@ -376,6 +376,7 @@ pub struct Heap {
     free: Vec<u32>,
     gc_stress: bool,
     collections: u64,
+    allocs_since_collect: u64,
 }
 
 impl Default for Heap {
@@ -391,10 +392,14 @@ impl Heap {
             free: Vec::new(),
             gc_stress: false,
             collections: 0,
+            // Collect at the first safepoint of a fresh heap so arguments
+            // living only in host/VM locals are rooted through initialization.
+            allocs_since_collect: u64::MAX / 2,
         }
     }
 
     pub fn alloc(&mut self, object: HeapObject) -> ObjId {
+        self.allocs_since_collect = self.allocs_since_collect.wrapping_add(1);
         if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
             debug_assert!(slot.object.is_none());
@@ -474,7 +479,23 @@ impl Heap {
                 slot.marked = false;
             }
         }
+        self.allocs_since_collect = 0;
         freed
+    }
+
+    /// Returns true when the next GC safepoint should run a collection.
+    ///
+    /// `BSLCO_GC_STRESS` keeps collecting on every safepoint; normal mode
+    /// collects after a number of allocations proportional to the live heap,
+    /// which amortizes marking/sweeping to O(1) per allocation.
+    pub fn should_collect(&self) -> bool {
+        if self.gc_stress {
+            return true;
+        }
+        const MIN_GC_THRESHOLD: u64 = 1024;
+        let live = self.slots.len().saturating_sub(self.free.len()) as u64;
+        let threshold = live.max(MIN_GC_THRESHOLD);
+        self.allocs_since_collect >= threshold
     }
 
     pub fn live_count(&self) -> usize {

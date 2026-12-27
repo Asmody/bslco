@@ -303,9 +303,9 @@ impl AotRuntime {
         freed
     }
 
-    /// GC safepoint: collects on GC stress or every 256th safepoint.
+    /// GC safepoint: collects on GC stress or when the allocation threshold is reached.
     pub fn safepoint(&mut self) {
-        if self.gc_stress || self.safepoints % 256 == 0 {
+        if self.runtime.heap.should_collect() {
             self.collect_now();
         }
         self.safepoints = self.safepoints.wrapping_add(1);

@@ -390,6 +390,20 @@ impl Runtime {
         args.iter().map(|arg| self.deref_value(*arg)).collect()
     }
 
+    pub fn deref_args_cow<'a>(
+        &mut self,
+        args: &'a [Value],
+    ) -> Result<std::borrow::Cow<'a, [Value]>, RuntimeError> {
+        if args.iter().all(|arg| arg.tag() != ValueTag::Ref) {
+            return Ok(std::borrow::Cow::Borrowed(args));
+        }
+        let deref = args
+            .iter()
+            .map(|arg| self.deref_value(*arg))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(std::borrow::Cow::Owned(deref))
+    }
+
     pub fn add_host(&mut self, host: Box<dyn HostObject>) -> Value {
         let host_id = self.hosts.len() as HostId;
         let stored_type_name = host.type_name().to_string();
@@ -1247,7 +1261,7 @@ impl Runtime {
                 crate::http::call_response_method(self, object_id, name, args)
             }
             ObjectKind::Host(host_id) => {
-                let deref_args = self.deref_args(args)?;
+                let deref_args = self.deref_args_cow(args)?;
                 let (result, spawned) = {
                     let Runtime { heap, hosts, .. } = self;
                     let host = hosts.get_mut(host_id as usize).ok_or_else(|| {
@@ -1276,7 +1290,7 @@ impl Runtime {
     }
 
     pub fn call_builtin(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
-        let args = self.deref_args(args)?;
+        let args = self.deref_args_cow(args)?;
         if let Some(result) = crate::bitwise::call_builtin(self, name, &args) {
             return result;
         }
@@ -1399,7 +1413,7 @@ impl Runtime {
                     });
                 }
                 let mut parts = Vec::with_capacity(args.len());
-                for arg in &args {
+                for arg in args.iter() {
                     if arg.tag() != ValueTag::Str {
                         return Err(RuntimeError::TypeMismatch {
                             expected: "Строка",

@@ -1445,7 +1445,7 @@ impl Vm {
     }
 
     fn maybe_safepoint(&mut self) {
-        if self.runtime.heap.gc_stress() || self.instructions_executed % 256 == 0 {
+        if self.runtime.heap.should_collect() {
             let roots = self.collect_roots();
             self.runtime.heap.collect(&roots);
         }
@@ -2247,7 +2247,7 @@ impl Vm {
                 } else if self.runtime.is_reflector(receiver) {
                     crate::reflector::call_reflector_method(self, frame_index, &name, args)
                 } else {
-                    if name.to_lowercase() == "сортировать" {
+                    if names_equal(&name, "сортировать") {
                         self.prepare_sort_presentations(receiver, args)?;
                     }
                     match self.runtime.call_method(receiver, &name, args) {
@@ -2619,7 +2619,12 @@ fn push_slot_root(roots: &mut Vec<Value>, slot: &SlotStorage) {
 }
 
 fn names_equal(left: &str, right: &str) -> bool {
-    left.to_lowercase() == right.to_lowercase()
+    if left == right || left.eq_ignore_ascii_case(right) {
+        return true;
+    }
+    left.chars()
+        .flat_map(char::to_lowercase)
+        .eq(right.chars().flat_map(char::to_lowercase))
 }
 
 fn remap_bytecode_module_ids(bytecode: &mut BytecodeModule, base: ModuleId) {
