@@ -71,6 +71,10 @@ pub enum LlvmBuildError {
     Command {
         tool: String,
         args: Vec<String>,
+        /// Set when the process could not be spawned at all.
+        spawn_error: Option<String>,
+        /// Process exit code; `None` with `spawn_error == None` means abnormal
+        /// termination (signal/crash) without a normal exit code.
         status: Option<i32>,
         stdout: String,
         stderr: String,
@@ -90,20 +94,27 @@ impl fmt::Display for LlvmBuildError {
             Self::Command {
                 tool,
                 args,
+                spawn_error,
                 status,
                 stdout,
                 stderr,
             } => {
                 let rendered_args = args.join(" ");
-                match status {
-                    Some(code) => write!(
+                if let Some(error) = spawn_error {
+                    write!(
+                        f,
+                        "failed to start command: {tool} {rendered_args}: {error}"
+                    )
+                } else if let Some(code) = status {
+                    write!(
                         f,
                         "command failed with exit code {code}: {tool} {rendered_args}\nstdout: {stdout}\nstderr: {stderr}"
-                    ),
-                    None => write!(
+                    )
+                } else {
+                    write!(
                         f,
-                        "failed to start command: {tool} {rendered_args}\n{stderr}"
-                    ),
+                        "command terminated abnormally without exit code: {tool} {rendered_args}\nstdout: {stdout}\nstderr: {stderr}"
+                    )
                 }
             }
         }
@@ -185,38 +196,35 @@ pub fn build_executable(
     let runtime_lib = find_runtime_staticlib()?;
 
     let temp = TempDir::new()?;
-    let mut ll_units: Vec<(String, PathBuf)> = Vec::new();
+    let emit_llvm = options.emit_llvm_dir.as_deref();
+    let ir_dir = match emit_llvm {
+        Some(dir) => {
+            create_dir_all(dir)?;
+            dir.to_path_buf()
+        }
+        None => temp.path().to_path_buf(),
+    };
+    let mut emitted_files = Vec::new();
+    let mut ll_paths: Vec<PathBuf> = Vec::new();
     for module in &program.modules {
         let file_name = if module.file.ends_with(".ll") {
             module.file.clone()
         } else {
             format!("{}.ll", module.file)
         };
-        let path = temp.path().join(&file_name);
+        let path = ir_dir.join(&file_name);
         write_file(&path, &module.ir)?;
-        ll_units.push((file_name, path));
-    }
-    let main_ll_path = temp.path().join("main.ll");
-    write_file(&main_ll_path, &program.main_ir)?;
-    ll_units.push(("main.ll".to_string(), main_ll_path));
-
-    let mut emitted_files = Vec::new();
-    if let Some(emit_dir) = &options.emit_llvm_dir {
-        create_dir_all(emit_dir)?;
-        for module in &program.modules {
-            let file_name = if module.file.ends_with(".ll") {
-                module.file.clone()
-            } else {
-                format!("{}.ll", module.file)
-            };
-            let path = emit_dir.join(&file_name);
-            write_file(&path, &module.ir)?;
-            emitted_files.push(path);
+        if emit_llvm.is_some() {
+            emitted_files.push(path.clone());
         }
-        let main_path = emit_dir.join("main.ll");
-        write_file(&main_path, &program.main_ir)?;
-        emitted_files.push(main_path);
+        ll_paths.push(path);
     }
+    let main_ll_path = ir_dir.join("main.ll");
+    write_file(&main_ll_path, &program.main_ir)?;
+    if emit_llvm.is_some() {
+        emitted_files.push(main_ll_path.clone());
+    }
+    ll_paths.push(main_ll_path);
 
     if let Some(parent) = output.parent() {
         if !parent.as_os_str().is_empty() {
@@ -230,8 +238,8 @@ pub fn build_executable(
         "o"
     };
     let opt_flag = if options.optimize { "-O2" } else { "-O0" };
-    let mut objects = Vec::with_capacity(ll_units.len());
-    for (index, (_, ll_path)) in ll_units.iter().enumerate() {
+    let mut objects = Vec::with_capacity(ll_paths.len());
+    for (index, ll_path) in ll_paths.iter().enumerate() {
         let object_path = temp.path().join(format!("unit_{index}.{object_extension}"));
         let args = vec![
             OsString::from("-c"),
@@ -273,14 +281,20 @@ pub fn build_executable(
     })
 }
 
-fn link_executable(
+struct LinkCommand {
+    tool: PathBuf,
+    args: Vec<OsString>,
+    path_env: Option<OsString>,
+}
+
+fn link_command(
     linker: &LinkerKind,
     objects: &[PathBuf],
     runtime_lib: &Path,
     libpaths: &[PathBuf],
     system_libs: &[String],
     output: &Path,
-) -> Result<(), LlvmBuildError> {
+) -> LinkCommand {
     match linker {
         LinkerKind::LldLink(tool) | LinkerKind::MsvcLink(tool) => {
             let mut args: Vec<OsString> = Vec::new();
@@ -301,21 +315,16 @@ fn link_executable(
             args.push(OsString::from("/defaultlib:msvcrt"));
 
             // MSVC link.exe may need sibling DLLs (mspdbcore.dll etc.) on PATH.
-            let mut path_env = None;
-            if matches!(linker, LinkerKind::MsvcLink(_)) {
-                if let Some(parent) = tool.parent() {
-                    if let Some(existing) = std::env::var_os("PATH") {
-                        let mut paths = vec![parent.to_path_buf()];
-                        paths.extend(std::env::split_paths(&existing));
-                        if let Ok(joined) = std::env::join_paths(paths) {
-                            path_env = Some(("PATH", joined));
-                        }
-                    } else {
-                        path_env = Some(("PATH", parent.as_os_str().to_os_string()));
-                    }
-                }
+            let path_env = if matches!(linker, LinkerKind::MsvcLink(_)) {
+                msvc_path_env(tool)
+            } else {
+                None
+            };
+            LinkCommand {
+                tool: tool.clone(),
+                args,
+                path_env,
             }
-            run_tool(tool, &args, path_env)
         }
         LinkerKind::ClangDriver(tool) => {
             let mut args: Vec<OsString> = Vec::new();
@@ -328,9 +337,37 @@ fn link_executable(
             for lib in system_libs {
                 args.push(OsString::from(lib));
             }
-            run_tool(tool, &args, None)
+            LinkCommand {
+                tool: tool.clone(),
+                args,
+                path_env: None,
+            }
         }
     }
+}
+
+fn msvc_path_env(tool: &Path) -> Option<OsString> {
+    let parent = tool.parent()?;
+    if let Some(existing) = std::env::var_os("PATH") {
+        let mut paths = vec![parent.to_path_buf()];
+        paths.extend(std::env::split_paths(&existing));
+        std::env::join_paths(paths).ok()
+    } else {
+        Some(parent.as_os_str().to_os_string())
+    }
+}
+
+fn link_executable(
+    linker: &LinkerKind,
+    objects: &[PathBuf],
+    runtime_lib: &Path,
+    libpaths: &[PathBuf],
+    system_libs: &[String],
+    output: &Path,
+) -> Result<(), LlvmBuildError> {
+    let command = link_command(linker, objects, runtime_lib, libpaths, system_libs, output);
+    let env = command.path_env.map(|value| ("PATH", value));
+    run_tool(&command.tool, &command.args, env)
 }
 
 fn prefixed_arg(prefix: &str, path: &Path) -> OsString {
@@ -360,9 +397,10 @@ fn run_tool(
             return Err(LlvmBuildError::Command {
                 tool: rendered_tool,
                 args: rendered_args,
+                spawn_error: Some(error.to_string()),
                 status: None,
                 stdout: String::new(),
-                stderr: error.to_string(),
+                stderr: String::new(),
             });
         }
     };
@@ -370,6 +408,7 @@ fn run_tool(
         return Err(LlvmBuildError::Command {
             tool: rendered_tool,
             args: rendered_args,
+            spawn_error: None,
             status: result.status.code(),
             stdout: String::from_utf8_lossy(&result.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&result.stderr).into_owned(),
@@ -390,4 +429,143 @@ fn create_dir_all(path: &Path) -> Result<(), LlvmBuildError> {
         path: path.to_path_buf(),
         source,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args_as_strings(args: &[OsString]) -> Vec<String> {
+        args.iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn linux_link_command_orders_objects_runtime_output_and_system_libs() {
+        let linker = LinkerKind::ClangDriver(PathBuf::from("/usr/bin/clang"));
+        let objects = vec![PathBuf::from("/tmp/module.o"), PathBuf::from("/tmp/main.o")];
+        let runtime = Path::new("/tmp/libbsl_runtime.a");
+        let libs = crate::toolchain::linux_system_libs();
+        let command = link_command(
+            &linker,
+            &objects,
+            runtime,
+            &[],
+            &libs,
+            Path::new("/tmp/program"),
+        );
+        assert_eq!(command.tool, PathBuf::from("/usr/bin/clang"));
+        assert_eq!(
+            args_as_strings(&command.args),
+            vec![
+                "/tmp/module.o",
+                "/tmp/main.o",
+                "/tmp/libbsl_runtime.a",
+                "-o",
+                "/tmp/program",
+                "-lm",
+                "-ldl",
+                "-lpthread",
+                "-lutil",
+                "-lgcc_s",
+                "-lrt",
+            ]
+        );
+        assert!(command.path_env.is_none());
+    }
+
+    #[test]
+    fn lld_link_command_uses_explicit_libpaths_runtime_and_crt() {
+        let linker = LinkerKind::LldLink(PathBuf::from("C:/LLVM/bin/lld-link.exe"));
+        let objects = vec![PathBuf::from("C:/tmp/module.obj")];
+        let runtime = Path::new("C:/tmp/bsl_runtime.lib");
+        let libpaths = vec![
+            PathBuf::from("C:/VS/lib/x64"),
+            PathBuf::from("C:/WinSDK/ucrt/x64"),
+            PathBuf::from("C:/WinSDK/um/x64"),
+        ];
+        let libs = vec!["kernel32.lib".to_string(), "ws2_32.lib".to_string()];
+        let command = link_command(
+            &linker,
+            &objects,
+            runtime,
+            &libpaths,
+            &libs,
+            Path::new("C:/tmp/program.exe"),
+        );
+        assert_eq!(command.tool, PathBuf::from("C:/LLVM/bin/lld-link.exe"));
+        assert_eq!(
+            args_as_strings(&command.args),
+            vec![
+                "/OUT:C:/tmp/program.exe",
+                "/NOLOGO",
+                "/SUBSYSTEM:CONSOLE",
+                "/ENTRY:mainCRTStartup",
+                "/LIBPATH:C:/VS/lib/x64",
+                "/LIBPATH:C:/WinSDK/ucrt/x64",
+                "/LIBPATH:C:/WinSDK/um/x64",
+                "C:/tmp/module.obj",
+                "C:/tmp/bsl_runtime.lib",
+                "kernel32.lib",
+                "ws2_32.lib",
+                "/defaultlib:msvcrt",
+            ]
+        );
+        assert!(command.path_env.is_none());
+    }
+
+    #[test]
+    fn command_error_display_distinguishes_spawn_and_abnormal_exit() {
+        let spawn = LlvmBuildError::Command {
+            tool: "clang".to_string(),
+            args: vec!["-c".to_string()],
+            spawn_error: Some("file not found".to_string()),
+            status: None,
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        let text = spawn.to_string();
+        assert!(text.starts_with("failed to start command: clang -c"));
+        assert!(text.contains("file not found"));
+
+        let abnormal = LlvmBuildError::Command {
+            tool: "ld".to_string(),
+            args: Vec::new(),
+            spawn_error: None,
+            status: None,
+            stdout: String::new(),
+            stderr: "killed".to_string(),
+        };
+        let text = abnormal.to_string();
+        assert!(text.starts_with("command terminated abnormally without exit code: ld"));
+        assert!(text.contains("killed"));
+
+        let exited = LlvmBuildError::Command {
+            tool: "ld".to_string(),
+            args: Vec::new(),
+            spawn_error: None,
+            status: Some(3),
+            stdout: String::new(),
+            stderr: "bad input".to_string(),
+        };
+        let text = exited.to_string();
+        assert!(text.starts_with("command failed with exit code 3: ld"));
+        assert!(text.contains("bad input"));
+    }
+
+    #[test]
+    fn run_tool_reports_missing_tool_as_spawn_failure() {
+        let missing = std::env::temp_dir().join(format!(
+            "bslc_missing_tool_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        let error = run_tool(&missing, &[], None).expect_err("missing tool must fail");
+        let text = error.to_string();
+        assert!(text.starts_with("failed to start command"), "{text}");
+    }
 }

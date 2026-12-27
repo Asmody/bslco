@@ -536,17 +536,22 @@ fn compile_file_air_reports_same_diagnostics_as_compile_file() {
     let path = write_script(
         &dir,
         "main.os",
-        "Процедура Тест() Экспорт\n    НеизвестнаяФункция();\nКонецПроцедуры\n",
+        "Процедура Тест() Экспорт\n    НеизвестнаяФункция();\n    НеизвестнаяВторая();\nКонецПроцедуры\n",
     );
     let program_error = compile_file(&path).expect_err("compile_file must fail");
     let air_error = compile_file_air(&path).expect_err("compile_file_air must fail");
     let (program_stage, program_diagnostics) = diagnostics_for(program_error);
     let (air_stage, air_diagnostics) = diagnostics_for(air_error);
     assert_eq!(air_stage, program_stage);
-    assert_eq!(air_diagnostics.len(), program_diagnostics.len());
-    assert_eq!(
-        air_diagnostics.first().map(|d| (&d.code, &d.message)),
-        program_diagnostics.first().map(|d| (&d.code, &d.message))
-    );
+    assert!(!program_diagnostics.is_empty());
+    let program_pairs: Vec<_> = program_diagnostics
+        .iter()
+        .map(|d| (d.code, d.message.as_str()))
+        .collect();
+    let air_pairs: Vec<_> = air_diagnostics
+        .iter()
+        .map(|d| (d.code, d.message.as_str()))
+        .collect();
+    assert_eq!(air_pairs, program_pairs);
     let _ = fs::remove_dir_all(&dir);
 }

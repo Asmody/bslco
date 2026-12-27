@@ -387,7 +387,7 @@ fn e2e_loops_foreach_recursion_defaults() {
 #[test]
 fn e2e_arrays_structures_iterators_format_strings() {
     let source = r#"
-Перем М, С, Части;
+Перем М, С, Части, Часть, Итог;
 
 М = Новый Массив;
 М.Добавить("альфа");
@@ -411,12 +411,17 @@ fn e2e_arrays_structures_iterators_format_strings() {
 Сообщить(Формат(12345.678, "L=en_US"));
 Части = СтрРазделить("а,б,в", ",");
 Сообщить(СтрСоединить(Части, "|"));
+Итог = "";
+Для Каждого Часть Из Части Цикл
+    Итог = Итог + Часть + ";";
+КонецЦикла;
+Сообщить(Итог);
 "#;
     run_differential(DifferentialCase {
         name: "strings",
         files: &[("main.os", source)],
         main: "main.os",
-        expected_stdout: "15\nбета\nгамма\n6\nпробелы\nИстина\nabc\nef\nbcd\nв-б-в\n3\n123.00\n12,345.678\nа|б|в\n",
+        expected_stdout: "15\nбета\nгамма\n6\nпробелы\nИстина\nabc\nef\nbcd\nв-б-в\n3\n123.00\n12,345.678\nа|б|в\nа;б;в;\n",
         expected_exit: 0,
         expected_error: None,
     });

@@ -147,16 +147,20 @@ fn runtime_staticlib_candidates(name: &str) -> Vec<PathBuf> {
         ["debug", "release"]
     };
 
+    let target_dir_override = std::env::var_os("CARGO_TARGET_DIR").map(|value| {
+        let path = PathBuf::from(value);
+        if path.is_absolute() {
+            path
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(&path))
+                .unwrap_or(path)
+        }
+    });
     let add_under = |root: &Path, candidates: &mut Vec<PathBuf>| {
-        if let Some(target_dir) = std::env::var_os("CARGO_TARGET_DIR") {
-            let target_dir = PathBuf::from(target_dir);
-            let absolute = if target_dir.is_absolute() {
-                target_dir
-            } else {
-                root.join(target_dir)
-            };
+        if let Some(target_dir) = &target_dir_override {
             for profile in profiles {
-                push_unique(candidates, absolute.join(profile).join(name));
+                push_unique(candidates, target_dir.join(profile).join(name));
             }
         }
         for profile in profiles {
@@ -263,6 +267,21 @@ fn discover_windows_toolchain(
     ))
 }
 
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn linux_system_libs() -> Vec<String> {
+    // Rust staticlib native dependencies on x86_64-unknown-linux-gnu plus
+    // libgcc_s for unwinding; clang's driver supplies libc and startup files.
+    // `-lrt` is kept for older glibc toolchains.
+    vec![
+        "-lm".to_string(),
+        "-ldl".to_string(),
+        "-lpthread".to_string(),
+        "-lutil".to_string(),
+        "-lgcc_s".to_string(),
+        "-lrt".to_string(),
+    ]
+}
+
 #[cfg(not(windows))]
 fn discover_linux_toolchain(
     clang: PathBuf,
@@ -272,17 +291,7 @@ fn discover_linux_toolchain(
         linker: LinkerKind::ClangDriver(clang.clone()),
         clang,
         libpaths: Vec::new(),
-        // Rust staticlib native dependencies on x86_64-unknown-linux-gnu plus
-        // libgcc_s for unwinding; clang's driver supplies libc and startup
-        // files. `-lrt` is kept for older glibc toolchains.
-        system_libs: vec![
-            "-lm".to_string(),
-            "-ldl".to_string(),
-            "-lpthread".to_string(),
-            "-lutil".to_string(),
-            "-lgcc_s".to_string(),
-            "-lrt".to_string(),
-        ],
+        system_libs: linux_system_libs(),
         target,
     })
 }
@@ -397,7 +406,7 @@ fn discover_msvc_lib() -> Result<PathBuf, LlvmBuildError> {
         } else {
             path
         };
-        if !resolved.join("msvcrt.lib").is_file() && !resolved.join("libcmt.lib").is_file() {
+        if !msvc_lib_directory_ok(&resolved) {
             return Err(LlvmBuildError::Toolchain(format!(
                 "BSLC_MSVC_LIB '{}' does not look like an MSVC x64 library directory \
                  (msvcrt.lib/libcmt.lib not found)",
@@ -411,7 +420,7 @@ fn discover_msvc_lib() -> Result<PathBuf, LlvmBuildError> {
     for root in &roots {
         for version in msvc_version_dirs(root) {
             let lib = version.join("lib").join("x64");
-            if lib.is_dir() {
+            if msvc_lib_directory_ok(&lib) {
                 return Ok(lib);
             }
         }
@@ -425,6 +434,11 @@ fn discover_msvc_lib() -> Result<PathBuf, LlvmBuildError> {
         "MSVC x64 libraries not found (searched vswhere and standard Visual Studio roots: \
          {searched}); install VS Build Tools with the C++ x64 toolset or set BSLC_MSVC_LIB"
     )))
+}
+
+#[cfg(windows)]
+fn msvc_lib_directory_ok(path: &Path) -> bool {
+    path.is_dir() && (path.join("msvcrt.lib").is_file() || path.join("libcmt.lib").is_file())
 }
 
 #[cfg(windows)]
@@ -538,7 +552,7 @@ fn msvc_version_dirs(root: &Path) -> Vec<PathBuf> {
     versions
 }
 
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 fn version_key(name: Option<&str>) -> Vec<u64> {
     let Some(name) = name else {
         return Vec::new();
@@ -652,14 +666,26 @@ fn resolve_winsdk_path(path: &Path) -> Option<(PathBuf, PathBuf)> {
     None
 }
 
-#[cfg(not(windows))]
-#[allow(dead_code)]
-fn version_key(name: Option<&str>) -> Vec<u64> {
-    let Some(name) = name else {
-        return Vec::new();
-    };
-    name.split(|ch: char| !ch.is_ascii_digit())
-        .filter(|part| !part.is_empty())
-        .filter_map(|part| part.parse::<u64>().ok())
-        .collect()
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_system_libs_cover_runtime_native_dependencies() {
+        let libs = linux_system_libs();
+        for expected in ["-lm", "-ldl", "-lpthread", "-lutil", "-lgcc_s", "-lrt"] {
+            assert!(
+                libs.iter().any(|lib| lib == expected),
+                "missing {expected}: {libs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn version_key_orders_numeric_components() {
+        assert_eq!(version_key(Some("10.0.26100.0")), vec![10, 0, 26100, 0]);
+        assert_eq!(version_key(Some("14.50.35717")), vec![14, 50, 35717]);
+        assert!(version_key(Some("10.0.26100.0")) > version_key(Some("10.0.22621.0")));
+        assert_eq!(version_key(None), Vec::<u64>::new());
+    }
 }
