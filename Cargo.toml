@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/bsl-abi",
     "crates/bsl-syntax",
     "crates/bsl-cli",
     "crates/bsl-semantics",
