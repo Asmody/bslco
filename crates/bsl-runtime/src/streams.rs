@@ -38,11 +38,7 @@ pub(crate) fn is_data_writer_method(name: &str) -> bool {
 }
 
 pub(crate) fn new_memory_stream(runtime: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
-    if !args.is_empty() {
-        return Err(RuntimeError::Bsl(
-            "Слишком много фактических параметров для конструктора ПотокВПамяти".to_string(),
-        ));
-    }
+    expect_arg_range("ПотокВПамяти", args, 0, 0)?;
     let state = MemoryStreamState {
         inner: std::rc::Rc::new(std::cell::RefCell::new(MemoryStreamInner {
             data: Vec::new(),
@@ -56,27 +52,87 @@ pub(crate) fn new_memory_stream(runtime: &mut Runtime, args: &[Value]) -> Result
 }
 
 pub(crate) fn new_binary_data(runtime: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
-    if args.is_empty() {
-        return Err(RuntimeError::Bsl(
-            "Недостаточно фактических параметров: не указан путь файла".to_string(),
-        ));
-    }
-    if args.len() > 1 {
-        return Err(RuntimeError::Bsl(
-            "Слишком много фактических параметров для конструктора ДвоичныеДанные".to_string(),
-        ));
-    }
-    let arg = args[0];
-    if arg.tag() != ValueTag::Str {
-        return Err(RuntimeError::TypeMismatch {
-            expected: "Строка",
-            actual: ops::type_name(&runtime.heap, arg),
-        });
-    }
-    let raw = ops::decode_string(&runtime.heap, arg)?;
+    expect_arg_range("ДвоичныеДанные", args, 1, 1)?;
+    let raw = string_value(runtime, args[0])?;
     let data = filesystem::read_binary_file(&raw)?;
     let id = runtime.heap.alloc(HeapObject::BinaryData(BinaryDataState { data }));
     Ok(Value::obj(id))
+}
+
+fn string_value(runtime: &Runtime, value: Value) -> Result<String, RuntimeError> {
+    if value.tag() != ValueTag::Str {
+        return Err(RuntimeError::TypeMismatch {
+            expected: "Строка",
+            actual: ops::type_name(&runtime.heap, value),
+        });
+    }
+    ops::decode_string(&runtime.heap, value)
+}
+
+fn binary_data_from_value(runtime: &Runtime, value: Value) -> Result<Vec<u8>, RuntimeError> {
+    if value.tag() == ValueTag::Obj {
+        if let Some(id) = value.as_obj() {
+            if let Ok(HeapObject::BinaryData(state)) = runtime.heap.get(id) {
+                return Ok(state.data.clone());
+            }
+        }
+    }
+    Err(RuntimeError::TypeMismatch {
+        expected: "ДвоичныеДанные",
+        actual: ops::type_name(&runtime.heap, value),
+    })
+}
+
+fn normalize_encoding_name(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_lowercase().as_str() {
+        "utf-8" | "utf8" => Some("UTF-8"),
+        "utf8nobom" | "utf-8nobom" | "utf_8nobom" => Some("UTF8NoBOM"),
+        "ansi" => Some("ANSI"),
+        "windows-1251" | "windows1251" | "cp1251" => Some("windows-1251"),
+        _ => None,
+    }
+}
+
+fn encoding_from_value(runtime: &Runtime, value: Value) -> Result<String, RuntimeError> {
+    match value.tag() {
+        ValueTag::Str => {
+            let raw = string_value(runtime, value)?;
+            normalize_encoding_name(&raw)
+                .map(str::to_string)
+                .ok_or_else(|| RuntimeError::Bsl(format!("Недопустимая кодировка текста: {raw}")))
+        }
+        ValueTag::Obj => {
+            if let Some(id) = value.as_obj() {
+                if let Ok(HeapObject::EnumValue {
+                    enum_name,
+                    value_name,
+                }) = runtime.heap.get(id)
+                {
+                    if enum_name.eq_ignore_ascii_case("КодировкаТекста") {
+                        return normalize_encoding_name(value_name)
+                            .map(str::to_string)
+                            .ok_or_else(|| {
+                                RuntimeError::Bsl(format!(
+                                    "Недопустимая кодировка текста: {value_name}"
+                                ))
+                            });
+                    }
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "КодировкаТекста или Строка",
+                        actual: ops::type_name(&runtime.heap, value),
+                    });
+                }
+            }
+            Err(RuntimeError::TypeMismatch {
+                expected: "Строка",
+                actual: ops::type_name(&runtime.heap, value),
+            })
+        }
+        _ => Err(RuntimeError::TypeMismatch {
+            expected: "Строка",
+            actual: ops::type_name(&runtime.heap, value),
+        }),
+    }
 }
 
 fn memory_stream_from_value(
@@ -97,42 +153,23 @@ fn memory_stream_from_value(
 }
 
 pub(crate) fn new_data_writer(runtime: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
-    if args.is_empty() {
-        return Err(RuntimeError::InsufficientArguments("ЗаписьДанных".to_string()));
-    }
-    if args.len() > 2 {
-        return Err(RuntimeError::TypeMismatch {
-            expected: "2 аргумента",
-            actual: args.len().to_string(),
-        });
-    }
+    expect_arg_range("ЗаписьДанных", args, 1, 2)?;
     let stream = memory_stream_from_value(runtime, args[0])?;
-    if let Some(encoding) = args.get(1).copied() {
-        match encoding.tag() {
-            ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => {}
-            ValueTag::Str => {
-                let _ = ops::decode_string(&runtime.heap, encoding)?;
-            }
-            ValueTag::Obj => match encoding.as_obj().map(|id| runtime.heap.get(id)) {
-                Some(Ok(HeapObject::EnumValue { .. })) => {}
-                _ => {
-                    return Err(RuntimeError::TypeMismatch {
-                        expected: "Строка",
-                        actual: ops::type_name(&runtime.heap, encoding),
-                    })
-                }
-            },
-            _ => {
-                return Err(RuntimeError::TypeMismatch {
-                    expected: "Строка",
-                    actual: ops::type_name(&runtime.heap, encoding),
-                })
-            }
+    let encoding = match args.get(1).copied() {
+        None => None,
+        Some(value)
+            if matches!(
+                value.tag(),
+                ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+            ) =>
+        {
+            None
         }
-    }
+        Some(value) => Some(encoding_from_value(runtime, value)?),
+    };
     let id = runtime
         .heap
-        .alloc(HeapObject::DataWriter(DataWriterState { stream }));
+        .alloc(HeapObject::DataWriter(DataWriterState { stream, encoding }));
     Ok(Value::obj(id))
 }
 
@@ -154,23 +191,36 @@ fn data_writer_state(runtime: &Runtime, id: ObjId) -> Result<DataWriterState, Ru
     }
 }
 
-fn expect_arg_count(name: &str, args: &[Value], expected: usize) -> Result<(), RuntimeError> {
-    if args.len() < expected {
+fn arg_count_label(required: usize, max: usize) -> &'static str {
+    match (required, max) {
+        (0, 0) => "0 аргументов",
+        (1, 1) => "1 аргумент",
+        (2, 2) => "2 аргумента",
+        (1, 2) => "от 1 до 2 аргументов",
+        _ => "аргументы",
+    }
+}
+
+fn expect_arg_range(
+    name: &str,
+    args: &[Value],
+    required: usize,
+    max: usize,
+) -> Result<(), RuntimeError> {
+    if args.len() < required {
         return Err(RuntimeError::InsufficientArguments(name.to_string()));
     }
-    if args.len() > expected {
-        let expected_label = match expected {
-            0 => "0 аргументов",
-            1 => "1 аргумент",
-            2 => "2 аргумента",
-            _ => "аргументы",
-        };
+    if args.len() > max {
         return Err(RuntimeError::TypeMismatch {
-            expected: expected_label,
+            expected: arg_count_label(required, max),
             actual: args.len().to_string(),
         });
     }
     Ok(())
+}
+
+fn expect_exact_arg_count(name: &str, args: &[Value], expected: usize) -> Result<(), RuntimeError> {
+    expect_arg_range(name, args, expected, expected)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,7 +271,7 @@ pub(crate) fn call_memory_stream_method(
     let state = memory_stream_state(runtime, id)?;
     match name.to_lowercase().as_str() {
         "перейти" | "seek" => {
-            expect_arg_count(name, &args, 2)?;
+            expect_exact_arg_count(name, &args, 2)?;
             let offset = ops::index_to_i64(&runtime.heap, args[0])?;
             let kind = stream_position_from_value(runtime, args[1])?;
             let mut inner = state.inner.borrow_mut();
@@ -243,17 +293,19 @@ pub(crate) fn call_memory_stream_method(
             Ok(Value::undefined())
         }
         "размер" | "size" => {
-            expect_arg_count(name, &args, 0)?;
-            let inner = state.inner.borrow();
-            Ok(Value::int(inner.data.len() as i64))
+            expect_exact_arg_count(name, &args, 0)?;
+            Ok(Value::int(size(&state)? as i64))
         }
         "закрыть" | "close" => {
-            expect_arg_count(name, &args, 0)?;
+            expect_exact_arg_count(name, &args, 0)?;
             state.inner.borrow_mut().closed = true;
             Ok(Value::undefined())
         }
         "получитьпотоктолькодлячтения" | "getreadonlystream" => {
-            expect_arg_count(name, &args, 0)?;
+            expect_exact_arg_count(name, &args, 0)?;
+            // A view may be created for an already-closed shared stream; the
+            // view inherits the closed state and all content operations on it
+            // raise the same closed-stream error.
             let view = MemoryStreamState {
                 inner: state.inner.clone(),
                 writable: false,
@@ -275,23 +327,8 @@ pub(crate) fn call_data_writer_method(
     let state = data_writer_state(runtime, id)?;
     match name.to_lowercase().as_str() {
         "записать" | "write" => {
-            expect_arg_count(name, &args, 1)?;
-            let data = match args[0].tag() {
-                ValueTag::Obj => args[0]
-                    .as_obj()
-                    .and_then(|data_id| runtime.heap.get(data_id).ok())
-                    .and_then(|object| match object {
-                        HeapObject::BinaryData(state) => Some(state.data.clone()),
-                        _ => None,
-                    }),
-                _ => None,
-            };
-            let Some(data) = data else {
-                return Err(RuntimeError::TypeMismatch {
-                    expected: "ДвоичныеДанные",
-                    actual: ops::type_name(&runtime.heap, args[0]),
-                });
-            };
+            expect_exact_arg_count(name, &args, 1)?;
+            let data = binary_data_from_value(runtime, args[0])?;
             write_bytes(&state.stream, &data)?;
             Ok(Value::undefined())
         }
@@ -301,6 +338,9 @@ pub(crate) fn call_data_writer_method(
 
 /// Reads up to `limit` bytes (or all remaining bytes) from the shared stream
 /// position, advancing the position past the returned bytes.
+///
+/// A position past the end yields an empty result and remains unchanged; a
+/// position exactly at the end remains at the end.
 pub fn read_bytes(
     state: &MemoryStreamState,
     limit: Option<usize>,
@@ -309,7 +349,10 @@ pub fn read_bytes(
     if inner.closed {
         return Err(closed_stream_error());
     }
-    let start = inner.pos.min(inner.data.len());
+    if inner.pos > inner.data.len() {
+        return Ok(Vec::new());
+    }
+    let start = inner.pos;
     let end = match limit {
         Some(limit) => start.saturating_add(limit).min(inner.data.len()),
         None => inner.data.len(),
@@ -347,7 +390,12 @@ pub fn is_closed(state: &MemoryStreamState) -> bool {
     state.inner.borrow().closed
 }
 
-/// Returns the byte length of the shared stream data buffer.
-pub fn size(state: &MemoryStreamState) -> usize {
-    state.inner.borrow().data.len()
+/// Returns the byte length of the shared stream data buffer. Reading the size
+/// of a closed stream raises the closed-stream error.
+pub fn size(state: &MemoryStreamState) -> Result<usize, RuntimeError> {
+    let inner = state.inner.borrow();
+    if inner.closed {
+        return Err(closed_stream_error());
+    }
+    Ok(inner.data.len())
 }

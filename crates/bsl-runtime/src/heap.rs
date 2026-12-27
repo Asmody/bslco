@@ -110,11 +110,12 @@ pub struct BinaryDataState {
 #[derive(Debug, Clone)]
 pub struct DataWriterState {
     pub stream: MemoryStreamState,
+    pub encoding: Option<String>,
 }
 
 impl PartialEq for DataWriterState {
     fn eq(&self, other: &Self) -> bool {
-        self.stream == other.stream
+        self.stream == other.stream && self.encoding == other.encoding
     }
 }
 

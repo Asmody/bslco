@@ -163,3 +163,82 @@ fn check_code_rejects_non_string_expected_argument_without_counting_check() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn check_code_missing_and_non_string_code_arguments_do_not_count_checks() {
+    let script = r##"Перем юТест;
+
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    ВсеТесты = Новый Массив;
+    ВсеТесты.Добавить("ТестБезКода");
+    ВсеТесты.Добавить("ТестКодНеСтрока");
+    Возврат ВсеТесты;
+КонецФункции
+
+Процедура ТестБезКода() Экспорт
+    юТест.ПроверитьКодСОшибкой();
+КонецПроцедуры
+
+Процедура ТестКодНеСтрока() Экспорт
+    юТест.ПроверитьКодСОшибкой(42, "текст");
+КонецПроцедуры
+"##;
+    let (report, dir) = run_script("missing_non_string_code", script);
+    assert_eq!(report.total_tests, 2, "report: {report:?}");
+    assert_eq!(report.passed_tests, 0, "report: {report:?}");
+    assert_eq!(report.failed_tests, 2, "report: {report:?}");
+    assert_eq!(report.checks, 0, "report: {report:?}");
+    assert!(!report.ok());
+    assert_eq!(report.failures.len(), 2, "failures: {:?}", report.failures);
+    assert!(
+        report.failures[0].message.contains("Недостаточно аргументов"),
+        "message: {}",
+        report.failures[0].message
+    );
+    assert!(
+        report.failures[1].message.contains("Ожидался тип Строка"),
+        "message: {}",
+        report.failures[1].message
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_code_and_source_string_loading_compile_implicit_vars_consistently() {
+    let script = r##"Перем юТест;
+
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    ВсеТесты = Новый Массив;
+    ВсеТесты.Добавить("ТестСогласованностьИмплиситныхПеременных");
+    Возврат ВсеТесты;
+КонецФункции
+
+Процедура ТестСогласованностьИмплиситныхПеременных() Экспорт
+    Результат = 0;
+    Попытка
+        Сценарий = ЗагрузитьСценарийИзСтроки("Функция Ответ() Экспорт
+        |    Возврат 42;
+        |КонецФункции
+        |Значение = 1;");
+        Результат = Сценарий.Ответ();
+    Исключение
+        Результат = -1;
+    КонецПопытки;
+    юТест.ПроверитьРавенство(42, Результат);
+
+    СценарийСПроцедурой = "Процедура Привет() КонецПроцедуры
+    |Значение = 1;
+    |ВызватьИсключение ""Бум""";
+    юТест.ПроверитьКодСОшибкой(СценарийСПроцедурой, "Бум");
+КонецПроцедуры
+"##;
+    let (report, dir) = run_script("implicit_consistency", script);
+    assert_eq!(report.total_tests, 1, "report: {report:?}");
+    assert_eq!(report.passed_tests, 1, "report: {report:?}");
+    assert_eq!(report.failed_tests, 0, "report: {report:?}");
+    assert_eq!(report.checks, 2, "report: {report:?}");
+    assert!(report.ok(), "report: {report:?}");
+    let _ = fs::remove_dir_all(&dir);
+}

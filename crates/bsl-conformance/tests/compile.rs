@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bsl_conformance::{compile_file, standard_registry, CompileError};
 use bsl_ir::{AirCallTarget, BytecodeInstr};
-use bsl_vm::{VmExportKind, VmProgram};
+use bsl_vm::{compile_source_module, VmExportKind, VmProgram};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -373,6 +373,42 @@ fn standard_registry_accepts_stream_and_encoding_members_in_source() {
     let (program, path) = compile_script("stream_members", script);
     assert_eq!(program.modules.len(), 1);
     let _ = fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn shared_source_pipeline_handles_implicit_module_vars_across_entry_points() {
+    let source = "Процедура Тест()\n    Значение = 2;\nКонецПроцедуры\nЗначение = 1;\n";
+    let registry = standard_registry();
+    let shared = compile_source_module(source, "snippet", &registry)
+        .expect("shared source pipeline should compile implicit module vars");
+    assert_eq!(shared.modules.len(), 1);
+    assert_eq!(shared.entry, 0);
+    assert!(shared.modules[0].exports.is_empty());
+
+    let program = bsl_conformance::compile_source(source)
+        .expect("conformance compile_source should use shared pipeline");
+    assert_eq!(program.modules.len(), 1);
+    assert_eq!(
+        shared.modules[0].bytecode.functions.len(),
+        program.modules[0].bytecode.functions.len()
+    );
+    bsl_conformance::validate_source(source).expect("conformance validate_source");
+    bsl_vm::validate_source_module(source, "snippet", &registry)
+        .expect("shared validate_source_module");
+
+    let invalid = "Процедура Сломанная(";
+    let shared_error = compile_source_module(invalid, "snippet", &registry)
+        .expect_err("invalid source must fail shared pipeline");
+    assert!(matches!(
+        shared_error,
+        bsl_vm::SourceCompileError::Diagnostics { stage: "parse", .. }
+    ));
+    let conformance_error = bsl_conformance::compile_source(invalid)
+        .expect_err("invalid source must fail conformance compile_source");
+    assert!(
+        conformance_error.to_string().contains("Ошибки на этапе 'parse'"),
+        "unexpected error: {conformance_error}"
+    );
 }
 
 #[test]

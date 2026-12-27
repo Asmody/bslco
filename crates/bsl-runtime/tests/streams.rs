@@ -1,8 +1,12 @@
+use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use bsl_runtime::{type_name, value_to_string, Runtime, Value};
+use bsl_runtime::heap::{MemoryStreamInner, MemoryStreamState};
+use bsl_runtime::streams::{read_bytes, size};
+use bsl_runtime::{type_name, value_to_string, HeapObject, Runtime, Value};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -234,9 +238,19 @@ fn memory_stream_read_only_view_shares_position_closed_state_and_errors() {
         err_text(rt.call_method(closed_writer, "Записать", &[data])),
         "Ошибка обращения к закрытому потоку"
     );
+    // Creating a view on an already-closed stream is intentionally allowed;
+    // the view shares the closed state and operations on it fail.
     let closed_view = rt
         .call_method(closed_stream, "ПолучитьПотокТолькоДляЧтения", &[])
         .expect("view of closed stream");
+    assert_eq!(
+        err_text(rt.call_method(closed_stream, "Размер", &[])),
+        "Ошибка обращения к закрытому потоку"
+    );
+    assert_eq!(
+        err_text(rt.call_method(closed_view, "Размер", &[])),
+        "Ошибка обращения к закрытому потоку"
+    );
     let closed_view_writer = rt
         .new_object("ЗаписьДанных", &[closed_view])
         .expect("writer on closed view");
@@ -317,6 +331,41 @@ fn stream_objects_are_gc_leaves_and_survive_rooted_collection() {
 }
 
 #[test]
+fn read_bytes_past_end_keeps_position_and_closed_reads_fail() {
+    let state = MemoryStreamState {
+        inner: Rc::new(RefCell::new(MemoryStreamInner {
+            data: vec![1, 2, 3],
+            pos: 5,
+            closed: false,
+        })),
+        writable: true,
+    };
+    assert!(read_bytes(&state, None).unwrap().is_empty());
+    assert_eq!(state.inner.borrow().pos, 5, "past-end read keeps position");
+    assert!(read_bytes(&state, Some(0)).unwrap().is_empty());
+    assert_eq!(state.inner.borrow().pos, 5, "past-end zero read keeps position");
+
+    state.inner.borrow_mut().pos = 1;
+    assert_eq!(read_bytes(&state, Some(1)).unwrap(), vec![2]);
+    assert_eq!(state.inner.borrow().pos, 2);
+
+    state.inner.borrow_mut().pos = 3;
+    assert!(read_bytes(&state, None).unwrap().is_empty());
+    assert_eq!(state.inner.borrow().pos, 3, "at-end read keeps position");
+    assert_eq!(size(&state).unwrap(), 3);
+
+    state.inner.borrow_mut().closed = true;
+    assert_eq!(
+        read_bytes(&state, None).unwrap_err().to_string(),
+        "Ошибка обращения к закрытому потоку"
+    );
+    assert_eq!(
+        size(&state).unwrap_err().to_string(),
+        "Ошибка обращения к закрытому потоку"
+    );
+}
+
+#[test]
 fn stream_constructors_and_methods_validate_arguments() {
     let mut rt = Runtime::new();
     rt.install_standard_globals();
@@ -325,11 +374,15 @@ fn stream_constructors_and_methods_validate_arguments() {
 
     assert_eq!(
         err_text(rt.new_object("ПотокВПамяти", &[number])),
-        "Слишком много фактических параметров для конструктора ПотокВПамяти"
+        "Ожидался тип 0 аргументов, получен 1"
     );
     assert_eq!(
         err_text(rt.new_object("ДвоичныеДанные", &[])),
-        "Недостаточно фактических параметров: не указан путь файла"
+        "Недостаточно аргументов: ДвоичныеДанные"
+    );
+    assert_eq!(
+        err_text(rt.new_object("ДвоичныеДанные", &[text, text])),
+        "Ожидался тип 1 аргумент, получен 2"
     );
     assert_eq!(
         err_text(rt.new_object("ДвоичныеДанные", &[number])),
@@ -350,11 +403,47 @@ fn stream_constructors_and_methods_validate_arguments() {
         err_text(rt.new_object("ЗаписьДанных", &[stream, number])),
         "Ожидался тип Строка, получен Число"
     );
-    assert!(rt
-        .new_object("ЗаписьДанных", &[stream, text, text])
-        .is_err());
+    assert_eq!(
+        err_text(rt.new_object("ЗаписьДанных", &[stream, text, text])),
+        "Ожидался тип от 1 до 2 аргументов, получен 3"
+    );
+    let unknown_encoding = s(&mut rt, "неизвестная");
+    assert_eq!(
+        err_text(rt.new_object("ЗаписьДанных", &[stream, unknown_encoding])),
+        "Недопустимая кодировка текста: неизвестная"
+    );
+    let position = rt.global_property("ПозицияВПотоке").unwrap();
+    let beginning = member(&mut rt, position, "Начало");
+    assert_eq!(
+        err_text(rt.new_object("ЗаписьДанных", &[stream, beginning])),
+        "Ожидался тип КодировкаТекста или Строка, получен ПозицияВПотоке"
+    );
+    let encoding = rt.global_property("КодировкаТекста").unwrap();
+    let utf8_enum = member(&mut rt, encoding, "UTF8");
+    let enum_writer = rt
+        .new_object("ЗаписьДанных", &[stream, utf8_enum])
+        .expect("enum encoding member is accepted");
+    let enum_state = match rt.heap.get(enum_writer.as_obj().unwrap()).unwrap() {
+        HeapObject::DataWriter(state) => state,
+        other => panic!("expected DataWriter, got {other:?}"),
+    };
+    assert_eq!(enum_state.encoding.as_deref(), Some("UTF-8"));
+    let windows_1251 = s(&mut rt, "windows-1251");
+    let windows_writer = rt
+        .new_object("ЗаписьДанных", &[stream, windows_1251])
+        .expect("known cp1251 encoding string is accepted");
+    let windows_state = match rt.heap.get(windows_writer.as_obj().unwrap()).unwrap() {
+        HeapObject::DataWriter(state) => state,
+        other => panic!("expected DataWriter, got {other:?}"),
+    };
+    assert_eq!(windows_state.encoding.as_deref(), Some("windows-1251"));
 
     let writer = rt.new_object("ЗаписьДанных", &[stream]).unwrap();
+    let default_state = match rt.heap.get(writer.as_obj().unwrap()).unwrap() {
+        HeapObject::DataWriter(state) => state,
+        other => panic!("expected DataWriter, got {other:?}"),
+    };
+    assert!(default_state.encoding.is_none());
     assert_eq!(
         err_text(rt.call_method(writer, "Записать", &[])),
         "Недостаточно аргументов: Записать"
@@ -363,15 +452,29 @@ fn stream_constructors_and_methods_validate_arguments() {
         err_text(rt.call_method(writer, "Записать", &[number])),
         "Ожидался тип ДвоичныеДанные, получен Число"
     );
-    assert!(rt.call_method(writer, "Записать", &[text, text]).is_err());
+    assert_eq!(
+        err_text(rt.call_method(writer, "Записать", &[text, text])),
+        "Ожидался тип 1 аргумент, получен 2"
+    );
 
-    let position = rt.global_property("ПозицияВПотоке").unwrap();
-    let beginning = member(&mut rt, position, "Начало");
-    assert!(rt.call_method(stream, "Перейти", &[Value::int(0)]).is_err());
-    assert!(rt
-        .call_method(stream, "Перейти", &[Value::int(0), beginning, number])
-        .is_err());
-    assert!(rt.call_method(stream, "Размер", &[number]).is_err());
-    assert!(rt.call_method(stream, "ПолучитьПотокТолькоДляЧтения", &[number]).is_err());
-    assert!(rt.call_method(stream, "Закрыть", &[number]).is_err());
+    assert_eq!(
+        err_text(rt.call_method(stream, "Перейти", &[Value::int(0)])),
+        "Недостаточно аргументов: Перейти"
+    );
+    assert_eq!(
+        err_text(rt.call_method(stream, "Перейти", &[Value::int(0), beginning, number])),
+        "Ожидался тип 2 аргумента, получен 3"
+    );
+    assert_eq!(
+        err_text(rt.call_method(stream, "Размер", &[number])),
+        "Ожидался тип 0 аргументов, получен 1"
+    );
+    assert_eq!(
+        err_text(rt.call_method(stream, "ПолучитьПотокТолькоДляЧтения", &[number])),
+        "Ожидался тип 0 аргументов, получен 1"
+    );
+    assert_eq!(
+        err_text(rt.call_method(stream, "Закрыть", &[number])),
+        "Ожидался тип 0 аргументов, получен 1"
+    );
 }
