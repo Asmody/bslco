@@ -68,14 +68,18 @@ pub struct DateQualifiersState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextEncoding {
     Utf8NoBom,
+    Utf8,
     Ansi,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextWriterState {
-    pub path: PathBuf,
+    pub path: Option<PathBuf>,
     pub closed: bool,
     pub encoding: TextEncoding,
+    pub line_delimiter: String,
+    pub eol_replacement: String,
+    pub lock_owner: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -120,9 +124,23 @@ impl PartialEq for DataWriterState {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum TextReaderSource {
+    File(String),
+    Stream(MemoryStreamState),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct TextReaderState {
-    pub path: PathBuf,
+    pub source: Option<TextReaderSource>,
+    pub encoding: Option<TextEncoding>,
+    pub line_delimiter: Vec<u16>,
+    pub eol_delimiter: Vec<u16>,
+    pub eol_delimiter_explicit: bool,
+    pub analyze_default_line_feed: bool,
     pub closed: bool,
+    pub lock_owner: Option<u64>,
+    pub content: Option<Vec<u16>>,
+    pub cursor: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]

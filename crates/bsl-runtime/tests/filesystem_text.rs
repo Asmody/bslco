@@ -225,10 +225,9 @@ fn text_writer_reader_roundtrip_encoding_and_nul_paths() {
     assert_eq!(text_of(&rt, ansi), "ANSI");
     assert_eq!(type_name(&rt.heap, utf8), "КодировкаТекста");
 
-    let ignored = s(&mut rt, "игнорируется");
     let noisy_path_value = s(&mut rt, &noisy_path);
     let writer = rt
-        .new_object("ЗаписьТекста", &[noisy_path_value, utf8, ignored])
+        .new_object("ЗаписьТекста", &[noisy_path_value, utf8])
         .expect("ЗаписьТекста");
     assert_eq!(type_name(&rt.heap, writer), "ЗаписьТекста");
     let hello = s(&mut rt, "Привет");
@@ -239,8 +238,8 @@ fn text_writer_reader_roundtrip_encoding_and_nul_paths() {
     rt.call_method(writer, "Закрыть", &[]).unwrap();
     assert_eq!(
         fs::read(&file_path).expect("written file"),
-        "Приветмир\n".as_bytes(),
-        "UTF-8 without BOM"
+        "Приветмир\r\n".as_bytes(),
+        "UTF-8 without BOM with default CRLF line ending"
     );
     let forbidden = s(&mut rt, "нельзя");
     assert!(
@@ -254,11 +253,11 @@ fn text_writer_reader_roundtrip_encoding_and_nul_paths() {
     let again = s(&mut rt, "снова");
     rt.call_method(writer, "ЗаписатьСтроку", &[again]).unwrap();
     rt.call_method(writer, "Закрыть", &[]).unwrap();
-    assert_eq!(fs::read_to_string(&file_path).unwrap(), "снова\n");
+    assert_eq!(fs::read_to_string(&file_path).unwrap(), "снова\r\n");
 
     let reader_path = s(&mut rt, &noisy_path);
     let reader = rt
-        .new_object("ЧтениеТекста", &[reader_path, ansi])
+        .new_object("ЧтениеТекста", &[reader_path, utf8])
         .expect("ЧтениеТекста");
     assert_eq!(type_name(&rt.heap, reader), "ЧтениеТекста");
     let content = call_text(&mut rt, reader, "Прочитать", &[]);
@@ -281,7 +280,8 @@ fn text_writer_reader_roundtrip_encoding_and_nul_paths() {
     fs::write(&empty_path, []).unwrap();
     let empty_value = s(&mut rt, &empty_path.to_string_lossy());
     let empty_reader = rt.new_object("ЧтениеТекста", &[empty_value]).unwrap();
-    assert_eq!(call_text(&mut rt, empty_reader, "Прочитать", &[]), "");
+    let empty_result = rt.call_method(empty_reader, "Прочитать", &[]).unwrap();
+    assert_eq!(empty_result.tag(), ValueTag::Undefined);
     rt.call_method(empty_reader, "Закрыть", &[]).unwrap();
 
     let _ = fs::remove_dir_all(&dir);
@@ -505,10 +505,17 @@ fn file_constructor_rejects_non_string_and_wrong_arity() {
     let mut rt = Runtime::new();
     assert!(rt.new_object("Файл", &[Value::int(1)]).is_err());
     assert!(rt.new_object("Файл", &[]).is_err());
-    assert!(rt.new_object("ЧтениеТекста", &[]).is_err());
     assert!(rt.new_object("ЧтениеТекста", &[Value::int(1)]).is_err());
-    assert!(rt.new_object("ЗаписьТекста", &[]).is_err());
     assert!(rt.new_object("ЗаписьТекста", &[Value::int(1)]).is_err());
+    let unopened_reader = rt
+        .new_object("ЧтениеТекста", &[])
+        .expect("no-arg reader is unopened, not a constructor error");
+    assert!(rt.call_method(unopened_reader, "Прочитать", &[]).is_err());
+    let unopened_writer = rt
+        .new_object("ЗаписьТекста", &[])
+        .expect("no-arg writer is unopened, not a constructor error");
+    let value = s(&mut rt, "x");
+    assert!(rt.call_method(unopened_writer, "Записать", &[value]).is_err());
 }
 
 #[test]
@@ -730,8 +737,8 @@ fn file_object_time_metadata_updates_and_path_kind_globals() {
     );
     assert_eq!(
         rt.call_method(file, "Размер", &[]).unwrap().as_int(),
-        Some(5),
-        "size must reflect written bytes"
+        Some(6),
+        "size must reflect written bytes with default CRLF"
     );
 
     let noisy_again = s(&mut rt, &format!("{file_text}\0tail"));

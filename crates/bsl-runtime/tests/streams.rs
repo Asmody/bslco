@@ -298,7 +298,9 @@ fn stream_objects_are_gc_leaves_and_survive_rooted_collection() {
     let text_writer = rt
         .new_object("ЗаписьТекста", &[text_path_value])
         .unwrap();
-    let reader_path_value = s(&mut rt, &text_path.to_string_lossy());
+    let reader_path = dir.join("reader.txt");
+    fs::write(&reader_path, "text").unwrap();
+    let reader_path_value = s(&mut rt, &reader_path.to_string_lossy());
     let text_reader = rt
         .new_object("ЧтениеТекста", &[reader_path_value])
         .unwrap();

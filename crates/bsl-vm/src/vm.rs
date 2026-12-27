@@ -307,10 +307,12 @@ impl Vm {
                     param.slot
                 )));
             }
-            let supplied = args
-                .get(index)
-                .copied()
-                .filter(|arg| *arg != Value::omitted());
+            let supplied = match args.get(index).copied() {
+                Some(arg) if arg != Value::omitted() => Some(arg),
+                Some(_) if param.optional => None,
+                Some(_) => Some(Value::undefined()),
+                None => None,
+            };
             match supplied {
                 Some(arg) => {
                     if arg.tag() == ValueTag::Ref {

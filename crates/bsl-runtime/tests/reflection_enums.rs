@@ -161,7 +161,7 @@ fn temp_file_name_text_writer_and_delete_files_work() {
     rt.call_method(writer, "Закрыть", &[]).unwrap();
     assert_eq!(
         fs::read_to_string(&first_path).expect("written file"),
-        "первая\nвторая"
+        "первая\r\nвторая"
     );
     let after_close = s(&mut rt, "нельзя");
     assert!(
@@ -170,10 +170,12 @@ fn temp_file_name_text_writer_and_delete_files_work() {
     );
 
     let second_path_value = s(&mut rt, &second_path);
-    let ignored = s(&mut rt, "игнорируется");
     let writer2 = rt
-        .new_object("ЗаписьТекста", &[second_path_value, Value::int(1), ignored])
-        .expect("ЗаписьТекста with ignored optional args");
+        .new_object(
+            "ЗаписьТекста",
+            &[second_path_value, Value::omitted(), Value::omitted()],
+        )
+        .expect("ЗаписьТекста with omitted optional args");
     rt.call_method(writer2, "Записать", &[Value::int(42)]).unwrap();
     rt.call_method(writer2, "Закрыть", &[]).unwrap();
     assert_eq!(

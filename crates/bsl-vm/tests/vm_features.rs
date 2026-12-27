@@ -477,16 +477,8 @@ fn missing_required_and_extra_arguments_raise_bsl_exceptions() {
         "Обязательный",
         vec![Value::omitted()],
     )
-    .unwrap_err();
-    match omitted_required {
-        VmError::BslException { message, .. } => {
-            assert!(
-                message.contains("Недостаточно фактических параметров"),
-                "unexpected message: {message}"
-            );
-        }
-        other => panic!("expected BslException, got {other:?}"),
-    }
+    .expect("an omitted argument slot is supplied as Undefined");
+    assert_eq!(omitted_required.tag(), ValueTag::Undefined);
 }
 
 #[test]

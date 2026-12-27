@@ -1,9 +1,11 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use crate::error::RuntimeError;
+use crate::heap::TextEncoding;
 
 /// Truncates a path string at the first NUL character, preserving its prefix.
 pub(crate) fn sanitize_path(raw: &str) -> String {
@@ -216,10 +218,6 @@ pub(crate) fn create_text_file(raw: &str) -> Result<(), RuntimeError> {
         })
 }
 
-pub(crate) fn open_text_file(raw: &str) -> Result<(), RuntimeError> {
-    create_text_file(raw)
-}
-
 pub(crate) fn write_text_append(raw: &str, text: &str) -> Result<(), RuntimeError> {
     let source = sanitize_path(raw);
     if source.is_empty() {
@@ -246,16 +244,117 @@ pub(crate) fn read_binary_file(raw: &str) -> Result<Vec<u8>, RuntimeError> {
         .map_err(|error| RuntimeError::Bsl(format!("Ошибка чтения файла '{source}': {error}")))
 }
 
-pub(crate) fn read_text_file(raw: &str) -> Result<String, RuntimeError> {
-    let source = sanitize_path(raw);
-    if source.is_empty() {
-        return Err(RuntimeError::Bsl("Не указан путь файла".to_string()));
+/// Windows-1251 byte to Unicode mapping for 0x80..=0xBF. Bytes 0x00..=0x7F are
+/// ASCII and 0xC0..=0xFF map directly onto U+0410..=U+044F.
+const CP1251_HIGH: [char; 64] = [
+    '\u{0402}', '\u{0403}', '\u{201A}', '\u{0453}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
+    '\u{20AC}', '\u{2030}', '\u{0409}', '\u{2039}', '\u{040A}', '\u{040C}', '\u{040B}', '\u{040F}',
+    '\u{0452}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+    '\u{0098}', '\u{2122}', '\u{0459}', '\u{203A}', '\u{045A}', '\u{045C}', '\u{045B}', '\u{045F}',
+    '\u{00A0}', '\u{040E}', '\u{045E}', '\u{0408}', '\u{00A4}', '\u{0490}', '\u{00A6}', '\u{00A7}',
+    '\u{0401}', '\u{00A9}', '\u{0404}', '\u{00AB}', '\u{00AC}', '\u{00AD}', '\u{00AE}', '\u{0407}',
+    '\u{00B0}', '\u{00B1}', '\u{0406}', '\u{0456}', '\u{0491}', '\u{00B5}', '\u{00B6}', '\u{00B7}',
+    '\u{0451}', '\u{2116}', '\u{0454}', '\u{00BB}', '\u{0458}', '\u{0405}', '\u{0455}', '\u{00BF}',
+];
+
+fn decode_cp1251(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len());
+    for &byte in bytes {
+        if byte < 0x80 {
+            text.push(byte as char);
+        } else if byte < 0xC0 {
+            text.push(CP1251_HIGH[(byte - 0x80) as usize]);
+        } else {
+            text.push(char::from_u32(0x0410 + (byte as u32 - 0xC0)).unwrap_or('\u{FFFD}'));
+        }
     }
-    let bytes = fs::read(Path::new(&source)).map_err(|error| {
-        RuntimeError::Bsl(format!("Ошибка чтения файла '{source}': {error}"))
-    })?;
-    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
-    Ok(String::from_utf8_lossy(bytes).into_owned())
+    text
+}
+
+/// Decodes text bytes using the requested encoding. `None` is the default
+/// reader mode: UTF-8 (with BOM stripping) when the bytes form valid UTF-8,
+/// otherwise windows-1251 so that ANSI files without BOM remain readable.
+pub(crate) fn decode_text(bytes: &[u8], encoding: Option<TextEncoding>) -> String {
+    match encoding {
+        Some(TextEncoding::Ansi) => decode_cp1251(bytes),
+        Some(TextEncoding::Utf8NoBom | TextEncoding::Utf8) => {
+            let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+            String::from_utf8_lossy(bytes).into_owned()
+        }
+        None => {
+            if let Some(stripped) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+                return String::from_utf8_lossy(stripped).into_owned();
+            }
+            match std::str::from_utf8(bytes) {
+                Ok(text) => text.to_string(),
+                Err(_) => decode_cp1251(bytes),
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileLockKind {
+    Reader { exclusive: bool },
+    Writer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileLockEntry {
+    owner: u64,
+    kind: FileLockKind,
+}
+
+/// Logical per-runtime registry of file handles held open by text readers and
+/// writers. Exclusive accesses are checked against active handles and every
+/// owner releases its entries explicitly through the text object lifecycle.
+#[derive(Debug, Default)]
+pub(crate) struct FileLocks {
+    entries: HashMap<String, Vec<FileLockEntry>>,
+}
+
+fn lock_conflicts(existing: FileLockKind, new: FileLockKind) -> bool {
+    match new {
+        FileLockKind::Reader { exclusive: false } => false,
+        FileLockKind::Reader { exclusive: true } => matches!(existing, FileLockKind::Writer),
+        FileLockKind::Writer => match existing {
+            FileLockKind::Writer => true,
+            FileLockKind::Reader { exclusive } => exclusive,
+        },
+    }
+}
+
+impl FileLocks {
+    pub(crate) fn acquire(
+        &mut self,
+        path: &str,
+        owner: u64,
+        kind: FileLockKind,
+    ) -> Result<(), RuntimeError> {
+        let key = sanitize_path(path);
+        if let Some(existing) = self.entries.get(&key) {
+            if existing
+                .iter()
+                .any(|entry| entry.owner != owner && lock_conflicts(entry.kind, kind))
+            {
+                return Err(RuntimeError::Bsl(format!(
+                    "Файл '{key}' уже открыт другим объектом"
+                )));
+            }
+        }
+        self.entries
+            .entry(key)
+            .or_default()
+            .push(FileLockEntry { owner, kind });
+        Ok(())
+    }
+
+    pub(crate) fn release_owner(&mut self, owner: u64) {
+        self.entries.retain(|_, entries| {
+            entries.retain(|entry| entry.owner != owner);
+            !entries.is_empty()
+        });
+    }
 }
 
 pub(crate) fn create_directory(raw: &str) -> Result<(), RuntimeError> {
