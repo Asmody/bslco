@@ -194,12 +194,18 @@ pub(crate) fn parse_number_text(text: &str) -> Result<ParsedNumber, RuntimeError
             "пустая строка числа".to_string(),
         ));
     }
-    if !text.contains('.') {
-        if let Ok(value) = text.parse::<i64>() {
+    // BSL accepts a trailing decimal point such as `17.` even though
+    // `Decimal::parse` deliberately rejects an empty fractional part.
+    let normalized = text
+        .strip_suffix('.')
+        .filter(|prefix| !prefix.is_empty())
+        .unwrap_or(text);
+    if !normalized.contains('.') {
+        if let Ok(value) = normalized.parse::<i64>() {
             return Ok(ParsedNumber::Int(value));
         }
     }
-    Ok(ParsedNumber::Decimal(Decimal::parse(text)?))
+    Ok(ParsedNumber::Decimal(Decimal::parse(normalized)?))
 }
 
 /// Returns the canonical BSL type name of a value.
@@ -505,7 +511,7 @@ fn format_uuid(bytes: &[u8; 16]) -> String {
     )
 }
 
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
+pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097;

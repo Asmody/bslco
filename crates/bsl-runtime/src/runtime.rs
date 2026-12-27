@@ -1157,16 +1157,23 @@ impl Runtime {
                     });
                 }
                 let value = args[0];
-                match value.tag() {
-                    ValueTag::Str => Ok(value),
-                    ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => {
-                        Ok(self.alloc_string(""))
+                let format = if args.len() == 2 {
+                    match args[1].tag() {
+                        ValueTag::Str => ops::decode_string(&self.heap, args[1])?,
+                        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => {
+                            String::new()
+                        }
+                        _ => {
+                            return Err(RuntimeError::TypeMismatch {
+                                expected: "Строка",
+                                actual: ops::type_name(&self.heap, args[1]),
+                            })
+                        }
                     }
-                    _ => {
-                        let rendered = ops::value_to_string(&self.heap, value)?;
-                        Ok(self.alloc_string(&rendered))
-                    }
-                }
+                } else {
+                    String::new()
+                };
+                crate::format::format_value(self, value, &format)
             }
             "текущаядата" => {
                 if !args.is_empty() {
