@@ -55,7 +55,6 @@ pub struct Runtime {
     pub named_globals: HashMap<String, Value>,
     pub(crate) script_presentations: HashMap<ObjId, String>,
     pub(crate) file_locks: filesystem::FileLocks,
-    next_lock_owner: u64,
 }
 
 impl Default for Runtime {
@@ -72,14 +71,7 @@ impl Runtime {
             named_globals: HashMap::new(),
             script_presentations: HashMap::new(),
             file_locks: filesystem::FileLocks::default(),
-            next_lock_owner: 1,
         }
-    }
-
-    fn next_lock_owner(&mut self) -> u64 {
-        let owner = self.next_lock_owner;
-        self.next_lock_owner = self.next_lock_owner.wrapping_add(1);
-        owner
     }
 
     pub fn alloc_string(&mut self, s: &str) -> Value {
@@ -1747,10 +1739,11 @@ impl Runtime {
 
     fn open_text_writer_target(
         &mut self,
+        owner: ObjId,
         params: &WriterOpenParams,
-    ) -> Result<u64, RuntimeError> {
-        let owner = self.next_lock_owner();
+    ) -> Result<(), RuntimeError> {
         self.file_locks.acquire(
+            &self.heap,
             &params.path,
             owner,
             filesystem::FileLockKind::Writer,
@@ -1759,7 +1752,7 @@ impl Runtime {
             self.file_locks.release_owner(owner);
             return Err(error);
         }
-        Ok(owner)
+        Ok(())
     }
 
     fn reader_source_from_arg(&self, value: Value) -> Result<TextReaderSource, RuntimeError> {
@@ -1841,9 +1834,10 @@ impl Runtime {
 
     fn open_text_reader_source(
         &mut self,
+        owner: ObjId,
         source: &TextReaderSource,
         exclusive: bool,
-    ) -> Result<Option<u64>, RuntimeError> {
+    ) -> Result<Option<ObjId>, RuntimeError> {
         match source {
             TextReaderSource::File(path) => {
                 if path.is_empty() {
@@ -1852,8 +1846,8 @@ impl Runtime {
                 std::fs::File::open(std::path::Path::new(path)).map_err(|error| {
                     RuntimeError::Bsl(format!("Ошибка чтения файла '{path}': {error}"))
                 })?;
-                let owner = self.next_lock_owner();
                 self.file_locks.acquire(
+                    &self.heap,
                     path,
                     owner,
                     filesystem::FileLockKind::Reader { exclusive },
@@ -1868,7 +1862,7 @@ impl Runtime {
         if args.is_empty() {
             let id = self.heap.alloc(HeapObject::TextWriter(TextWriterState {
                 path: None,
-                closed: false,
+                closed: true,
                 encoding: TextEncoding::Utf8NoBom,
                 line_delimiter: "\n".to_string(),
                 eol_replacement: "\r\n".to_string(),
@@ -1877,15 +1871,27 @@ impl Runtime {
             return Ok(Value::obj(id));
         }
         let params = self.parse_text_writer_args(args)?;
-        let owner = self.open_text_writer_target(&params)?;
         let id = self.heap.alloc(HeapObject::TextWriter(TextWriterState {
-            path: Some(PathBuf::from(params.path)),
-            closed: false,
+            path: None,
+            closed: true,
             encoding: params.encoding,
-            line_delimiter: params.line_delimiter,
-            eol_replacement: params.eol_replacement,
-            lock_owner: Some(owner),
+            line_delimiter: params.line_delimiter.clone(),
+            eol_replacement: params.eol_replacement.clone(),
+            lock_owner: None,
         }));
+        self.open_text_writer_target(id, &params)?;
+        match self.heap.get_mut(id)? {
+            HeapObject::TextWriter(state) => {
+                state.path = Some(PathBuf::from(params.path));
+                state.closed = false;
+                state.lock_owner = Some(id);
+            }
+            _ => {
+                return Err(RuntimeError::InvalidOperand(
+                    "Ожидался объект ЗаписьТекста".to_string(),
+                ))
+            }
+        }
         Ok(Value::obj(id))
     }
 
@@ -1906,21 +1912,38 @@ impl Runtime {
             return Ok(Value::obj(id));
         }
         let params = self.parse_text_reader_args(args)?;
-        let lock_owner = self
-            .open_text_reader_source(&params.source, params.exclusive)?;
         let analyze_default_line_feed = !params.line_delimiter_explicit;
         let id = self.heap.alloc(HeapObject::TextReader(TextReaderState {
-            source: Some(params.source),
-            encoding: params.encoding,
-            line_delimiter: params.line_delimiter,
-            eol_delimiter: params.eol_delimiter,
-            eol_delimiter_explicit: params.eol_delimiter_explicit,
+            source: None,
+            encoding: None,
+            line_delimiter: vec![10],
+            eol_delimiter: vec![13, 10],
+            eol_delimiter_explicit: false,
             analyze_default_line_feed,
-            closed: false,
-            lock_owner,
+            closed: true,
+            lock_owner: None,
             content: None,
             cursor: 0,
         }));
+        let lock_owner = self.open_text_reader_source(id, &params.source, params.exclusive)?;
+        match self.heap.get_mut(id)? {
+            HeapObject::TextReader(state) => {
+                state.source = Some(params.source);
+                state.encoding = params.encoding;
+                state.line_delimiter = params.line_delimiter;
+                state.eol_delimiter = params.eol_delimiter;
+                state.eol_delimiter_explicit = params.eol_delimiter_explicit;
+                state.closed = false;
+                state.lock_owner = lock_owner;
+                state.content = None;
+                state.cursor = 0;
+            }
+            _ => {
+                return Err(RuntimeError::InvalidOperand(
+                    "Ожидался объект ЧтениеТекста".to_string(),
+                ))
+            }
+        }
         Ok(Value::obj(id))
     }
 
@@ -2785,15 +2808,6 @@ fn text_writer_state(runtime: &Runtime, id: ObjId) -> Result<TextWriterState, Ru
     }
 }
 
-fn text_reader_state(runtime: &Runtime, id: ObjId) -> Result<TextReaderState, RuntimeError> {
-    match runtime.heap.get(id)? {
-        HeapObject::TextReader(state) => Ok(state.clone()),
-        _ => Err(RuntimeError::InvalidOperand(
-            "Ожидался объект ЧтениеТекста".to_string(),
-        )),
-    }
-}
-
 fn is_text_writer_method(name: &str) -> bool {
     matches!(
         name.to_lowercase().as_str(),
@@ -2880,7 +2894,7 @@ fn call_text_writer_method(
                     ))
                 }
             }
-            let owner = runtime.open_text_writer_target(&params)?;
+            runtime.open_text_writer_target(id, &params)?;
             match runtime.heap.get_mut(id)? {
                 HeapObject::TextWriter(state) => {
                     state.path = Some(PathBuf::from(params.path));
@@ -2888,7 +2902,7 @@ fn call_text_writer_method(
                     state.encoding = params.encoding;
                     state.line_delimiter = params.line_delimiter;
                     state.eol_replacement = params.eol_replacement;
-                    state.lock_owner = Some(owner);
+                    state.lock_owner = Some(id);
                 }
                 _ => {
                     return Err(RuntimeError::InvalidOperand(
@@ -2962,18 +2976,42 @@ fn find_units(haystack: &[u16], needle: &[u16], from: usize) -> Option<usize> {
     (from..=last).find(|&index| &haystack[index..index + needle.len()] == needle)
 }
 
+struct ReaderLoadMeta {
+    source: TextReaderSource,
+    encoding: Option<TextEncoding>,
+    analyze_default_line_feed: bool,
+    eol_delimiter: Vec<u16>,
+    eol_delimiter_explicit: bool,
+}
+
 fn ensure_reader_content(runtime: &mut Runtime, id: ObjId) -> Result<(), RuntimeError> {
-    let snapshot = text_reader_state(runtime, id)?;
-    if snapshot.closed {
-        return Err(RuntimeError::Bsl("Файл не открыт".to_string()));
-    }
-    let Some(source) = snapshot.source.clone() else {
-        return Err(RuntimeError::Bsl("Файл не открыт".to_string()));
+    let meta = {
+        let state = match runtime.heap.get(id)? {
+            HeapObject::TextReader(state) => state,
+            _ => {
+                return Err(RuntimeError::InvalidOperand(
+                    "Ожидался объект ЧтениеТекста".to_string(),
+                ))
+            }
+        };
+        if state.closed {
+            return Err(RuntimeError::Bsl("Файл не открыт".to_string()));
+        }
+        if state.content.is_some() {
+            return Ok(());
+        }
+        let Some(source) = state.source.clone() else {
+            return Err(RuntimeError::Bsl("Файл не открыт".to_string()));
+        };
+        ReaderLoadMeta {
+            source,
+            encoding: state.encoding,
+            analyze_default_line_feed: state.analyze_default_line_feed,
+            eol_delimiter: state.eol_delimiter.clone(),
+            eol_delimiter_explicit: state.eol_delimiter_explicit,
+        }
     };
-    if snapshot.content.is_some() {
-        return Ok(());
-    }
-    let bytes = match source {
+    let bytes = match meta.source {
         TextReaderSource::File(path) => {
             std::fs::read(std::path::Path::new(&path)).map_err(|error| {
                 RuntimeError::Bsl(format!("Ошибка чтения файла '{path}': {error}"))
@@ -2981,9 +3019,9 @@ fn ensure_reader_content(runtime: &mut Runtime, id: ObjId) -> Result<(), Runtime
         }
         TextReaderSource::Stream(stream) => crate::streams::read_bytes(&stream, None)?,
     };
-    let decoded = filesystem::decode_text(&bytes, snapshot.encoding);
+    let decoded = filesystem::decode_text(&bytes, meta.encoding);
     let mut units = crate::encode_utf16(&decoded);
-    if snapshot.analyze_default_line_feed {
+    if meta.analyze_default_line_feed {
         units = replace_units(&units, &[13, 10], &[10]);
         for unit in &mut units {
             if *unit == 13 {
@@ -2991,8 +3029,8 @@ fn ensure_reader_content(runtime: &mut Runtime, id: ObjId) -> Result<(), Runtime
             }
         }
     }
-    if snapshot.eol_delimiter_explicit && !snapshot.eol_delimiter.is_empty() {
-        units = replace_units(&units, &snapshot.eol_delimiter, &[10]);
+    if meta.eol_delimiter_explicit && !meta.eol_delimiter.is_empty() {
+        units = replace_units(&units, &meta.eol_delimiter, &[10]);
     }
     match runtime.heap.get_mut(id)? {
         HeapObject::TextReader(state) => {
@@ -3008,6 +3046,19 @@ fn ensure_reader_content(runtime: &mut Runtime, id: ObjId) -> Result<(), Runtime
     Ok(())
 }
 
+fn reset_consumed_stream_reader(runtime: &mut Runtime, id: ObjId) -> Result<(), RuntimeError> {
+    match runtime.heap.get_mut(id)? {
+        HeapObject::TextReader(state) => {
+            state.content = None;
+            state.cursor = 0;
+            Ok(())
+        }
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидался объект ЧтениеТекста".to_string(),
+        )),
+    }
+}
+
 fn reader_read(
     runtime: &mut Runtime,
     id: ObjId,
@@ -3021,100 +3072,86 @@ fn reader_read(
         }
     }
     ensure_reader_content(runtime, id)?;
-    let snapshot = text_reader_state(runtime, id)?;
-    let is_stream = matches!(snapshot.source, Some(TextReaderSource::Stream(_)));
-    let content = snapshot.content.as_ref().expect("reader content loaded");
-    if snapshot.cursor >= content.len() {
-        if is_stream {
-            match runtime.heap.get_mut(id)? {
-                HeapObject::TextReader(state) => {
-                    state.content = None;
-                    state.cursor = 0;
-                }
-                _ => {
-                    return Err(RuntimeError::InvalidOperand(
-                        "Ожидался объект ЧтениеТекста".to_string(),
-                    ))
-                }
+    let (chunk, reset_stream) = {
+        let state = match runtime.heap.get_mut(id)? {
+            HeapObject::TextReader(state) => state,
+            _ => {
+                return Err(RuntimeError::InvalidOperand(
+                    "Ожидался объект ЧтениеТекста".to_string(),
+                ))
             }
-        }
-        return Ok(Value::undefined());
-    }
-    let end = match limit {
-        Some(limit) => snapshot
-            .cursor
-            .saturating_add(usize::try_from(limit).unwrap_or(usize::MAX))
-            .min(content.len()),
-        None => content.len(),
-    };
-    let chunk = content[snapshot.cursor..end].to_vec();
-    match runtime.heap.get_mut(id)? {
-        HeapObject::TextReader(state) => {
+        };
+        let is_stream = matches!(state.source, Some(TextReaderSource::Stream(_)));
+        let content_len = state.content.as_ref().map_or(0, Vec::len);
+        if state.cursor >= content_len {
+            (None, is_stream)
+        } else {
+            let end = match limit {
+                Some(limit) => state
+                    .cursor
+                    .saturating_add(usize::try_from(limit).unwrap_or(usize::MAX))
+                    .min(content_len),
+                None => content_len,
+            };
+            let chunk = state.content.as_ref().expect("reader content loaded")
+                [state.cursor..end]
+                .to_vec();
             state.cursor = end;
-            if is_stream && state.cursor >= state.content.as_ref().map_or(0, Vec::len) {
-                state.content = None;
-                state.cursor = 0;
-            }
+            (Some(chunk), is_stream && end >= content_len)
         }
-        _ => {
-            return Err(RuntimeError::InvalidOperand(
-                "Ожидался объект ЧтениеТекста".to_string(),
-            ))
-        }
+    };
+    if reset_stream {
+        reset_consumed_stream_reader(runtime, id)?;
     }
-    Ok(runtime.alloc_string_utf16(chunk))
+    match chunk {
+        Some(chunk) => Ok(runtime.alloc_string_utf16(chunk)),
+        None => Ok(Value::undefined()),
+    }
 }
 
 fn reader_read_line(runtime: &mut Runtime, id: ObjId) -> Result<Value, RuntimeError> {
     ensure_reader_content(runtime, id)?;
-    let snapshot = text_reader_state(runtime, id)?;
-    let is_stream = matches!(snapshot.source, Some(TextReaderSource::Stream(_)));
-    let content = snapshot.content.as_ref().expect("reader content loaded");
-    if snapshot.cursor >= content.len() {
-        if is_stream {
-            match runtime.heap.get_mut(id)? {
-                HeapObject::TextReader(state) => {
-                    state.content = None;
-                    state.cursor = 0;
-                }
-                _ => {
-                    return Err(RuntimeError::InvalidOperand(
-                        "Ожидался объект ЧтениеТекста".to_string(),
-                    ))
-                }
+    let (chunk, reset_stream) = {
+        let state = match runtime.heap.get_mut(id)? {
+            HeapObject::TextReader(state) => state,
+            _ => {
+                return Err(RuntimeError::InvalidOperand(
+                    "Ожидался объект ЧтениеТекста".to_string(),
+                ))
             }
-        }
-        return Ok(Value::undefined());
-    }
-    let (chunk, next_cursor) = if snapshot.line_delimiter.is_empty() {
-        (content[snapshot.cursor..].to_vec(), content.len())
-    } else if let Some(position) = find_units(
-        content,
-        &snapshot.line_delimiter,
-        snapshot.cursor,
-    ) {
-        (
-            content[snapshot.cursor..position].to_vec(),
-            position + snapshot.line_delimiter.len(),
-        )
-    } else {
-        (content[snapshot.cursor..].to_vec(), content.len())
-    };
-    match runtime.heap.get_mut(id)? {
-        HeapObject::TextReader(state) => {
+        };
+        let is_stream = matches!(state.source, Some(TextReaderSource::Stream(_)));
+        let content_len = state.content.as_ref().map_or(0, Vec::len);
+        if state.cursor >= content_len {
+            (None, is_stream)
+        } else {
+            let cursor = state.cursor;
+            let (chunk, next_cursor) = {
+                let content = state.content.as_ref().expect("reader content loaded");
+                if state.line_delimiter.is_empty() {
+                    (content[cursor..].to_vec(), content_len)
+                } else if let Some(position) =
+                    find_units(content, &state.line_delimiter, cursor)
+                {
+                    (
+                        content[cursor..position].to_vec(),
+                        position + state.line_delimiter.len(),
+                    )
+                } else {
+                    (content[cursor..].to_vec(), content_len)
+                }
+            };
             state.cursor = next_cursor;
-            if is_stream && state.cursor >= state.content.as_ref().map_or(0, Vec::len) {
-                state.content = None;
-                state.cursor = 0;
-            }
+            (Some(chunk), is_stream && next_cursor >= content_len)
         }
-        _ => {
-            return Err(RuntimeError::InvalidOperand(
-                "Ожидался объект ЧтениеТекста".to_string(),
-            ))
-        }
+    };
+    if reset_stream {
+        reset_consumed_stream_reader(runtime, id)?;
     }
-    Ok(runtime.alloc_string_utf16(chunk))
+    match chunk {
+        Some(chunk) => Ok(runtime.alloc_string_utf16(chunk)),
+        None => Ok(Value::undefined()),
+    }
 }
 
 fn open_text_reader(
@@ -3123,8 +3160,15 @@ fn open_text_reader(
     args: &[Value],
 ) -> Result<(), RuntimeError> {
     let params = runtime.parse_text_reader_args(args)?;
-    let snapshot = text_reader_state(runtime, id)?;
-    if let Some(owner) = snapshot.lock_owner {
+    let old_owner = match runtime.heap.get(id)? {
+        HeapObject::TextReader(state) => state.lock_owner,
+        _ => {
+            return Err(RuntimeError::InvalidOperand(
+                "Ожидался объект ЧтениеТекста".to_string(),
+            ))
+        }
+    };
+    if let Some(owner) = old_owner {
         runtime.file_locks.release_owner(owner);
     }
     match runtime.heap.get_mut(id)? {
@@ -3141,7 +3185,7 @@ fn open_text_reader(
             ))
         }
     }
-    let lock_owner = runtime.open_text_reader_source(&params.source, params.exclusive)?;
+    let lock_owner = runtime.open_text_reader_source(id, &params.source, params.exclusive)?;
     match runtime.heap.get_mut(id)? {
         HeapObject::TextReader(state) => {
             state.source = Some(params.source);
@@ -3164,8 +3208,15 @@ fn open_text_reader(
 }
 
 fn close_text_reader(runtime: &mut Runtime, id: ObjId) -> Result<(), RuntimeError> {
-    let snapshot = text_reader_state(runtime, id)?;
-    if let Some(owner) = snapshot.lock_owner {
+    let old_owner = match runtime.heap.get(id)? {
+        HeapObject::TextReader(state) => state.lock_owner,
+        _ => {
+            return Err(RuntimeError::InvalidOperand(
+                "Ожидался объект ЧтениеТекста".to_string(),
+            ))
+        }
+    };
+    if let Some(owner) = old_owner {
         runtime.file_locks.release_owner(owner);
     }
     match runtime.heap.get_mut(id)? {

@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use crate::error::RuntimeError;
-use crate::heap::TextEncoding;
+use crate::heap::{Heap, TextEncoding};
+use crate::value::ObjId;
 
 /// Truncates a path string at the first NUL character, preserving its prefix.
 pub(crate) fn sanitize_path(raw: &str) -> String {
@@ -272,23 +273,14 @@ fn decode_cp1251(bytes: &[u8]) -> String {
 }
 
 /// Decodes text bytes using the requested encoding. `None` is the default
-/// reader mode: UTF-8 (with BOM stripping) when the bytes form valid UTF-8,
-/// otherwise windows-1251 so that ANSI files without BOM remain readable.
+/// reader mode: strict UTF-8 with BOM stripping. Explicit ANSI selects
+/// windows-1251 decoding.
 pub(crate) fn decode_text(bytes: &[u8], encoding: Option<TextEncoding>) -> String {
     match encoding {
         Some(TextEncoding::Ansi) => decode_cp1251(bytes),
-        Some(TextEncoding::Utf8NoBom | TextEncoding::Utf8) => {
+        Some(TextEncoding::Utf8NoBom | TextEncoding::Utf8) | None => {
             let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
             String::from_utf8_lossy(bytes).into_owned()
-        }
-        None => {
-            if let Some(stripped) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-                return String::from_utf8_lossy(stripped).into_owned();
-            }
-            match std::str::from_utf8(bytes) {
-                Ok(text) => text.to_string(),
-                Err(_) => decode_cp1251(bytes),
-            }
         }
     }
 }
@@ -301,7 +293,7 @@ pub(crate) enum FileLockKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileLockEntry {
-    owner: u64,
+    owner: ObjId,
     kind: FileLockKind,
 }
 
@@ -315,8 +307,10 @@ pub(crate) struct FileLocks {
 
 fn lock_conflicts(existing: FileLockKind, new: FileLockKind) -> bool {
     match new {
-        FileLockKind::Reader { exclusive: false } => false,
-        FileLockKind::Reader { exclusive: true } => matches!(existing, FileLockKind::Writer),
+        FileLockKind::Reader { exclusive: false } => {
+            matches!(existing, FileLockKind::Reader { exclusive: true })
+        }
+        FileLockKind::Reader { exclusive: true } => true,
         FileLockKind::Writer => match existing {
             FileLockKind::Writer => true,
             FileLockKind::Reader { exclusive } => exclusive,
@@ -325,12 +319,21 @@ fn lock_conflicts(existing: FileLockKind, new: FileLockKind) -> bool {
 }
 
 impl FileLocks {
+    fn prune_stale(&mut self, heap: &Heap) {
+        self.entries.retain(|_, entries| {
+            entries.retain(|entry| heap.get(entry.owner).is_ok());
+            !entries.is_empty()
+        });
+    }
+
     pub(crate) fn acquire(
         &mut self,
+        heap: &Heap,
         path: &str,
-        owner: u64,
+        owner: ObjId,
         kind: FileLockKind,
     ) -> Result<(), RuntimeError> {
+        self.prune_stale(heap);
         let key = sanitize_path(path);
         if let Some(existing) = self.entries.get(&key) {
             if existing
@@ -349,7 +352,7 @@ impl FileLocks {
         Ok(())
     }
 
-    pub(crate) fn release_owner(&mut self, owner: u64) {
+    pub(crate) fn release_owner(&mut self, owner: ObjId) {
         self.entries.retain(|_, entries| {
             entries.retain(|entry| entry.owner != owner);
             !entries.is_empty()

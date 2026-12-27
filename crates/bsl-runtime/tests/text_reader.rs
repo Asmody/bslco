@@ -63,6 +63,10 @@ fn open_reader(rt: &mut Runtime, reader: Value, args: &[Value]) -> Result<Value,
     rt.call_method(reader, "Открыть", args)
 }
 
+fn close_reader(rt: &mut Runtime, reader: Value) {
+    rt.call_method(reader, "Закрыть", &[]).unwrap();
+}
+
 #[test]
 fn reader_default_splits_lines_preserves_empty_lines_and_eof() {
     let mut rt = Runtime::new();
@@ -155,6 +159,7 @@ fn reader_custom_delimiters_default_and_analyze_semantics() {
     assert_eq!(read_string(&mut rt, default_reader), Some("789".to_string()));
     assert_eq!(read_string(&mut rt, default_reader), None);
     assert_eq!(read_all(&mut rt, default_reader), None);
+    close_reader(&mut rt, default_reader);
 
     // Default full read converts CRLF to LF.
     let full_path_value = s(&mut rt, &path);
@@ -164,6 +169,7 @@ fn reader_custom_delimiters_default_and_analyze_semantics() {
         Some("123\n1-2-3\n45/6\n789\n".to_string())
     );
     assert_eq!(read_all(&mut rt, full_reader), None);
+    close_reader(&mut rt, full_reader);
 
     // arg3 omitted (analyze true), arg4 "/" is converted to LF and used as EOL.
     let omitted = Value::omitted();
@@ -176,6 +182,7 @@ fn reader_custom_delimiters_default_and_analyze_semantics() {
     assert_eq!(read_string(&mut rt, slash_reader), Some("6".to_string()));
     assert_eq!(read_string(&mut rt, slash_reader), Some("789".to_string()));
     assert_eq!(read_string(&mut rt, slash_reader), None);
+    close_reader(&mut rt, slash_reader);
 
     // Explicit arg3 "-" disables AnalyzeDefaultLineFeed: CRLF preserved inside
     // lines, explicit arg4 "/" still converted to LF.
@@ -195,6 +202,7 @@ fn reader_custom_delimiters_default_and_analyze_semantics() {
     );
     assert_eq!(read_string(&mut rt, custom_reader), None);
     assert_eq!(read_all(&mut rt, custom_reader), None);
+    close_reader(&mut rt, custom_reader);
 
     // Explicit arg3 "-" and full read: CRLF preserved, "/" converted to LF.
     let path_value = s(&mut rt, &path);
@@ -206,6 +214,7 @@ fn reader_custom_delimiters_default_and_analyze_semantics() {
         read_all(&mut rt, custom_full),
         Some("123\r\n1-2-3\r\n45\n6\r\n789\r\n".to_string())
     );
+    close_reader(&mut rt, custom_full);
 
     // Explicit arg3 "-" with arg4 omitted: CRLF is preserved, "/" is not
     // converted because no explicit eolDelimiter was supplied.
@@ -223,6 +232,7 @@ fn reader_custom_delimiters_default_and_analyze_semantics() {
         Some("3\r\n45/6\r\n789\r\n".to_string())
     );
     assert_eq!(read_string(&mut rt, no_eol_reader), None);
+    close_reader(&mut rt, no_eol_reader);
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -240,12 +250,14 @@ fn reader_analyze_default_line_feed_constructor_vs_open() {
     let ctor_custom =
         new_reader(&mut rt, &[path_value, omitted, dash]).unwrap();
     assert_eq!(read_all(&mut rt, ctor_custom), Some("a-b\r\nc".to_string()));
+    close_reader(&mut rt, ctor_custom);
 
     // Arity with omitted trailing defaults in constructor keeps analyze true.
     let path_value = s(&mut rt, &path);
     let ctor_defaults =
         new_reader(&mut rt, &[path_value, omitted, omitted, omitted]).unwrap();
     assert_eq!(read_all(&mut rt, ctor_defaults), Some("a-b\nc".to_string()));
+    close_reader(&mut rt, ctor_defaults);
 
     // Open with explicitly provided arg3 does NOT disable analyze on a reader
     // constructed without arguments.
@@ -270,6 +282,7 @@ fn reader_analyze_default_line_feed_constructor_vs_open() {
     assert_eq!(read_string(&mut rt, reader), Some("first".to_string()));
     assert_eq!(read_string(&mut rt, reader), Some("second".to_string()));
     assert_eq!(read_string(&mut rt, reader), None);
+    close_reader(&mut rt, reader);
 
     // A reader constructed with explicit arg3 stays non-analyzing after Open.
     let path_value = s(&mut rt, &path);
@@ -279,6 +292,7 @@ fn reader_analyze_default_line_feed_constructor_vs_open() {
     let other_path_value = s(&mut rt, &other_path);
     open_reader(&mut rt, custom, &[other_path_value]).unwrap();
     assert_eq!(read_all(&mut rt, custom), Some("first\r\nsecond".to_string()));
+    close_reader(&mut rt, custom);
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -354,7 +368,7 @@ fn reader_stream_reads_from_shared_current_position_at_read_time() {
 }
 
 #[test]
-fn reader_encoding_bom_cp1251_and_default_autodetect() {
+fn reader_encoding_bom_cp1251_and_strict_default_utf8() {
     let mut rt = Runtime::new();
     rt.install_standard_globals();
     let dir = temp_dir("encodings");
@@ -371,6 +385,7 @@ fn reader_encoding_bom_cp1251_and_default_autodetect() {
     ] {
         let reader = new_reader(&mut rt, &args).unwrap();
         assert_eq!(read_all(&mut rt, reader), Some("Привет".to_string()));
+        close_reader(&mut rt, reader);
     }
     for member_name in ["UTF8", "UTF8NoBOM", "ANSI"] {
         let encoding = rt.global_property("КодировкаТекста").unwrap();
@@ -393,16 +408,22 @@ fn reader_encoding_bom_cp1251_and_default_autodetect() {
     let path_value = s(&mut rt, &cp1251);
     let explicit_reader = new_reader(&mut rt, &[path_value, ansi]).unwrap();
     assert_eq!(read_all(&mut rt, explicit_reader), Some("Привет".to_string()));
+    close_reader(&mut rt, explicit_reader);
 
     let path_value = s(&mut rt, &cp1251);
     let string_ansi = s(&mut rt, "windows-1251");
     let string_reader = new_reader(&mut rt, &[path_value, string_ansi]).unwrap();
     assert_eq!(read_all(&mut rt, string_reader), Some("Привет".to_string()));
+    close_reader(&mut rt, string_reader);
 
-    // Default encoding falls back to windows-1251 when bytes are not valid UTF-8.
+    // Default encoding is strict UTF-8 (no silent windows-1251 fallback).
     let path_value = s(&mut rt, &cp1251);
     let auto_reader = new_reader(&mut rt, &[path_value]).unwrap();
-    assert_eq!(read_all(&mut rt, auto_reader), Some("Привет".to_string()));
+    let auto_text = read_all(&mut rt, auto_reader)
+        .expect("default reader returns a string for invalid UTF-8 bytes");
+    assert_ne!(auto_text, "Привет");
+    assert!(auto_text.contains('\u{FFFD}'));
+    close_reader(&mut rt, auto_reader);
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -630,6 +651,122 @@ fn writer_separator_argument_and_reader_roundtrip_defaults() {
     assert_eq!(read_string(&mut rt, reader), Some(String::new()));
     assert_eq!(read_string(&mut rt, reader), Some("789789789".to_string()));
     assert_eq!(read_string(&mut rt, reader), None);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn exclusive_reader_blocks_other_readers_until_closed() {
+    let mut rt = Runtime::new();
+    let dir = temp_dir("exclusive_readers");
+    let path = write_file(&dir, "exclusive.txt", b"1\r\n2");
+    let omitted = Value::omitted();
+
+    let path_value = s(&mut rt, &path);
+    let first = new_reader(&mut rt, &[path_value]).expect("first exclusive reader");
+    for exclusive in [omitted, Value::bool(true), Value::bool(false)] {
+        let path_value = s(&mut rt, &path);
+        assert!(
+            new_reader(
+                &mut rt,
+                &[path_value, omitted, omitted, omitted, exclusive]
+            )
+            .is_err(),
+            "exclusive reader must block another exclusive or shared reader"
+        );
+    }
+    let opened = rt.new_object("ЧтениеТекста", &[]).unwrap();
+    let path_value = s(&mut rt, &path);
+    assert!(open_reader(&mut rt, opened, &[path_value]).is_err());
+    close_reader(&mut rt, first);
+
+    for exclusive in [omitted, Value::bool(true), Value::bool(false)] {
+        let path_value = s(&mut rt, &path);
+        let reader = new_reader(
+            &mut rt,
+            &[path_value, omitted, omitted, omitted, exclusive],
+        )
+        .expect("after exclusive close all lock forms succeed");
+        close_reader(&mut rt, reader);
+    }
+    let path_value = s(&mut rt, &path);
+    let reader = new_reader(&mut rt, &[path_value]).expect("default after close");
+    close_reader(&mut rt, reader);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gc_collected_text_objects_release_stale_file_locks() {
+    let mut rt = Runtime::new();
+    let dir = temp_dir("gc_locks");
+    let reader_path = write_file(&dir, "reader.txt", b"x");
+    let path_value = s(&mut rt, &reader_path);
+    let _reader = new_reader(&mut rt, &[path_value]).expect("reader holds lock");
+    let path_value = s(&mut rt, &reader_path);
+    assert!(new_reader(&mut rt, &[path_value]).is_err(), "lock is active before GC");
+
+    rt.heap.collect(&[]);
+    let path_value = s(&mut rt, &reader_path);
+    let fresh = new_reader(&mut rt, &[path_value])
+        .expect("stale GCed reader lock must be pruned");
+    assert_eq!(read_string(&mut rt, fresh), Some("x".to_string()));
+    close_reader(&mut rt, fresh);
+
+    let writer_path = dir.join("writer.txt").to_string_lossy().to_string();
+    let path_value = s(&mut rt, &writer_path);
+    let _writer = rt
+        .new_object("ЗаписьТекста", &[path_value])
+        .expect("writer holds lock");
+    let path_value = s(&mut rt, &writer_path);
+    assert!(new_reader(&mut rt, &[path_value]).is_err(), "writer blocks before GC");
+
+    rt.heap.collect(&[]);
+    let path_value = s(&mut rt, &writer_path);
+    let reader = new_reader(&mut rt, &[path_value])
+        .expect("stale GCed writer lock must be pruned");
+    assert_eq!(read_string(&mut rt, reader), None);
+    close_reader(&mut rt, reader);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reader_large_multiline_file_and_stream_read_all_lines() {
+    let mut rt = Runtime::new();
+    rt.install_standard_globals();
+    let dir = temp_dir("large_reader");
+    let line = "0123456789".repeat(10);
+    let line_count = 4000usize;
+    let mut content = String::with_capacity((line.len() + 2) * line_count);
+    for _ in 0..line_count {
+        content.push_str(&line);
+        content.push_str("\r\n");
+    }
+
+    let path = write_file(&dir, "large.txt", content.as_bytes());
+    let path_value = s(&mut rt, &path);
+    let reader = new_reader(&mut rt, &[path_value]).expect("large file reader");
+    for index in 0..line_count {
+        assert_eq!(
+            read_string(&mut rt, reader).as_deref(),
+            Some(line.as_str()),
+            "file line {index}"
+        );
+    }
+    assert_eq!(read_string(&mut rt, reader), None);
+    close_reader(&mut rt, reader);
+
+    let stream = memory_stream_from_bytes(&mut rt, content.as_bytes(), None);
+    let stream_reader = new_reader(&mut rt, &[stream]).expect("large stream reader");
+    seek_beginning(&mut rt, stream, 0);
+    let mut read_lines = 0usize;
+    while let Some(value) = read_string(&mut rt, stream_reader) {
+        assert_eq!(value, line);
+        read_lines += 1;
+    }
+    assert_eq!(read_lines, line_count);
+    close_reader(&mut rt, stream_reader);
 
     let _ = fs::remove_dir_all(&dir);
 }

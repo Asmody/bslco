@@ -90,6 +90,29 @@ const REQUIRED_ARG_SOURCE: &str = "\
 КонецФункции
 ";
 
+const OMITTED_REQUIRED_SOURCE: &str = r#"
+Перем Результат;
+Функция Сумма(А, Б) Экспорт
+    Если А = Неопределено Тогда
+        Возврат "неопр:" + Строка(Б);
+    КонецЕсли;
+    Возврат Строка(А) + ":" + Строка(Б);
+КонецФункции
+Функция ТестПропуск() Экспорт
+    Возврат Сумма(, 5);
+КонецФункции
+Процедура ПринятьПоСсылке(А, Б) Экспорт
+    Если А = Неопределено Тогда
+        А = 7;
+    КонецЕсли;
+    Результат = Строка(А) + ":" + Строка(Б);
+КонецПроцедуры
+Функция ТестПоСсылке() Экспорт
+    ПринятьПоСсылке(, 5);
+    Возврат Результат;
+КонецФункции
+"#;
+
 const CAUGHT_DIVISION_SOURCE: &str = "\
 Функция ТестДеление() Экспорт
     Попытка
@@ -479,6 +502,19 @@ fn missing_required_and_extra_arguments_raise_bsl_exceptions() {
     )
     .expect("an omitted argument slot is supplied as Undefined");
     assert_eq!(omitted_required.tag(), ValueTag::Undefined);
+}
+
+#[test]
+fn omitted_required_argument_slots_source_level_and_byref_work() {
+    let files = [("main.os", OMITTED_REQUIRED_SOURCE)];
+    assert_eq!(
+        run_export_text(&files, "main", "ТестПропуск", vec![]).unwrap(),
+        "неопр:5"
+    );
+    assert_eq!(
+        run_export_text(&files, "main", "ТестПоСсылке", vec![]).unwrap(),
+        "7:5"
+    );
 }
 
 #[test]

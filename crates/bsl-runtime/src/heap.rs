@@ -79,7 +79,7 @@ pub struct TextWriterState {
     pub encoding: TextEncoding,
     pub line_delimiter: String,
     pub eol_replacement: String,
-    pub lock_owner: Option<u64>,
+    pub lock_owner: Option<ObjId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -138,7 +138,7 @@ pub struct TextReaderState {
     pub eol_delimiter_explicit: bool,
     pub analyze_default_line_feed: bool,
     pub closed: bool,
-    pub lock_owner: Option<u64>,
+    pub lock_owner: Option<ObjId>,
     pub content: Option<Vec<u16>>,
     pub cursor: usize,
 }
