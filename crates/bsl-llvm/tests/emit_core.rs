@@ -10,8 +10,8 @@ use bsl_ir::{
 };
 use bsl_llvm::{emit_program_core, find_clang, AotTarget, LlvmError, LlvmProgram};
 use bsl_semantics::{
-    bind_graph, bind_module, ContextRegistry, ExportId, GlobalFunctionId, GlobalPropertyId,
-    LinkedProgram, ModuleExports, ModuleLoader, ParamInfo,
+    bind_graph, bind_module, ContextRegistry, ExportId, GlobalFunctionId, LinkedProgram,
+    ModuleExports, ModuleLoader, ParamInfo,
 };
 use bsl_syntax::{parse_module, BinaryOp, SourceId, SourceText, Span, UnaryOp};
 
@@ -1293,15 +1293,6 @@ fn unsupported_air_instructions_are_rejected_deterministically() {
             1,
         ),
         (
-            "GlobalProperty",
-            AirInstr::GlobalProperty {
-                dest: 0,
-                id: GlobalPropertyId(0),
-                name: "С".to_string(),
-            },
-            1,
-        ),
-        (
             "ModuleRef",
             AirInstr::ModuleRef {
                 dest: 0,
@@ -1321,58 +1312,11 @@ fn unsupported_air_instructions_are_rejected_deterministically() {
             1,
         ),
         (
-            "MemberGet",
-            AirInstr::MemberGet {
-                dest: 0,
-                object: 1,
-                name: "П".to_string(),
-            },
-            2,
-        ),
-        (
-            "MemberSet",
-            AirInstr::MemberSet {
-                object: 0,
-                name: "П".to_string(),
-                value: 1,
-            },
-            2,
-        ),
-        (
-            "IndexGet",
-            AirInstr::IndexGet {
-                dest: 0,
-                object: 1,
-                index: 2,
-            },
-            3,
-        ),
-        (
-            "IndexSet",
-            AirInstr::IndexSet {
-                object: 0,
-                index: 1,
-                value: 2,
-            },
-            3,
-        ),
-        (
-            "Call(dynamic)",
-            AirInstr::Call {
-                dest: Some(0),
-                target: AirCallTarget::Dynamic(1),
-                args: Vec::new(),
-            },
-            2,
-        ),
-        (
-            "New",
+            "New(Dynamic)",
             AirInstr::New {
                 dest: 0,
-                type_ref: AirNewType::Unresolved {
-                    name: "Массив".to_string(),
-                },
-                args: vec![1],
+                type_ref: AirNewType::Dynamic(0),
+                args: Vec::new(),
             },
             2,
         ),
@@ -1393,27 +1337,9 @@ fn unsupported_air_instructions_are_rejected_deterministically() {
             },
             2,
         ),
-        (
-            "IteratorCreate",
-            AirInstr::IteratorCreate {
-                dest: 0,
-                collection: 1,
-            },
-            2,
-        ),
-        (
-            "IteratorNext",
-            AirInstr::IteratorNext {
-                value_dest: 0,
-                done_dest: 1,
-                iterator: 2,
-            },
-            3,
-        ),
-        ("IteratorClose", AirInstr::IteratorClose { iterator: 0 }, 1),
     ];
     for (label, instr, value_count) in cases {
-        let expected_name = label.trim_end_matches("(dynamic)");
+        let expected_name = label.split('(').next().unwrap();
         let first = emit_handcrafted(module_with_instr(instr.clone(), value_count));
         let second = emit_handcrafted(module_with_instr(instr, value_count));
         match first {
@@ -1489,6 +1415,55 @@ fn invalid_program_inputs_are_rejected() {
 // ---------------------------------------------------------------------------
 // Clang syntax/compile checks (skip cleanly when clang is unavailable)
 // ---------------------------------------------------------------------------
+
+#[test]
+fn by_value_param_prologue_path_is_emitted_and_compiles_with_clang() {
+    let program = emit_with_target(
+        "Функция Ф(Знач А, Знач Б = 2)\n\
+             Возврат А + Б;\n\
+         КонецФункции",
+        AotTarget::host(),
+    );
+    let ir = &program.modules[0].ir;
+    let function = extract_function(ir, "bsl_fn_m0_f1");
+    assert!(function.contains("bsl.bind.0.refget"), "{function}");
+    assert!(function.contains("bsl.bind.1.refget"), "{function}");
+    assert!(
+        function.contains("call i32 @bsl_ref_get(ptr %rt, ptr "),
+        "{function}"
+    );
+
+    let Some(clang) = find_clang() else {
+        eprintln!("skipping by_value clang test: clang not found");
+        return;
+    };
+    let mut dir: PathBuf = std::env::temp_dir();
+    dir.push(format!(
+        "bslc_m4a_task4_by_value_clang_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let ll = dir.join(&program.modules[0].file);
+    let obj = ll.with_extension("o");
+    fs::write(&ll, ir).unwrap();
+    let output = Command::new(&clang)
+        .arg("-c")
+        .arg(&ll)
+        .arg("-o")
+        .arg(&obj)
+        .output()
+        .unwrap_or_else(|error| panic!("failed to run clang: {error}"));
+    if !output.status.success() {
+        panic!(
+            "clang rejected by_value IR:\nstdout: {}\nstderr: {}\n--- IR ---\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+            ir
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
 
 #[test]
 fn clang_compiles_emitted_ir() {

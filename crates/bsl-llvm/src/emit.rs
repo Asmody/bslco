@@ -11,10 +11,13 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::fmt::Write as _;
 
+use bsl_abi::helpers::{
+    ENSURE_MODULE, RT_FLUSH_OUTPUT, RT_FREE, RT_NEW, RT_PRINT_EXCEPTION, RT_REGISTER_MODULE,
+};
 use bsl_abi::{AbiType, AotBinaryOp, AotUnaryOp, HelperSpec, HELPERS};
 use bsl_ir::{
-    AirBlock, AirCallTarget, AirConst, AirFunction, AirInstr, AirModule, AirOp, AirTerminator,
-    BlockId, FuncId, GlobalId, SlotRef, ValueId,
+    AirBlock, AirCallTarget, AirConst, AirFunction, AirInstr, AirModule, AirNewType, AirOp,
+    AirTerminator, BlockId, FuncId, GlobalId, SlotRef, ValueId,
 };
 use bsl_semantics::{ExportId, ExportKind, LinkedProgram, ModuleId, SymbolId};
 use bsl_syntax::{BinaryOp, UnaryOp};
@@ -95,6 +98,11 @@ pub struct LlvmSymbol {
 pub struct LlvmProgram {
     pub target: AotTarget,
     pub modules: Vec<LlvmModule>,
+    /// Textual LLVM IR for the generated `main.ll` entry point: creates the
+    /// runtime, registers module entries, ensures modules `0..N` in order,
+    /// flushes output, prints uncaught exceptions/internal errors, frees the
+    /// runtime and returns exit code 0/1/2.
+    pub main_ir: String,
     pub symbols: Vec<LlvmSymbol>,
 }
 
@@ -141,16 +149,24 @@ pub fn emit_program_core(
 
     let index = ProgramIndex::new(program, modules);
     let mut emitted_modules = Vec::with_capacity(modules.len());
-    let mut symbols = Vec::new();
     for (module_index, module) in modules.iter().enumerate() {
         let module_id = module_index as ModuleId;
         let emitted = emit_module(program, modules, &index, module_id, module, target)?;
-        emitted_modules.push(emitted.module);
+        emitted_modules.push(emitted);
+    }
+    let modules_meta: Vec<LlvmModule> = emitted_modules
+        .iter()
+        .map(|emitted| emitted.module.clone())
+        .collect();
+    let main_ir = emit_main_ir(target, modules, &modules_meta)?;
+    let mut symbols = Vec::new();
+    for emitted in emitted_modules {
         symbols.extend(emitted.symbols);
     }
     Ok(LlvmProgram {
         target,
-        modules: emitted_modules,
+        modules: modules_meta,
+        main_ir,
         symbols,
     })
 }
@@ -241,22 +257,32 @@ impl ProgramIndex {
                 "imported call references module id {module_id} out of range"
             )));
         };
+        let export_info = program
+            .module_exports(module_id)
+            .and_then(|exports| {
+                exports
+                    .exports
+                    .iter()
+                    .find(|item| item.id == export && item.module == module_id)
+            })
+            .ok_or_else(|| {
+                LlvmError::InvalidProgram(format!(
+                    "module '{}' has no export id {} for imported function '{}'",
+                    module.name, export.0, name
+                ))
+            })?;
+        if export_info.kind != ExportKind::Method {
+            return Err(LlvmError::InvalidProgram(format!(
+                "module '{}' export '{}' (id {}) referenced as function '{}' is not a method export",
+                module.name, export_info.name, export.0, name
+            )));
+        }
         if let Some(&func_id) = self.export_functions.get(&(module_id, export)) {
             return Ok(func_id);
         }
-        let export_name = program
-            .module_exports(module_id)
-            .and_then(|exports| exports.exports.iter().find(|item| item.id == export))
-            .map(|item| item.name.as_str())
-            .unwrap_or(name);
-        if let Some(function) = module.functions.iter().find(|function| {
-            function.symbol.is_some() && function.name.eq_ignore_ascii_case(export_name)
-        }) {
-            return Ok(function.id);
-        }
         Err(LlvmError::InvalidProgram(format!(
-            "module '{}' export '{}' (id {}, symbol {}) does not resolve to a function",
-            module.name, export_name, export.0, name
+            "module '{}' export '{}' (id {}, referenced as '{}') does not resolve to a function",
+            module.name, export_info.name, export.0, name
         )))
     }
 
@@ -273,24 +299,32 @@ impl ProgramIndex {
                 "imported variable references module id {module_id} out of range"
             )));
         };
+        let export_info = program
+            .module_exports(module_id)
+            .and_then(|exports| {
+                exports
+                    .exports
+                    .iter()
+                    .find(|item| item.id == export && item.module == module_id)
+            })
+            .ok_or_else(|| {
+                LlvmError::InvalidProgram(format!(
+                    "module '{}' has no export id {} for imported variable '{}'",
+                    module.name, export.0, name
+                ))
+            })?;
+        if export_info.kind != ExportKind::Var {
+            return Err(LlvmError::InvalidProgram(format!(
+                "module '{}' export '{}' (id {}) referenced as variable '{}' is not a variable export",
+                module.name, export_info.name, export.0, name
+            )));
+        }
         if let Some(&global_id) = self.export_globals.get(&(module_id, export)) {
             return Ok(global_id);
         }
-        let export_name = program
-            .module_exports(module_id)
-            .and_then(|exports| exports.exports.iter().find(|item| item.id == export))
-            .map(|item| item.name.as_str())
-            .unwrap_or(name);
-        if let Some(global_id) = module
-            .globals
-            .iter()
-            .position(|global| global.export && global.name.eq_ignore_ascii_case(export_name))
-        {
-            return Ok(global_id as GlobalId);
-        }
         Err(LlvmError::InvalidProgram(format!(
-            "module '{}' export '{}' (id {}, symbol {}) does not resolve to a global",
-            module.name, export_name, export.0, name
+            "module '{}' export '{}' (id {}, referenced as '{}') does not resolve to a global",
+            module.name, export_info.name, export.0, name
         )))
     }
 }
@@ -384,6 +418,127 @@ fn helper_declaration(spec: &HelperSpec) -> String {
         spec.name,
         params.join(", ")
     )
+}
+
+fn emit_main_ir(
+    target: AotTarget,
+    modules: &[AirModule],
+    emitted_modules: &[LlvmModule],
+) -> Result<String, LlvmError> {
+    let mut entries: Vec<(String, usize)> = Vec::with_capacity(emitted_modules.len());
+    for (module_index, meta) in emitted_modules.iter().enumerate() {
+        let module_id = module_index as ModuleId;
+        let symbol = match &meta.entry_symbol {
+            Some(symbol) => symbol.clone(),
+            None => modules
+                .get(module_index)
+                .and_then(|module| module.functions.first())
+                .map(|function| function_symbol(module_id, function.id))
+                .ok_or_else(|| {
+                    LlvmError::InvalidProgram(format!(
+                        "module '{}' (id {module_id}) has no entry function named '$entry'",
+                        meta.name
+                    ))
+                })?,
+        };
+        entries.push((symbol, meta.global_count));
+    }
+
+    let mut ir = String::new();
+    writeln!(ir, "; bsl-llvm M4a generated main").unwrap();
+    writeln!(ir, "source_filename = \"main\"").unwrap();
+    writeln!(ir, "target triple = \"{}\"", target.triple()).unwrap();
+    writeln!(ir).unwrap();
+    writeln!(ir, "; runtime helpers (bsl-abi manifest)").unwrap();
+    for spec in [
+        &RT_NEW,
+        &RT_FREE,
+        &RT_REGISTER_MODULE,
+        &ENSURE_MODULE,
+        &RT_FLUSH_OUTPUT,
+        &RT_PRINT_EXCEPTION,
+    ] {
+        writeln!(ir, "{}", helper_declaration(spec)).unwrap();
+    }
+    if !entries.is_empty() {
+        writeln!(ir).unwrap();
+        writeln!(ir, "; module entry functions").unwrap();
+        for (symbol, _) in &entries {
+            writeln!(ir, "declare i32 @{symbol}(ptr, ptr, i32, ptr)").unwrap();
+        }
+    }
+    writeln!(ir).unwrap();
+    writeln!(ir, "define i32 @main() {{").unwrap();
+    let after_new = if entries.is_empty() {
+        "main.success".to_string()
+    } else {
+        "main.register.0".to_string()
+    };
+    writeln!(ir, "entry:").unwrap();
+    writeln!(ir, "  %rt = call ptr @bsl_rt_new(i32 {})", entries.len()).unwrap();
+    writeln!(ir, "  %rt.null = icmp eq ptr %rt, null").unwrap();
+    writeln!(
+        ir,
+        "  br i1 %rt.null, label %main.no_rt, label %{after_new}"
+    )
+    .unwrap();
+
+    for (index, (entry, global_count)) in entries.iter().enumerate() {
+        let next = if index + 1 < entries.len() {
+            format!("main.register.{}", index + 1)
+        } else {
+            "main.ensure.0".to_string()
+        };
+        writeln!(ir, "main.register.{index}:").unwrap();
+        writeln!(
+            ir,
+            "  %st.reg.{index} = call i32 @bsl_rt_register_module(ptr %rt, i32 {index}, i32 {global_count}, ptr @{entry})"
+        )
+        .unwrap();
+        writeln!(
+            ir,
+            "  switch i32 %st.reg.{index}, label %main.exit.internal [ i32 0, label %{next} ]"
+        )
+        .unwrap();
+    }
+
+    for index in 0..entries.len() {
+        let next = if index + 1 < entries.len() {
+            format!("main.ensure.{}", index + 1)
+        } else {
+            "main.success".to_string()
+        };
+        writeln!(ir, "main.ensure.{index}:").unwrap();
+        writeln!(
+            ir,
+            "  %st.ensure.{index} = call i32 @bsl_ensure_module(ptr %rt, i32 {index})"
+        )
+        .unwrap();
+        writeln!(
+            ir,
+            "  switch i32 %st.ensure.{index}, label %main.exit.internal [ i32 0, label %{next} i32 1, label %main.exit.bsl ]"
+        )
+        .unwrap();
+    }
+
+    writeln!(ir, "main.success:").unwrap();
+    writeln!(ir, "  call void @bsl_rt_flush_output(ptr %rt)").unwrap();
+    writeln!(ir, "  call void @bsl_rt_free(ptr %rt)").unwrap();
+    writeln!(ir, "  ret i32 0").unwrap();
+    writeln!(ir, "main.no_rt:").unwrap();
+    writeln!(ir, "  ret i32 2").unwrap();
+    writeln!(ir, "main.exit.bsl:").unwrap();
+    writeln!(ir, "  call void @bsl_rt_print_exception(ptr %rt)").unwrap();
+    writeln!(ir, "  call void @bsl_rt_flush_output(ptr %rt)").unwrap();
+    writeln!(ir, "  call void @bsl_rt_free(ptr %rt)").unwrap();
+    writeln!(ir, "  ret i32 1").unwrap();
+    writeln!(ir, "main.exit.internal:").unwrap();
+    writeln!(ir, "  call void @bsl_rt_print_exception(ptr %rt)").unwrap();
+    writeln!(ir, "  call void @bsl_rt_flush_output(ptr %rt)").unwrap();
+    writeln!(ir, "  call void @bsl_rt_free(ptr %rt)").unwrap();
+    writeln!(ir, "  ret i32 2").unwrap();
+    writeln!(ir, "}}").unwrap();
+    Ok(ir)
 }
 
 fn sanitize_file_component(name: &str) -> String {
@@ -516,11 +671,30 @@ fn scan_module(
                     | AirInstr::Unary { .. }
                     | AirInstr::Binary { .. }
                     | AirInstr::ImportedVar { .. }
+                    | AirInstr::IndexGet { .. }
+                    | AirInstr::IndexSet { .. }
+                    | AirInstr::IteratorCreate { .. }
+                    | AirInstr::IteratorNext { .. }
+                    | AirInstr::IteratorClose { .. }
                     | AirInstr::CatchException { .. }
                     | AirInstr::EndTry => {}
-                    AirInstr::RefMakeMember { name, .. } => {
+                    AirInstr::RefMakeMember { name, .. }
+                    | AirInstr::MemberGet { name, .. }
+                    | AirInstr::MemberSet { name, .. }
+                    | AirInstr::GlobalProperty { name, .. } => {
                         strings.intern(name);
                     }
+                    AirInstr::New { type_ref, .. } => match type_ref {
+                        AirNewType::Resolved { name, .. } | AirNewType::Unresolved { name } => {
+                            strings.intern(name);
+                        }
+                        AirNewType::Dynamic(_) => {
+                            return Err(LlvmError::Unsupported(format!(
+                                "unsupported AIR instruction New(Dynamic) in module '{}' function '{}' block {} op {}",
+                                module.name, function.name, block.id, op_index
+                            )));
+                        }
+                    },
                     AirInstr::Call { target, .. } => match target {
                         AirCallTarget::Method { .. } => {}
                         AirCallTarget::Imported {
@@ -545,28 +719,15 @@ fn scan_module(
                         AirCallTarget::Global { name, .. } => {
                             strings.intern(name);
                         }
-                        AirCallTarget::Dynamic(_) => {
-                            return Err(unsupported_instruction(
-                                module, function, block.id, op_index, &op.instr,
-                            ));
-                        }
+                        AirCallTarget::Dynamic(_) => {}
                     },
                     AirInstr::MethodRef { .. }
                     | AirInstr::GlobalFunctionRef { .. }
-                    | AirInstr::GlobalProperty { .. }
                     | AirInstr::ModuleRef { .. }
                     | AirInstr::ImportedMethodRef { .. }
-                    | AirInstr::MemberGet { .. }
-                    | AirInstr::MemberSet { .. }
-                    | AirInstr::IndexGet { .. }
-                    | AirInstr::IndexSet { .. }
-                    | AirInstr::New { .. }
                     | AirInstr::Execute { .. }
                     | AirInstr::AddHandler { .. }
-                    | AirInstr::RemoveHandler { .. }
-                    | AirInstr::IteratorCreate { .. }
-                    | AirInstr::IteratorNext { .. }
-                    | AirInstr::IteratorClose { .. } => {
+                    | AirInstr::RemoveHandler { .. } => {
                         return Err(unsupported_instruction(
                             module, function, block.id, op_index, &op.instr,
                         ));
@@ -725,8 +886,20 @@ fn plan_function(function: &AirFunction) -> FunctionPlan {
                             plan.needs_scratch = true;
                         }
                     }
-                    AirCallTarget::Dynamic(_) => {}
+                    AirCallTarget::Dynamic(_) => {
+                        if !args.is_empty() {
+                            plan.arg_buffer_lens.push(args.len());
+                        }
+                        if dest.is_none() {
+                            plan.needs_scratch = true;
+                        }
+                    }
                 },
+                AirInstr::New { args, .. } => {
+                    if !args.is_empty() {
+                        plan.arg_buffer_lens.push(args.len());
+                    }
+                }
                 _ => {}
             }
         }
@@ -1280,6 +1453,153 @@ impl<'a> FunctionEmitter<'a> {
                     true,
                 );
             }
+            AirInstr::MemberGet { dest, object, name } => {
+                let dest_ptr = self.value_ptr(*dest);
+                let object_ptr = self.value_ptr(*object);
+                let symbol = self.strings.symbol(name);
+                self.emit_status_invoke(
+                    "@bsl_member_get",
+                    &format!(
+                        "ptr %rt, ptr {object_ptr}, ptr @{symbol}, i32 {}, ptr {dest_ptr}",
+                        name.len()
+                    ),
+                    unwind,
+                    true,
+                );
+            }
+            AirInstr::MemberSet {
+                object,
+                name,
+                value,
+            } => {
+                let object_ptr = self.value_ptr(*object);
+                let value_ptr = self.value_ptr(*value);
+                let symbol = self.strings.symbol(name);
+                self.emit_status_invoke(
+                    "@bsl_member_set",
+                    &format!(
+                        "ptr %rt, ptr {object_ptr}, ptr @{symbol}, i32 {}, ptr {value_ptr}",
+                        name.len()
+                    ),
+                    unwind,
+                    true,
+                );
+            }
+            AirInstr::IndexGet {
+                dest,
+                object,
+                index,
+            } => {
+                let dest_ptr = self.value_ptr(*dest);
+                let object_ptr = self.value_ptr(*object);
+                let index_ptr = self.value_ptr(*index);
+                self.emit_status_invoke(
+                    "@bsl_index_get",
+                    &format!("ptr %rt, ptr {object_ptr}, ptr {index_ptr}, ptr {dest_ptr}"),
+                    unwind,
+                    true,
+                );
+            }
+            AirInstr::IndexSet {
+                object,
+                index,
+                value,
+            } => {
+                let object_ptr = self.value_ptr(*object);
+                let index_ptr = self.value_ptr(*index);
+                let value_ptr = self.value_ptr(*value);
+                self.emit_status_invoke(
+                    "@bsl_index_set",
+                    &format!("ptr %rt, ptr {object_ptr}, ptr {index_ptr}, ptr {value_ptr}"),
+                    unwind,
+                    true,
+                );
+            }
+            AirInstr::GlobalProperty { dest, name, .. } => {
+                let dest_ptr = self.value_ptr(*dest);
+                let symbol = self.strings.symbol(name);
+                self.emit_status_invoke(
+                    "@bsl_global_property",
+                    &format!("ptr %rt, ptr @{symbol}, i32 {}, ptr {dest_ptr}", name.len()),
+                    unwind,
+                    true,
+                );
+            }
+            AirInstr::New {
+                dest,
+                type_ref,
+                args,
+            } => {
+                let type_name = match type_ref {
+                    AirNewType::Resolved { name, .. } | AirNewType::Unresolved { name } => name,
+                    AirNewType::Dynamic(_) => {
+                        return Err(LlvmError::Unsupported(format!(
+                            "unsupported AIR instruction New(Dynamic) in module '{}' function '{}'",
+                            self.module.name, self.function.name
+                        )));
+                    }
+                };
+                let buffer = if args.is_empty() {
+                    None
+                } else {
+                    Some(self.consume_arg_buffer())
+                };
+                if let Some(buffer) = &buffer {
+                    self.copy_call_args(buffer, args);
+                }
+                let args_ptr = buffer
+                    .as_ref()
+                    .map(|buffer| format!("ptr %{buffer}"))
+                    .unwrap_or_else(|| "ptr null".to_string());
+                let symbol = self.strings.symbol(type_name);
+                let dest_ptr = self.value_ptr(*dest);
+                self.emit_status_invoke(
+                    "@bsl_new",
+                    &format!(
+                        "ptr %rt, ptr @{symbol}, i32 {}, {args_ptr}, i32 {}, ptr {dest_ptr}",
+                        type_name.len(),
+                        args.len()
+                    ),
+                    unwind,
+                    true,
+                );
+            }
+            AirInstr::IteratorCreate { dest, collection } => {
+                let dest_ptr = self.value_ptr(*dest);
+                let collection_ptr = self.value_ptr(*collection);
+                self.emit_status_invoke(
+                    "@bsl_iterator_create",
+                    &format!("ptr %rt, ptr {collection_ptr}, ptr {dest_ptr}"),
+                    unwind,
+                    true,
+                );
+            }
+            AirInstr::IteratorNext {
+                value_dest,
+                done_dest,
+                iterator,
+            } => {
+                let value_dest_ptr = self.value_ptr(*value_dest);
+                let done_dest_ptr = self.value_ptr(*done_dest);
+                let iterator_ptr = self.value_ptr(*iterator);
+                self.emit_status_invoke(
+                    "@bsl_iterator_next",
+                    &format!(
+                        "ptr %rt, ptr {iterator_ptr}, ptr {value_dest_ptr}, ptr {done_dest_ptr}"
+                    ),
+                    unwind,
+                    true,
+                );
+            }
+            AirInstr::IteratorClose { iterator } => {
+                let iterator_ptr = self.value_ptr(*iterator);
+                self.emit_status_invoke(
+                    "@bsl_iterator_close",
+                    &format!("ptr %rt, ptr {iterator_ptr}"),
+                    unwind,
+                    true,
+                );
+            }
             AirInstr::ImportedVar {
                 dest,
                 module,
@@ -1472,11 +1792,28 @@ impl<'a> FunctionEmitter<'a> {
                     true,
                 );
             }
-            AirCallTarget::Dynamic(_) => {
-                return Err(LlvmError::Unsupported(format!(
-                    "unsupported AIR instruction Call(Dynamic) in module '{}' function '{}'",
-                    self.module.name, self.function.name
-                )));
+            AirCallTarget::Dynamic(callee) => {
+                let callee_ptr = self.value_ptr(*callee);
+                if let Some(buffer) = &buffer {
+                    self.copy_call_args(buffer, args);
+                }
+                let args_ptr = buffer
+                    .as_ref()
+                    .map(|buffer| format!("ptr %{buffer}"))
+                    .unwrap_or_else(|| "ptr null".to_string());
+                let out_ptr = match dest {
+                    Some(dest) => format!("ptr {}", self.value_ptr(dest)),
+                    None => "ptr %bsl.scratch".to_string(),
+                };
+                self.emit_status_invoke(
+                    "@bsl_call_dynamic",
+                    &format!(
+                        "ptr %rt, ptr {callee_ptr}, {args_ptr}, i32 {}, {out_ptr}",
+                        args.len()
+                    ),
+                    unwind,
+                    true,
+                );
             }
         }
         Ok(())

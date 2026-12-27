@@ -1,9 +1,11 @@
-//! LLVM AOT backend scaffolding for the clean-room BSL compiler.
+//! LLVM AOT backend for the clean-room BSL compiler.
 //!
-//! Task 3 provides deterministic opaque-pointer textual LLVM emission for the
-//! core AIR subset (values, slots, references, control flow, static/imported
-//! calls, globals, frames, safepoints and status-based exceptions). Advanced
-//! AIR operations and the generated `main` IR are added by later tasks.
+//! The emitter produces deterministic opaque-pointer textual LLVM IR for the
+//! M4a AIR subset (values, slots, references, control flow, static/imported/
+//! dynamic calls, globals, advanced member/index/new/iterator operations,
+//! frames, safepoints and status-based exceptions) plus a generated `main.ll`
+//! lifecycle entry point. Build/link pipeline and CLI integration are added by
+//! later tasks.
 
 pub mod emit;
 pub mod toolchain;
