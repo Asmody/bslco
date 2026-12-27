@@ -99,7 +99,7 @@ impl AirModule {
                             check_value(*value, function, &mut errors);
                         }
                     }
-                    AirTerminator::Raise { value, unwind } => {
+                    AirTerminator::Raise { value, unwind, span: _ } => {
                         if let Some(value) = value {
                             check_value(*value, function, &mut errors);
                         }

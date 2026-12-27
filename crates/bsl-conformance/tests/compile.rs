@@ -245,6 +245,7 @@ fn standard_registry_covers_m3_matrix() {
         ("СовпадениеРегулярногоВыражения", &[]),
         ("КоллекцияГруппРегулярногоВыражения", &[]),
         ("ГруппаРегулярногоВыражения", &[]),
+        ("ИнформацияОбОшибке", &[]),
     ];
     for (name, aliases) in types.iter().copied() {
         for candidate in std::iter::once(name).chain(aliases.iter().copied()) {
@@ -288,6 +289,7 @@ fn standard_registry_covers_m3_matrix() {
         ("ЗаполнитьЗначенияСвойств", &[], 2, 2),
         ("ОписаниеОшибки", &[], 0, 0),
         ("ИнформацияОбОшибке", &[], 0, 0),
+        ("КраткоеПредставлениеОшибки", &[], 1, 0),
         ("ПобитовоеИ", &[], 2, 0),
         ("ПобитовоеИНе", &[], 2, 0),
         ("ПобитовоеИли", &[], 2, 0),
@@ -617,8 +619,34 @@ fn compile_file_air_shares_pipeline_with_compile_file() {
         .map(|module| encode_module(module).expect("encode optimized AIR module"))
         .collect();
     let rebuilt = VmProgram::from_linked(&linked, bytecodes).expect("VmProgram::from_linked");
-    assert_eq!(rebuilt.modules, program.modules);
+    assert_eq!(rebuilt.modules.len(), program.modules.len());
+    for (index, (rebuilt_module, compiled_module)) in
+        rebuilt.modules.iter().zip(program.modules.iter()).enumerate()
+    {
+        assert_eq!(rebuilt_module.name, compiled_module.name, "module {index}");
+        assert_eq!(rebuilt_module.bytecode, compiled_module.bytecode, "module {index}");
+        assert_eq!(rebuilt_module.exports, compiled_module.exports, "module {index}");
+        assert_eq!(
+            rebuilt_module.symbol_functions, compiled_module.symbol_functions,
+            "module {index}"
+        );
+        assert_eq!(
+            rebuilt_module.global_symbols, compiled_module.global_symbols,
+            "module {index}"
+        );
+        assert_eq!(
+            rebuilt_module.module_objects, compiled_module.module_objects,
+            "module {index}"
+        );
+        assert!(compiled_module.source_text.is_some(), "module {index} retains source text");
+    }
     assert_eq!(rebuilt.module_paths.len(), program.module_paths.len());
+    for (index, source) in program.modules.iter().enumerate() {
+        assert!(
+            source.source_text.as_deref().is_some_and(|text| !text.is_empty()),
+            "module {index} source text"
+        );
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -648,5 +676,42 @@ fn compile_file_air_reports_same_diagnostics_as_compile_file() {
         .map(|d| (d.code, d.message.as_str()))
         .collect();
     assert_eq!(air_pairs, program_pairs);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn compile_file_air_with_sources_returns_aligned_sources_and_paths() {
+    use bsl_conformance::{compile_file_air_with_paths, compile_file_air_with_sources};
+
+    let dir = temp_dir("air_sources");
+    write_script(
+        &dir,
+        "lib.os",
+        "Перем Значение Экспорт;\nЗначение = 1;\n",
+    );
+    let main_path = write_script(
+        &dir,
+        "main.os",
+        "#Использовать lib\nПерем З;\nЗ = lib.Значение;\n",
+    );
+    let (linked, modules, paths, entry_module, sources) =
+        compile_file_air_with_sources(&main_path).expect("compile_file_air_with_sources");
+    assert_eq!(modules.len(), linked.modules.len());
+    assert_eq!(paths.len(), modules.len());
+    assert_eq!(sources.len(), modules.len());
+    assert_eq!(entry_module, 1, "imports load before the entry module");
+    assert!(sources[0]
+        .as_deref()
+        .is_some_and(|source| source.contains("Значение Экспорт")));
+    assert!(sources[1]
+        .as_deref()
+        .is_some_and(|source| source.contains("lib.Значение")));
+
+    let (plain_linked, plain_modules, plain_paths, plain_entry) =
+        compile_file_air_with_paths(&main_path).expect("compile_file_air_with_paths");
+    assert_eq!(plain_linked.modules.len(), linked.modules.len());
+    assert_eq!(plain_modules.len(), modules.len());
+    assert_eq!(plain_paths, paths);
+    assert_eq!(plain_entry, entry_module);
     let _ = fs::remove_dir_all(&dir);
 }

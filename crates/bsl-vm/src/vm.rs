@@ -6,9 +6,9 @@ use bsl_ir::{
     Pc, SlotRef,
 };
 use bsl_runtime::{
-    decode_string_literal, decode_utf16, parse_date_literal, parse_number_literal, value_to_string,
-    BinOp, CallableValue, DateLiteral, HeapObject, NumberLiteral, ObjId, Runtime, RuntimeError,
-    UnOp, Value, ValueTag,
+    decode_string_literal, decode_utf16, error_info, parse_date_literal, parse_number_literal,
+    value_to_string, BinOp, CallableValue, DateLiteral, ErrorLocation, HeapObject, NumberLiteral,
+    ObjId, Runtime, RuntimeError, UnOp, Value, ValueTag,
 };
 use bsl_semantics::{ContextRegistry, ExportId, ModuleId, SymbolId};
 use bsl_syntax::{BinaryOp, UnaryOp};
@@ -923,7 +923,18 @@ impl Vm {
             }
             BytecodeInstr::Raise { value } => {
                 let thrown = match value {
-                    Some(reg) => self.frames[frame_index].regs[reg as usize],
+                    Some(reg) => {
+                        let raw = self.frames[frame_index].regs[reg as usize];
+                        let (module, func_id) = {
+                            let frame = &self.frames[frame_index];
+                            (frame.module, frame.func_id)
+                        };
+                        let location = self.raise_location(module, func_id, pc);
+                        match error_info::prepare_raise(&mut self.runtime, raw, location) {
+                            Ok(value) => value,
+                            Err(error) => return Err(self.runtime_step_error(error)),
+                        }
+                    }
                     None => {
                         let frame = &mut self.frames[frame_index];
                         let mut value = frame.pending_exception.take();
@@ -1903,12 +1914,24 @@ impl Vm {
         let lower = name.to_lowercase();
         match lower.as_str() {
             "описаниеошибки" => {
-                let description = self.current_error_description(frame_index);
+                let description = match self.current_error_value(frame_index) {
+                    Some(value) => error_info::rich_description(&self.runtime.heap, value),
+                    None => String::new(),
+                };
                 Ok(self.runtime.alloc_string(&description))
             }
             "информацияобошибке" => {
-                let description = self.current_error_description(frame_index);
-                Ok(self.runtime.alloc_error_info(&description))
+                let value = self.current_error_value(frame_index);
+                match value {
+                    Some(value) if error_info::is_error_info(&self.runtime.heap, value) => {
+                        Ok(value)
+                    }
+                    Some(value) => {
+                        let description = error_info::short_description(&self.runtime.heap, value);
+                        Ok(self.runtime.alloc_error_info(&description))
+                    }
+                    None => Ok(self.runtime.alloc_error_info("")),
+                }
             }
             "строка" => {
                 if args.len() == 1 {
@@ -1924,7 +1947,7 @@ impl Vm {
             "загрузитьсценарийизстроки" => self.call_load_script_source(name, args),
             "текущийсценарий" => self.call_current_script(frame_index, name, args),
             "объединитьпути" => self.call_join_paths(name, args),
-            "подробноепредставлениеошибки" => {
+            "подробноепредставлениеошибки" | "краткоепредставлениеошибки" => {
                 self.expect_arg_count(name, args, 1)?;
                 self.runtime_call_builtin(name, args)
             }
@@ -2524,18 +2547,31 @@ impl Vm {
         roots
     }
 
-    pub(crate) fn current_error_description(&self, frame_index: usize) -> String {
-        let exception = self.frames.get(frame_index).and_then(|frame| {
+    pub(crate) fn current_error_value(&self, frame_index: usize) -> Option<Value> {
+        self.frames.get(frame_index).and_then(|frame| {
             frame
                 .caught_stack
                 .last()
                 .copied()
                 .or(frame.pending_exception)
-        });
-        match exception {
-            Some(value) => value_to_string(&self.runtime.heap, value).unwrap_or_default(),
-            None => String::new(),
-        }
+        })
+    }
+
+    fn raise_location(&self, module: ModuleId, func_id: FuncId, pc: Pc) -> Option<ErrorLocation> {
+        let vm_module = self.program.module(module)?;
+        let source = vm_module.source_text.as_deref()?;
+        let span = vm_module
+            .bytecode
+            .functions
+            .get(func_id as usize)?
+            .ops
+            .get(pc as usize)?
+            .span;
+        Some(error_info::location_from_source(
+            &vm_module.name,
+            source,
+            span.start,
+        ))
     }
 }
 

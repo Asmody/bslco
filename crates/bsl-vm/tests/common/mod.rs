@@ -27,7 +27,9 @@ pub fn test_registry() -> ContextRegistry {
     registry.register_type("ПотокВПамяти", &["MemoryStream"], true);
     registry.register_type("ДвоичныеДанные", &["BinaryData"], true);
     registry.register_type("ЗаписьДанных", &["DataWriter"], true);
+    registry.register_type("ИнформацияОбОшибке", &[], true);
     for name in [
+        "КраткоеПредставлениеОшибки",
         "ТипЗнч",
         "Тип",
         "Строка",
@@ -265,6 +267,7 @@ fn build_vm_internal(files: &[(&str, &str)], keep_dir: bool) -> (Vm, PathBuf) {
     let mut program = VmProgram::from_linked(&linked, bytecodes).expect("build vm program");
     for module in &graph.modules {
         program.set_module_path(module.id, module.path.clone());
+        program.set_module_source(module.id, module.source.text.clone());
     }
     let mut runtime = Runtime::new();
     runtime.install_standard_globals();

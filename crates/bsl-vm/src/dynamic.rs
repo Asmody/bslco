@@ -62,8 +62,11 @@ pub(crate) fn compile_file_unit(
         bytecodes.push(bytecode);
     }
 
-    let program = VmProgram::from_linked(&linked, bytecodes)
+    let mut program = VmProgram::from_linked(&linked, bytecodes)
         .map_err(|error| format!("Ошибка компиляции: {}", error.message))?;
+    for module in &graph.modules {
+        program.set_module_source(module.id, module.source.text.clone());
+    }
     let paths = graph
         .modules
         .iter()

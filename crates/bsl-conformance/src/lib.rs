@@ -4,8 +4,8 @@ pub mod registry;
 pub mod report;
 
 pub use compile::{
-    compile_file, compile_file_air, compile_file_air_with_paths, compile_source, validate_source,
-    CompileError,
+    compile_file, compile_file_air, compile_file_air_with_paths, compile_file_air_with_sources,
+    compile_source, validate_source, CompileError,
 };
 pub use harness::{UnitTestHost, UnitTestState};
 pub use registry::standard_registry;

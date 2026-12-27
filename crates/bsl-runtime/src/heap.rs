@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use crate::decimal::Decimal;
 use crate::error::RuntimeError;
+use crate::error_info::ErrorInfoState;
 use crate::value::{ObjId, Value};
 
 pub type HostId = u32;
@@ -285,6 +286,7 @@ pub enum HeapObject {
     Iterator(IteratorState),
     ModuleRef(u32),
     Host { id: HostId, type_name: String },
+    ErrorInfo(ErrorInfoState),
     Type { name: String },
     Script { source: String },
     Uuid { bytes: [u8; 16] },
@@ -519,6 +521,11 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
             }
         },
         HeapObject::BoundMethod { receiver, .. } => push_value(*receiver),
+        HeapObject::ErrorInfo(state) => {
+            if let Some(cause) = state.cause {
+                push_value(cause);
+            }
+        }
         HeapObject::Iterator(state) => {
             for item in &state.items {
                 push_value(*item);

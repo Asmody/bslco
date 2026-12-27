@@ -188,6 +188,7 @@ fn assemble_module(
     module_name: &str,
     exports: Vec<VmExport>,
     bytecode: BytecodeModule,
+    source_text: Option<String>,
 ) -> Result<VmModule, SourceCompileError> {
     let mut symbol_functions = HashMap::new();
     for function in &bytecode.functions {
@@ -212,6 +213,7 @@ fn assemble_module(
         symbol_functions,
         global_symbols,
         module_objects: HashMap::new(),
+        source_text,
     })
 }
 
@@ -262,7 +264,11 @@ pub fn compile_source_module(
     bytecode
         .validate()
         .map_err(|errors| SourceCompileError::Bytecode(format_bytecode_errors(&errors)))?;
-    let module = assemble_module(module_name, exports, bytecode)?;
+    let stored_source = source_text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(source_text)
+        .to_string();
+    let module = assemble_module(module_name, exports, bytecode, Some(stored_source))?;
     Ok(CompiledSource {
         modules: vec![module],
         module_paths: vec![None],

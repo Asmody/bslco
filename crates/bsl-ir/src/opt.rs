@@ -303,9 +303,10 @@ fn remove_unreachable_blocks(function: &mut AirFunction) {
                 then_block: mapping.get(&then_block).copied().unwrap_or(fallback),
                 else_block: mapping.get(&else_block).copied().unwrap_or(fallback),
             },
-            AirTerminator::Raise { value, unwind } => AirTerminator::Raise {
+            AirTerminator::Raise { value, unwind, span } => AirTerminator::Raise {
                 value,
                 unwind: unwind.map(|target| mapping.get(&target).copied().unwrap_or(fallback)),
+                span,
             },
             other => other,
         };

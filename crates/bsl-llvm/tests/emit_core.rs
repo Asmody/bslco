@@ -9,8 +9,9 @@ use bsl_ir::{
     AirInstr, AirModule, AirNewType, AirOp, AirSlot, AirTerminator, AirType, SlotRef,
 };
 use bsl_llvm::{
-    emit_program_core, emit_program_core_with_script_path, emit_test_program_core, find_clang,
-    AotTarget, LlvmError, LlvmProgram,
+    emit_program_core, emit_program_core_with_script_path,
+    emit_program_core_with_script_path_and_sources, emit_test_program_core,
+    emit_test_program_core_with_sources, find_clang, AotTarget, LlvmError, LlvmProgram,
 };
 use bsl_semantics::{
     bind_graph, bind_module, ContextRegistry, ExportId, ExportInfo, ExportKind, GlobalFunctionId,
@@ -404,7 +405,7 @@ fn helper_declarations_match_abi_manifest() {
         .collect();
     let expected_refs: Vec<&str> = expected.iter().map(String::as_str).collect();
     assert_eq!(actual, expected_refs);
-    assert_eq!(actual.len(), 46);
+    assert_eq!(actual.len(), 47);
     assert!(ir.contains("%bsl.Value = type { i8, [7 x i8], i64 }"));
     assert!(ir.contains("%bsl.FrameDesc = type { i32, i32 }"));
     assert!(!ir.contains("ptr addrspace"));
@@ -2191,4 +2192,61 @@ fn clang_compiles_emitted_ir() {
             failures.join("\n\n")
         );
     }
+}
+
+#[test]
+fn source_aware_emit_uses_located_raise_without_sources_fallback() {
+    let source = "Процедура П()\n    ВызватьИсключение \"бум\";\nКонецПроцедуры";
+    let (linked, modules) = compile_single(source);
+
+    let without = emit_program_core(&linked, &modules, AotTarget::WindowsX64Msvc).unwrap();
+    let ir_without = &without.modules[0].ir;
+    assert!(ir_without.contains("call i32 @bsl_raise_value(ptr %rt, ptr "));
+    assert!(!ir_without.contains("call i32 @bsl_raise_value_at("));
+
+    let with = emit_program_core_with_script_path_and_sources(
+        &linked,
+        &modules,
+        AotTarget::WindowsX64Msvc,
+        "main.os",
+        &[Some(source)],
+    )
+    .unwrap();
+    let ir = &with.modules[0].ir;
+    assert!(ir.contains("call i32 @bsl_raise_value_at(ptr %rt, ptr "));
+    assert!(ir.contains(", i32 4, i32 2, "), "line/module args:\n{ir}");
+    assert!(
+        ir.lines()
+            .filter(|line| line.starts_with("@bsl.str.m0."))
+            .count()
+            >= 3,
+        "expected message, module and source-line constants:\n{ir}"
+    );
+
+    let test_with = emit_test_program_core_with_sources(
+        &linked,
+        &modules,
+        AotTarget::WindowsX64Msvc,
+        0,
+        "main.os",
+        &[Some(source)],
+    )
+    .unwrap();
+    assert!(test_with.modules[0]
+        .ir
+        .contains("call i32 @bsl_raise_value_at(ptr %rt, ptr "));
+    let test_without = emit_test_program_core(
+        &linked,
+        &modules,
+        AotTarget::WindowsX64Msvc,
+        0,
+        "main.os",
+    )
+    .unwrap();
+    assert!(test_without.modules[0]
+        .ir
+        .contains("call i32 @bsl_raise_value(ptr %rt, ptr "));
+    assert!(!test_without.modules[0]
+        .ir
+        .contains("call i32 @bsl_raise_value_at("));
 }

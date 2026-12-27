@@ -636,7 +636,7 @@ fn collection_methods_and_builtins_dereference_ref_arguments() {
     let empty_description = rt.call_builtin("ОписаниеОшибки", &[]).unwrap();
     assert_eq!(text(&rt, empty_description), "");
     let info = rt.call_builtin("ИнформацияОбОшибке", &[]).unwrap();
-    assert_eq!(type_name(&rt.heap, info), "Структура");
+    assert_eq!(type_name(&rt.heap, info), "ИнформацияОбОшибке");
     let info_description = rt.member_get(info, "Описание").unwrap();
     assert_eq!(text(&rt, info_description), "");
 }

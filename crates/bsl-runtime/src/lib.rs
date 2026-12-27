@@ -6,6 +6,7 @@ pub mod datetime;
 pub mod decimal;
 pub mod encoding;
 pub mod error;
+pub mod error_info;
 pub mod filesystem;
 pub mod format;
 pub mod heap;
@@ -30,6 +31,7 @@ pub use aot_test::bsl_run_test_module;
 pub use decimal::Decimal;
 pub use encoding::{base64_decode, base64_encode, format_uuid, parse_uuid};
 pub use error::RuntimeError;
+pub use error_info::{ErrorInfoState, ErrorLocation};
 pub use heap::{CallableValue, Heap, HeapObject, HostId, IteratorState, RefTarget};
 pub use ops::{
     parse_date_literal, parse_number_literal, to_bool, type_name, value_to_string, values_equal,

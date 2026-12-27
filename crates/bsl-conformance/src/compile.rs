@@ -46,6 +46,7 @@ struct LinkedAirProgram {
     linked: LinkedProgram,
     modules: Vec<AirModule>,
     module_paths: Vec<PathBuf>,
+    module_sources: Vec<Option<String>>,
     entry_module: ModuleId,
 }
 
@@ -66,9 +67,13 @@ fn compile_file_to_air(path: &Path) -> Result<LinkedAirProgram, CompileError> {
         });
     }
     let mut module_paths = vec![PathBuf::new(); graph.modules.len()];
+    let mut module_sources = vec![None; graph.modules.len()];
     for module in &graph.modules {
         if let Some(slot) = module_paths.get_mut(module.id as usize) {
             *slot = module.path.clone();
+        }
+        if let Some(slot) = module_sources.get_mut(module.id as usize) {
+            *slot = Some(module.source.text.clone());
         }
     }
     let canonical_entry = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -117,6 +122,7 @@ fn compile_file_to_air(path: &Path) -> Result<LinkedAirProgram, CompileError> {
         linked,
         modules,
         module_paths,
+        module_sources,
         entry_module,
     })
 }
@@ -140,6 +146,11 @@ pub fn compile_file(path: &Path) -> Result<VmProgram, CompileError> {
         .map_err(|error| CompileError::Build(error.message))?;
     for (module_id, module_path) in compiled.module_paths.into_iter().enumerate() {
         program.set_module_path(module_id as ModuleId, module_path);
+    }
+    for (module_id, source) in compiled.module_sources.into_iter().enumerate() {
+        if let Some(source) = source {
+            program.set_module_source(module_id as ModuleId, source);
+        }
     }
     Ok(program)
 }
@@ -169,6 +180,31 @@ pub fn compile_file_air_with_paths(
         compiled.modules,
         compiled.module_paths,
         compiled.entry_module,
+    ))
+}
+
+/// Compiles a BSL source file into linked AIR along with module path metadata,
+/// the actual entry module id, and retained per-module source texts (aligned by
+/// module id) for source-aware AOT error descriptions.
+pub fn compile_file_air_with_sources(
+    path: &Path,
+) -> Result<
+    (
+        LinkedProgram,
+        Vec<AirModule>,
+        Vec<PathBuf>,
+        ModuleId,
+        Vec<Option<String>>,
+    ),
+    CompileError,
+> {
+    let compiled = compile_file_to_air(path)?;
+    Ok((
+        compiled.linked,
+        compiled.modules,
+        compiled.module_paths,
+        compiled.entry_module,
+        compiled.module_sources,
     ))
 }
 

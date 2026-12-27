@@ -240,3 +240,36 @@ fn cleanup_temp_files_removes_registered_file_and_clears_list() {
     cleanup_temp_files(&state);
     assert!(state.borrow().temp_files.is_empty());
 }
+
+#[test]
+fn prebrat_test_records_failure_and_requires_message() {
+    let mut rt = Runtime::new();
+    let message = rt.alloc_string("остановка теста");
+    let state = Rc::new(RefCell::new(UnitTestState::default()));
+    let mut host = UnitTestHost {
+        state: state.clone(),
+    };
+
+    let result = host
+        .call_method(&mut rt.heap, "ПрерватьТест", &[message])
+        .expect("ПрерватьТест must return Undefined");
+    assert_eq!(result.tag(), bsl_runtime::ValueTag::Undefined);
+    assert_eq!(state.borrow().checks, 1);
+    assert_eq!(
+        state.borrow().failures,
+        vec!["остановка теста".to_string()]
+    );
+
+    let missing = host
+        .call_method(&mut rt.heap, "прерватьтест", &[])
+        .expect_err("message is required");
+    assert_eq!(
+        missing.to_string(),
+        "Недостаточно аргументов: прерватьтест"
+    );
+    assert_eq!(state.borrow().checks, 1);
+    assert_eq!(
+        state.borrow().failures,
+        vec!["остановка теста".to_string()]
+    );
+}

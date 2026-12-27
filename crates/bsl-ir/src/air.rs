@@ -163,7 +163,7 @@ pub enum AirTerminator {
     Jump(BlockId),
     Branch { condition: ValueId, then_block: BlockId, else_block: BlockId },
     Return { value: Option<ValueId> },
-    Raise { value: Option<ValueId>, unwind: Option<BlockId> },
+    Raise { value: Option<ValueId>, unwind: Option<BlockId>, span: Span },
     Unreachable,
 }
 

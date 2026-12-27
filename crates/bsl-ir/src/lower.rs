@@ -604,10 +604,14 @@ impl<'a> FunctionLowerer<'a> {
             HirStmt::Try {
                 body, except_body, ..
             } => self.lower_try(body, except_body),
-            HirStmt::Raise { value, .. } => {
+            HirStmt::Raise { value, span } => {
                 let value = value.as_ref().map(|v| self.lower_expr(v));
                 let unwind = self.effective_unwind_target();
-                self.set_terminator(AirTerminator::Raise { value, unwind });
+                self.set_terminator(AirTerminator::Raise {
+                    value,
+                    unwind,
+                    span: *span,
+                });
             }
             HirStmt::Return { value, .. } => {
                 let value = value.as_ref().map(|v| self.lower_expr(v));
@@ -1280,6 +1284,7 @@ impl<'a> FunctionLowerer<'a> {
         self.set_terminator(AirTerminator::Raise {
             value: None,
             unwind: outer_unwind,
+            span: stmt_span,
         });
         self.switch_to(entry_block);
 
@@ -1364,6 +1369,7 @@ impl<'a> FunctionLowerer<'a> {
         self.set_terminator(AirTerminator::Raise {
             value: None,
             unwind: handler_outer_unwind,
+            span: stmt_span,
         });
         self.switch_to(after);
         self.current_span = stmt_span;

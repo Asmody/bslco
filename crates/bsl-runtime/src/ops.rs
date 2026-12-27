@@ -205,6 +205,7 @@ pub(crate) fn canonical_type_name(name: &str) -> String {
         "regexgroup" | "группарегулярноговыражения" => {
             "ГруппаРегулярногоВыражения".to_string()
         }
+        "errorinfo" | "информацияобошибке" => "ИнформацияОбОшибке".to_string(),
         _ => name.to_string(),
     }
 }
@@ -381,6 +382,7 @@ pub fn type_name(heap: &Heap, value: Value) -> String {
                     "КоллекцияГруппРегулярногоВыражения".to_string()
                 }
                 Ok(HeapObject::RegexGroup(_)) => "ГруппаРегулярногоВыражения".to_string(),
+                Ok(HeapObject::ErrorInfo(_)) => "ИнформацияОбОшибке".to_string(),
                 Ok(HeapObject::Decimal(_))
                 | Ok(HeapObject::String(_))
                 | Ok(HeapObject::Ref(_))
@@ -483,6 +485,9 @@ fn value_to_string_at(
                     Ok("КоллекцияГруппРегулярногоВыражения".to_string())
                 }
                 HeapObject::RegexGroup(_) => Ok("ГруппаРегулярногоВыражения".to_string()),
+                HeapObject::ErrorInfo(state) => {
+                    Ok(crate::decode_utf16(&state.description))
+                }
                 HeapObject::Decimal(_)
                 | HeapObject::String(_)
                 | HeapObject::Ref(_)

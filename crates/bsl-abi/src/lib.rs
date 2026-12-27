@@ -877,6 +877,22 @@ pub mod helpers {
         ret: AbiType::Status,
     };
 
+    /// `bsl_raise_value_at(rt, value, module_ptr, module_len, line, source_ptr, source_len) -> Status`.
+    /// Raises an explicit BSL value as a located ErrorInfo and returns `STATUS_BSL`.
+    pub const RAISE_VALUE_AT: HelperSpec = HelperSpec {
+        name: "bsl_raise_value_at",
+        params: &[
+            HelperParam::new("rt", AbiType::PtrMutRt),
+            HelperParam::new("value", AbiType::PtrConstValue),
+            HelperParam::new("module_ptr", AbiType::PtrConstU8),
+            HelperParam::new("module_len", AbiType::U32),
+            HelperParam::new("line", AbiType::U32),
+            HelperParam::new("source_ptr", AbiType::PtrConstU8),
+            HelperParam::new("source_len", AbiType::U32),
+        ],
+        ret: AbiType::Status,
+    };
+
     /// `bsl_raise_message(rt, msg_ptr, msg_len) -> Status`.
     /// Raises a string exception from UTF-8 text and returns `STATUS_BSL`.
     pub const RAISE_MESSAGE: HelperSpec = HelperSpec {
@@ -981,6 +997,7 @@ pub mod helpers {
         CALL_BUILTIN,
         CALL_DYNAMIC,
         RAISE_VALUE,
+        RAISE_VALUE_AT,
         RAISE_MESSAGE,
         RAISE_CURRENT,
         CATCH_EXCEPTION,
@@ -1321,6 +1338,7 @@ mod tests {
             "bsl_call_builtin(*mut Rt rt, *const u8 name_ptr, u32 name_len, *const Value args_ptr, u32 argc, *mut Value out) -> Status",
             "bsl_call_dynamic(*mut Rt rt, *const Value callee, *const Value args_ptr, u32 argc, *mut Value out) -> Status",
             "bsl_raise_value(*mut Rt rt, *const Value value) -> Status",
+            "bsl_raise_value_at(*mut Rt rt, *const Value value, *const u8 module_ptr, u32 module_len, u32 line, *const u8 source_ptr, u32 source_len) -> Status",
             "bsl_raise_message(*mut Rt rt, *const u8 msg_ptr, u32 msg_len) -> Status",
             "bsl_raise_current(*mut Rt rt) -> Status",
             "bsl_catch_exception(*mut Rt rt, *mut Value out) -> Status",
@@ -1334,7 +1352,7 @@ mod tests {
 
     #[test]
     fn helper_manifest_entries_are_well_formed_and_retrievable() {
-        assert_eq!(HELPERS.len(), 46);
+        assert_eq!(HELPERS.len(), 47);
         let mut seen = std::collections::BTreeSet::new();
         for spec in HELPERS {
             assert!(spec.name.starts_with("bsl_"), "{}", spec.name);

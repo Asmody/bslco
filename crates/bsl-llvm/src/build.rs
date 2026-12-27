@@ -17,10 +17,11 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bsl_conformance::{compile_file_air_with_paths, CompileError};
+use bsl_conformance::{compile_file_air_with_sources, CompileError};
 
 use crate::emit::{
-    emit_program_core_with_script_path, emit_test_program_core, AotTarget, LlvmError, LlvmProgram,
+    emit_program_core_with_script_path_and_sources, emit_test_program_core_with_sources, AotTarget,
+    LlvmError, LlvmProgram,
 };
 use crate::toolchain::{discover_toolchain, find_runtime_staticlib, LinkerKind};
 
@@ -209,12 +210,21 @@ pub fn build_executable(
     options: BuildOptions,
 ) -> Result<BuildOutput, LlvmBuildError> {
     validate_host_target(options.target)?;
-    let (linked, air_modules, module_paths, entry_module) =
-        compile_file_air_with_paths(source).map_err(LlvmBuildError::Compile)?;
+    let (linked, air_modules, module_paths, entry_module, module_sources) =
+        compile_file_air_with_sources(source).map_err(LlvmBuildError::Compile)?;
     let script_path = entry_script_path(&module_paths, entry_module)?;
-    let program =
-        emit_program_core_with_script_path(&linked, &air_modules, options.target, &script_path)
-            .map_err(LlvmBuildError::Emit)?;
+    let sources: Vec<Option<&str>> = module_sources
+        .iter()
+        .map(|source| source.as_deref())
+        .collect();
+    let program = emit_program_core_with_script_path_and_sources(
+        &linked,
+        &air_modules,
+        options.target,
+        &script_path,
+        &sources,
+    )
+    .map_err(LlvmBuildError::Emit)?;
     build_program(&program, output, options)
 }
 
@@ -226,15 +236,20 @@ pub fn build_test_executable(
     options: BuildOptions,
 ) -> Result<BuildOutput, LlvmBuildError> {
     validate_host_target(options.target)?;
-    let (linked, air_modules, module_paths, entry_module) =
-        compile_file_air_with_paths(source).map_err(LlvmBuildError::Compile)?;
+    let (linked, air_modules, module_paths, entry_module, module_sources) =
+        compile_file_air_with_sources(source).map_err(LlvmBuildError::Compile)?;
     let script_path = entry_script_path(&module_paths, entry_module)?;
-    let program = emit_test_program_core(
+    let sources: Vec<Option<&str>> = module_sources
+        .iter()
+        .map(|source| source.as_deref())
+        .collect();
+    let program = emit_test_program_core_with_sources(
         &linked,
         &air_modules,
         options.target,
         entry_module,
         &script_path,
+        &sources,
     )
     .map_err(LlvmBuildError::Emit)?;
     build_program(&program, output, options)

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use bsl_ir::{AirParam, FuncId};
-use bsl_runtime::{value_to_string, HeapObject, ObjId, RuntimeError, Value};
+use bsl_runtime::{error_info, HeapObject, ObjId, RuntimeError, Value};
 use bsl_semantics::ModuleId;
 use bsl_syntax::{
     parse_code_batch, parse_expression, BinaryOp, Diagnostic, Expr, Ident, Severity, SourceId,
@@ -561,14 +561,27 @@ fn schedule_call<'a>(
                 return Ok(());
             }
             "описаниеошибки" if !ctx.caught.is_empty() => {
-                let description = caught_description(vm, ctx)?;
+                let description = match ctx.caught.last().copied() {
+                    Some(caught) => {
+                        error_info::rich_description(&vm.runtime().heap, caught)
+                    }
+                    None => String::new(),
+                };
                 let value = vm.runtime_mut().alloc_string(&description);
                 push_value(vm, values, value);
                 return Ok(());
             }
             "информацияобошибке" if !ctx.caught.is_empty() => {
-                let description = caught_description(vm, ctx)?;
-                let value = vm.runtime_mut().alloc_error_info(&description);
+                let caught = ctx.caught.last().copied();
+                let value = match caught {
+                    Some(caught) if error_info::is_error_info(&vm.runtime().heap, caught) => caught,
+                    Some(caught) => {
+                        let description =
+                            error_info::short_description(&vm.runtime().heap, caught);
+                        vm.runtime_mut().alloc_error_info(&description)
+                    }
+                    None => vm.runtime_mut().alloc_error_info(""),
+                };
                 push_value(vm, values, value);
                 return Ok(());
             }
@@ -675,17 +688,6 @@ fn ref_ident_value(
         };
     }
     Err(vm.bsl_message_error(format!("Неизвестный идентификатор: {name}")))
-}
-
-fn caught_description(vm: &mut Vm, ctx: &EvalContext) -> Result<String, StepError> {
-    let Some(value) = ctx.caught.last().copied() else {
-        return Ok(String::new());
-    };
-    let rendered = value_to_string(&vm.runtime().heap, value);
-    match rendered {
-        Ok(text) => Ok(text),
-        Err(error) => Err(vm.runtime_step_error(error)),
-    }
 }
 
 fn lookup_variable(
@@ -859,7 +861,14 @@ fn exec_stmt(
         },
         Stmt::Raise { value, .. } => {
             let thrown = match value {
-                Some(expr) => eval_expr(vm, frame_index, ctx, expr)?,
+                Some(expr) => {
+                    let raw = eval_expr(vm, frame_index, ctx, expr)?;
+                    let prepared = error_info::prepare_raise(vm.runtime_mut(), raw, None);
+                    match prepared {
+                        Ok(value) => value,
+                        Err(error) => return Err(vm.runtime_step_error(error)),
+                    }
+                }
                 None => ctx.caught.last().copied().unwrap_or_else(Value::undefined),
             };
             Err(StepError::Bsl(Throw {

@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use bsl_abi::{FrameDesc, Rt, Status, STATUS_BSL, STATUS_INTERNAL, STATUS_OK, Value, ValueTag};
 use bsl_runtime::aot::*;
 use bsl_runtime::{
-    parse_date_literal, parse_number_literal, value_to_string, AotRuntime, CallableValue,
+    parse_date_literal, parse_number_literal, type_name, value_to_string, AotRuntime, CallableValue,
     DateLiteral, Heap, HostObject, ModuleState, NumberLiteral, Runtime, RuntimeError,
 };
 
@@ -2138,5 +2138,157 @@ fn aot_date_ticks_json_writer_and_m3c_helpers() {
     );
     assert_eq!(out, Value::bool(false));
 
+    free_rt(rt);
+}
+
+#[test]
+fn located_raise_creates_error_info_rich_descriptions_and_cause_semantics() {
+    let rt = new_rt(0);
+    let zero_desc = FrameDesc {
+        slot_count: 0,
+        slots_offset: 0,
+    };
+    bsl_frame_push(rt, std::ptr::null_mut(), &zero_desc);
+
+    let module = "main";
+    let source_line = "    ВызватьИсключение \"бум\";";
+    let value = aot(rt).runtime.alloc_string("бум");
+    assert_eq!(
+        bsl_raise_value_at(
+            rt,
+            &value,
+            module.as_ptr(),
+            module.len() as u32,
+            7,
+            source_line.as_ptr(),
+            source_line.len() as u32,
+        ),
+        STATUS_BSL
+    );
+    assert_eq!(describe(rt), "бум");
+    assert_eq!(
+        error_builtin(rt, "ОписаниеОшибки", &[]),
+        "{Модуль main, Ошибка в строке: 7, бум}"
+    );
+    let info = builtin_value(rt, "ИнформацияОбОшибке", &[]);
+    assert_eq!(type_name(&aot(rt).runtime.heap, info), "ИнформацияОбОшибке");
+    assert_eq!(
+        error_builtin(rt, "КраткоеПредставлениеОшибки", &[info]),
+        "бум"
+    );
+    let detailed = error_builtin(rt, "ПодробноеПредставлениеОшибки", &[info]);
+    assert!(
+        detailed.starts_with("{Модуль main, Ошибка в строке: 7\n"),
+        "detailed: {detailed:?}"
+    );
+    assert!(detailed.contains(source_line), "detailed: {detailed:?}");
+    assert!(detailed.ends_with("бум}"), "detailed: {detailed:?}");
+    let mut description = Value::undefined();
+    assert_eq!(
+        bsl_member_get(
+            rt,
+            &info,
+            "Описание".as_ptr(),
+            "Описание".len() as u32,
+            &mut description
+        ),
+        STATUS_OK
+    );
+    assert_eq!(text(rt, description), "бум");
+    let mut cause = Value::undefined();
+    assert_eq!(
+        bsl_member_get(
+            rt,
+            &info,
+            "Причина".as_ptr(),
+            "Причина".len() as u32,
+            &mut cause
+        ),
+        STATUS_OK
+    );
+    assert_eq!(cause, Value::undefined());
+
+    // The current exception is the same ErrorInfo object.
+    let mut original = Value::undefined();
+    assert_eq!(bsl_catch_exception(rt, &mut original), STATUS_OK);
+    assert_eq!(original, info);
+    bsl_end_try(rt);
+
+    // Re-raising an ErrorInfo without a cause wraps it with cause identity.
+    let rethrow_line = "    ВызватьИсключение ИнформацияОбОшибке;";
+    assert_eq!(
+        bsl_raise_value_at(
+            rt,
+            &original,
+            module.as_ptr(),
+            module.len() as u32,
+            9,
+            rethrow_line.as_ptr(),
+            rethrow_line.len() as u32,
+        ),
+        STATUS_BSL
+    );
+    assert_eq!(
+        error_builtin(rt, "ОписаниеОшибки", &[]),
+        "{Модуль main, Ошибка в строке: 9, бум}"
+    );
+    let wrapped = builtin_value(rt, "ИнформацияОбОшибке", &[]);
+    assert_ne!(wrapped, original);
+    let mut wrapped_cause = Value::undefined();
+    assert_eq!(
+        bsl_member_get(
+            rt,
+            &wrapped,
+            "Причина".as_ptr(),
+            "Причина".len() as u32,
+            &mut wrapped_cause
+        ),
+        STATUS_OK
+    );
+    assert_eq!(wrapped_cause, original);
+    assert_eq!(
+        type_name(&aot(rt).runtime.heap, wrapped_cause),
+        "ИнформацияОбОшибке"
+    );
+    let mut caught = Value::undefined();
+    assert_eq!(bsl_catch_exception(rt, &mut caught), STATUS_OK);
+    assert_eq!(caught, wrapped);
+    bsl_end_try(rt);
+
+    // Constructor with an explicit cause preserves identity when re-raised.
+    let new_text = aot(rt).runtime.alloc_string("новая ошибка");
+    let stack = aot(rt).runtime.alloc_array(Vec::new());
+    let constructed = new_object(rt, "ИнформацияОбОшибке", &[new_text, stack, original]);
+    let constructed_line = "ВызватьИсключение Объект;";
+    assert_eq!(
+        bsl_raise_value_at(
+            rt,
+            &constructed,
+            module.as_ptr(),
+            module.len() as u32,
+            11,
+            constructed_line.as_ptr(),
+            constructed_line.len() as u32,
+        ),
+        STATUS_BSL
+    );
+    assert_eq!(text(rt, builtin_value(rt, "ИнформацияОбОшибке", &[])), "новая ошибка");
+    let mut constructed_cause = Value::undefined();
+    assert_eq!(
+        bsl_member_get(
+            rt,
+            &constructed,
+            "Причина".as_ptr(),
+            "Причина".len() as u32,
+            &mut constructed_cause
+        ),
+        STATUS_OK
+    );
+    assert_eq!(constructed_cause, original);
+    assert_eq!(bsl_catch_exception(rt, &mut caught), STATUS_OK);
+    assert_eq!(caught, constructed);
+    bsl_end_try(rt);
+
+    bsl_frame_pop(rt);
     free_rt(rt);
 }

@@ -49,6 +49,7 @@ pub use bsl_abi::{
 };
 
 use crate::error::RuntimeError;
+use crate::error_info::{self, ErrorLocation};
 use crate::heap::{CallableValue, HeapObject};
 use crate::ops::{
     parse_date_literal, parse_number_literal, BinOp, DateLiteral, NumberLiteral, UnOp,
@@ -495,13 +496,20 @@ fn dispatch_builtin(aot: &mut AotRuntime, name: &str, args: &[Value]) -> Result<
     let lower = name.to_lowercase();
     match lower.as_str() {
         "описаниеошибки" => {
-            let description = aot.current_exception_description().unwrap_or_default();
+            let description = aot
+                .current_exception_value()
+                .map(|value| error_info::rich_description(&aot.runtime.heap, value))
+                .unwrap_or_default();
             Ok(aot.runtime.alloc_string(&description))
         }
-        "информацияобошибке" => {
-            let description = aot.current_exception_description().unwrap_or_default();
-            Ok(aot.runtime.alloc_error_info(&description))
-        }
+        "информацияобошибке" => match aot.current_exception_value() {
+            Some(value) if error_info::is_error_info(&aot.runtime.heap, value) => Ok(value),
+            Some(value) => {
+                let description = error_info::short_description(&aot.runtime.heap, value);
+                Ok(aot.runtime.alloc_error_info(&description))
+            }
+            None => Ok(aot.runtime.alloc_error_info("")),
+        },
         "текущийсценарий" => {
             if !args.is_empty() {
                 let message = format!(
@@ -512,7 +520,7 @@ fn dispatch_builtin(aot: &mut AotRuntime, name: &str, args: &[Value]) -> Result<
             }
             Ok(aot.runtime.alloc_current_script(aot.script_path.as_deref()))
         }
-        "подробноепредставлениеошибки" => {
+        "подробноепредставлениеошибки" | "краткоепредставлениеошибки" => {
             if args.len() != 1 {
                 let message = format!(
                     "Неверное количество аргументов '{name}': передано {}, ожидается 1",
@@ -1590,6 +1598,48 @@ pub extern "C" fn bsl_raise_value(rt: *mut Rt, value: *const Value) -> Status {
         };
         aot.current_exception = Some(value);
         STATUS_BSL
+    })
+}
+
+/// Raises an explicit BSL value at a source location and returns `STATUS_BSL`.
+///
+/// Applies the shared explicit-raise semantics: non-ErrorInfo values become a
+/// located ErrorInfo, ErrorInfo without a cause is wrapped with the original
+/// as cause, and ErrorInfo with a cause is stored as-is.
+#[no_mangle]
+pub extern "C" fn bsl_raise_value_at(
+    rt: *mut Rt,
+    value: *const Value,
+    module_ptr: *const u8,
+    module_len: u32,
+    line: u32,
+    source_ptr: *const u8,
+    source_len: u32,
+) -> Status {
+    with_rt_status(rt, |aot| {
+        let Some(value) = read_value(value) else {
+            return aot.fail_internal("Нулевой указатель значения в bsl_raise_value_at");
+        };
+        let module = match read_utf8(module_ptr, module_len) {
+            Ok(module) => module,
+            Err(error) => return aot.fail_internal(error),
+        };
+        let source_line = match read_utf8(source_ptr, source_len) {
+            Ok(source_line) => source_line,
+            Err(error) => return aot.fail_internal(error),
+        };
+        let location = ErrorLocation {
+            module,
+            line,
+            source_line,
+        };
+        match error_info::prepare_raise(&mut aot.runtime, value, Some(location)) {
+            Ok(raised) => {
+                aot.current_exception = Some(raised);
+                STATUS_BSL
+            }
+            Err(error) => aot.fail_runtime(error),
+        }
     })
 }
 

@@ -677,7 +677,7 @@ fn e2e_try_raise_catch_rethrow_and_runtime_errors() {
         name: "exceptions",
         files: &[("main.os", source)],
         main: "main.os",
-        expected_stdout: "поймано: бум\nинфо: бум\nповтор: вложенная\nделение: Деление на ноль\nиндекс: Индекс вне диапазона: индекс 5 вне диапазона 0..0\n",
+        expected_stdout: "поймано: {Модуль main, Ошибка в строке: 5, бум}\nинфо: {Модуль main, Ошибка в строке: 5\n    ВызватьИсключение \"бум\";\nбум}\nповтор: {Модуль main, Ошибка в строке: 13, вложенная}\nделение: Деление на ноль\nиндекс: Индекс вне диапазона: индекс 5 вне диапазона 0..0\n",
         expected_exit: 0,
         expected_error: None,
     });
@@ -834,7 +834,7 @@ fn e2e_foreach_iterator_exception_cleanup() {
         name: "foreach_cleanup",
         files: &[("main.os", source)],
         main: "main.os",
-        expected_stdout: "1\n2\nпоймано: стоп\nпосле\n",
+        expected_stdout: "1\n2\nпоймано: {Модуль main, Ошибка в строке: 12, стоп}\nпосле\n",
         expected_exit: 0,
         expected_error: None,
     });
@@ -1183,6 +1183,7 @@ fn e2e_mutated_air_unreachable_exits_internal_and_is_not_catchable() {
             AirTerminator::Raise {
                 value: Some(_),
                 unwind: Some(target),
+                ..
             } => entry_function.blocks.iter().find(|handler| {
                 handler.id == target
                     && handler.handler
@@ -1686,4 +1687,54 @@ fn discovered_toolchain_is_complete_for_host_target() {
             );
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Structured error info: cause identity, re-raise wrapping and short runtime
+// errors stay identical between VM and AOT.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn e2e_error_info_cause_rerase_and_short_runtime_errors() {
+    let source = r#"Перем Х, Оригинал, Новая, Объект;
+Попытка
+    ВызватьИсключение "тест-тест-тест";
+Исключение
+    Оригинал = ИнформацияОбОшибке();
+КонецПопытки;
+Попытка
+    ВызватьИсключение Оригинал;
+Исключение
+    Новая = ИнформацияОбОшибке();
+    Если Новая.Причина = Оригинал И ТипЗнч(Новая.Причина) = Тип("ИнформацияОбОшибке") Тогда
+        Сообщить("причина:" + Новая.Причина.Описание);
+    Иначе
+        Сообщить("нет причины");
+    КонецЕсли;
+КонецПопытки;
+Объект = Новый ИнформацияОбОшибке("новая ошибка", Новый Массив, Оригинал);
+Попытка
+    ВызватьИсключение Объект;
+Исключение
+    Если ИнформацияОбОшибке() = Объект И ИнформацияОбОшибке().Причина = Оригинал Тогда
+        Сообщить("конструктор:" + ИнформацияОбОшибке().Описание);
+    Иначе
+        Сообщить("конструктор сломан");
+    КонецЕсли;
+КонецПопытки;
+Попытка
+    Х = 1 / 0;
+Исключение
+    Сообщить("деление:" + ОписаниеОшибки() + "|" + ИнформацияОбОшибке().Описание);
+КонецПопытки;
+Сообщить("кратко:" + КраткоеПредставлениеОшибки(Оригинал));
+"#;
+    run_differential(DifferentialCase {
+        name: "error_info_cause",
+        files: &[("main.os", source)],
+        main: "main.os",
+        expected_stdout: "причина:тест-тест-тест\nконструктор:новая ошибка\nделение:Деление на ноль|Деление на ноль\nкратко:тест-тест-тест\n",
+        expected_exit: 0,
+        expected_error: None,
+    });
 }

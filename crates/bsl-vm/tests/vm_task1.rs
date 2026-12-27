@@ -185,7 +185,7 @@ const ERROR_INFO_SOURCE: &str = r#"
 КонецФункции
 Функция ИнформацияВне() Экспорт
     Инфо = ИнформацияОбОшибке();
-    Если ОписаниеОшибки() = "" И Инфо.Описание = "" И ТипЗнч(Инфо) = Тип("Структура") Тогда
+    Если ОписаниеОшибки() = "" И Инфо.Описание = "" И ТипЗнч(Инфо) = Тип("ИнформацияОбОшибке") Тогда
         Возврат 1;
     Иначе
         Возврат 0;
@@ -196,9 +196,13 @@ const ERROR_INFO_SOURCE: &str = r#"
 #[test]
 fn error_info_functions_read_current_caught_exception() {
     let files = [("main.os", ERROR_INFO_SOURCE)];
-    assert_eq!(
-        run_export_text(&files, "main", "ОписаниеПойманной", vec![]).unwrap(),
-        "бум"
+    let caught = run_export_text(&files, "main", "ОписаниеПойманной", vec![]).unwrap();
+    assert!(caught.starts_with("{Модуль"), "caught: {caught:?}");
+    assert!(caught.contains("Ошибка в строке:"), "caught: {caught:?}");
+    assert!(caught.contains("бум}"), "caught: {caught:?}");
+    assert!(
+        !caught.contains("ВызватьИсключение"),
+        "short description must not contain source snippet: {caught:?}"
     );
     let division = run_export_text(&files, "main", "ОписаниеДеления", vec![]).unwrap();
     assert!(
@@ -208,7 +212,7 @@ fn error_info_functions_read_current_caught_exception() {
 
     let (mut vm, result) = run_export_vm(&files, "main", "ИнформацияПойманной", vec![]);
     let info = result.unwrap();
-    assert_eq!(type_name(&vm.runtime().heap, info), "Структура");
+    assert_eq!(type_name(&vm.runtime().heap, info), "ИнформацияОбОшибке");
     let description = vm.runtime_mut().member_get(info, "Описание").unwrap();
     assert_eq!(
         value_to_string(&vm.runtime().heap, description).unwrap(),
@@ -306,7 +310,7 @@ fn caught_exception_is_cleared_on_normal_handler_exit() {
     );
     let (mut vm, result) = run_export_vm(&files, "main", "ИнформацияПослеПопытки", vec![]);
     let info = result.unwrap();
-    assert_eq!(type_name(&vm.runtime().heap, info), "Структура");
+    assert_eq!(type_name(&vm.runtime().heap, info), "ИнформацияОбОшибке");
     let description = vm.runtime_mut().member_get(info, "Описание").unwrap();
     assert_eq!(
         value_to_string(&vm.runtime().heap, description).unwrap(),
@@ -324,10 +328,10 @@ fn caught_exception_is_cleared_on_normal_handler_exit() {
         run_export_text(&files, "main", "ПерейтиИзОбработчика", vec![]).unwrap(),
         ""
     );
-    assert_eq!(
-        run_export_text(&files, "main", "ОшибкаВОбработчике", vec![]).unwrap(),
-        "новая"
-    );
+    let nested = run_export_text(&files, "main", "ОшибкаВОбработчике", vec![]).unwrap();
+    assert!(nested.starts_with("{Модуль"), "nested: {nested:?}");
+    assert!(nested.contains("Ошибка в строке:"), "nested: {nested:?}");
+    assert!(nested.contains("новая}"), "nested: {nested:?}");
     assert_eq!(
         run_export_text(&files, "main", "ПослеОшибкиВОбработчике", vec![]).unwrap(),
         ""
@@ -510,4 +514,147 @@ fn vm_roots_host_objects_and_returns_spawned_hosts() {
         .unwrap();
     assert_eq!(spawned_result.as_int(), Some(99));
     assert_eq!(vm.runtime().host_type_name(2), Some("Порождённый"));
+}
+
+const STRUCTURED_ERROR_SOURCE: &str = r#"
+Процедура Бросить(Текст)
+    ВызватьИсключение Текст;
+КонецПроцедуры
+
+Функция ОписаниеПойманной() Экспорт
+    Попытка
+        Бросить("тест-тест-тест");
+    Исключение
+        Возврат ОписаниеОшибки();
+    КонецПопытки;
+КонецФункции
+
+Функция ПодробноПойманной() Экспорт
+    Попытка
+        Бросить("тест-тест-тест");
+    Исключение
+        Возврат ПодробноеПредставлениеОшибки(ИнформацияОбОшибке());
+    КонецПопытки;
+КонецФункции
+
+Функция КраткоПойманной() Экспорт
+    Попытка
+        Бросить("тест-тест-тест");
+    Исключение
+        Возврат КраткоеПредставлениеОшибки(ИнформацияОбОшибке());
+    КонецПопытки;
+КонецФункции
+
+Функция ОписаниеИзИнформации() Экспорт
+    Попытка
+        Бросить("тест-тест-тест");
+    Исключение
+        Возврат ИнформацияОбОшибке().Описание;
+    КонецПопытки;
+КонецФункции
+
+Функция ПричинаПроброса() Экспорт
+    Попытка
+        Бросить("тест-тест-тест");
+    Исключение
+        Оригинал = ИнформацияОбОшибке();
+    КонецПопытки;
+    Попытка
+        ВызватьИсключение Оригинал;
+    Исключение
+        Новая = ИнформацияОбОшибке();
+        Если Новая.Причина = Оригинал И ТипЗнч(Новая.Причина) = Тип("ИнформацияОбОшибке") Тогда
+            Возврат "идентична:" + Строка(Новая.Причина.Описание);
+        Иначе
+            Возврат "различна";
+        КонецЕсли;
+    КонецПопытки;
+    Возврат "нет";
+КонецФункции
+
+Функция ПричинаКонструктора() Экспорт
+    Попытка
+        Бросить("тест-тест-тест");
+    Исключение
+        Оригинал = ИнформацияОбОшибке();
+    КонецПопытки;
+    Объект = Новый ИнформацияОбОшибке("Я новая ошибка", Новый Массив, Оригинал);
+    Попытка
+        ВызватьИсключение Объект;
+    Исключение
+        Пойманная = ИнформацияОбОшибке();
+        Если Пойманная = Объект И Пойманная.Причина = Оригинал Тогда
+            Возврат Пойманная.Описание;
+        Иначе
+            Возврат "нет";
+        КонецЕсли;
+    КонецПопытки;
+    Возврат "нет";
+КонецФункции
+
+Функция Заполненность() Экспорт
+    Попытка
+        ВызватьИсключение "бум";
+    Исключение
+        Возврат ?(ЗначениеЗаполнено(ИнформацияОбОшибке()), 1, 0);
+    КонецПопытки;
+КонецФункции
+
+Функция КороткаяОшибка() Экспорт
+    Попытка
+        Х = 1 / 0;
+    Исключение
+        Возврат ОписаниеОшибки() + "|" + ИнформацияОбОшибке().Описание;
+    КонецПопытки;
+КонецФункции
+"#;
+
+#[test]
+fn explicit_raise_creates_located_error_info_with_cause_and_short_runtime_errors() {
+    let files = [("main.os", STRUCTURED_ERROR_SOURCE)];
+
+    let rich = run_export_text(&files, "main", "ОписаниеПойманной", vec![]).unwrap();
+    assert!(rich.starts_with("{Модуль"), "rich: {rich:?}");
+    assert!(rich.contains("Ошибка в строке:"), "rich: {rich:?}");
+    assert!(rich.contains("тест-тест-тест}"), "rich: {rich:?}");
+    assert!(
+        !rich.contains("ВызватьИсключение"),
+        "rich description must not include source snippet: {rich:?}"
+    );
+
+    let detailed = run_export_text(&files, "main", "ПодробноПойманной", vec![]).unwrap();
+    assert!(detailed.starts_with("{Модуль"), "detailed: {detailed:?}");
+    assert!(detailed.contains("Ошибка в строке:"), "detailed: {detailed:?}");
+    assert!(detailed.contains("тест-тест-тест}"), "detailed: {detailed:?}");
+    assert!(
+        detailed.contains("ВызватьИсключение"),
+        "detailed description must include the source line: {detailed:?}"
+    );
+
+    assert_eq!(
+        run_export_text(&files, "main", "КраткоПойманной", vec![]).unwrap(),
+        "тест-тест-тест"
+    );
+    assert_eq!(
+        run_export_text(&files, "main", "ОписаниеИзИнформации", vec![]).unwrap(),
+        "тест-тест-тест"
+    );
+    assert_eq!(
+        run_export_text(&files, "main", "ПричинаПроброса", vec![]).unwrap(),
+        "идентична:тест-тест-тест"
+    );
+    assert_eq!(
+        run_export_text(&files, "main", "ПричинаКонструктора", vec![]).unwrap(),
+        "Я новая ошибка"
+    );
+    assert_eq!(
+        run_export(&files, "main", "Заполненность", vec![])
+            .unwrap()
+            .as_int(),
+        Some(1)
+    );
+    assert_eq!(
+        run_export_text(&files, "main", "КороткаяОшибка", vec![]).unwrap(),
+        "Деление на ноль|Деление на ноль"
+    );
 }

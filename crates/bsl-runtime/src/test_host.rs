@@ -183,7 +183,7 @@ impl HostObject for UnitTestHost {
                 }
             }
             "тестпройден" => {}
-            "тестпровален" => {
+            "тестпровален" | "прерватьтест" => {
                 let message = require_arg(name, args, 0)?;
                 let text = value_to_string(heap, message)?;
                 self.bump_checks();

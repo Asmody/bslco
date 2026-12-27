@@ -459,7 +459,7 @@ fn foreach_cleanup_handles_body_exception_before_try_handler() {
                 && b.ops.iter().any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
                 && matches!(
                     b.terminator,
-                    AirTerminator::Raise { value: None, unwind: Some(t) } if t == catch.id
+                    AirTerminator::Raise { value: None, unwind: Some(t), .. } if t == catch.id
                 )
         })
         .expect("foreach cleanup handler targeting catch");
@@ -539,17 +539,17 @@ fn nested_foreach_iterator_cleanup_chain_validates() {
         .find(|b| {
             matches!(
                 b.terminator,
-                AirTerminator::Raise { value: None, unwind: Some(t) } if t != b.id
+                AirTerminator::Raise { value: None, unwind: Some(t), .. } if t != b.id
             )
         })
         .expect("inner cleanup");
     let outer_cleanup = cleanups
         .iter()
-        .find(|b| matches!(b.terminator, AirTerminator::Raise { value: None, unwind: None }))
+        .find(|b| matches!(b.terminator, AirTerminator::Raise { value: None, unwind: None, .. }))
         .expect("outer cleanup");
     assert!(matches!(
         inner_cleanup.terminator,
-        AirTerminator::Raise { value: None, unwind: Some(t) } if t == outer_cleanup.id
+        AirTerminator::Raise { value: None, unwind: Some(t), .. } if t == outer_cleanup.id
     ));
     assert!(inner_cleanup
         .ops
@@ -766,7 +766,7 @@ fn iterator_close_on_return_uses_outer_handler() {
                 && b.ops.iter().any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
                 && matches!(
                     b.terminator,
-                    AirTerminator::Raise { value: None, unwind: Some(t) } if t == catch_id
+                    AirTerminator::Raise { value: None, unwind: Some(t), .. } if t == catch_id
                 )
         })
         .expect("iterator cleanup block")
@@ -809,14 +809,14 @@ fn iterator_close_on_return_uses_outer_iterator_cleanup() {
     assert_eq!(cleanups.len(), 2, "{cleanups:?}");
     let outer_cleanup = cleanups
         .iter()
-        .find(|b| matches!(b.terminator, AirTerminator::Raise { value: None, unwind: None }))
+        .find(|b| matches!(b.terminator, AirTerminator::Raise { value: None, unwind: None, .. }))
         .expect("outer cleanup");
     let inner_cleanup = cleanups
         .iter()
         .find(|b| {
             matches!(
                 b.terminator,
-                AirTerminator::Raise { value: None, unwind: Some(t) } if t == outer_cleanup.id
+                AirTerminator::Raise { value: None, unwind: Some(t), .. } if t == outer_cleanup.id
             )
         })
         .expect("inner cleanup");
@@ -838,4 +838,70 @@ fn iterator_close_on_return_uses_outer_iterator_cleanup() {
     assert_eq!(closes[1].unwind, None, "outer close: {:?}", closes[1]);
     assert_ne!(closes[0].unwind, Some(inner_cleanup.id));
     assert_ne!(closes[1].unwind, Some(outer_cleanup.id));
+}
+
+#[test]
+fn raise_span_propagates_to_bytecode_and_survives_optimization() {
+    let source = "Процедура П()\n    ВызватьИсключение \"ошибка\";\nКонецПроцедуры";
+    let text = SourceText::new(SourceId(0), "t.os", source);
+    let parsed = parse_module(&text);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let bound = bind_module(&parsed.module, &ContextRegistry::new());
+    assert!(bound.diagnostics.is_empty(), "{:?}", bound.diagnostics);
+    let lowered = lower_module(&bound.module, "test");
+    assert_eq!(lowered.module.validate(), Ok(()));
+
+    let function = lowered
+        .module
+        .functions
+        .iter()
+        .find(|function| function.name == "П")
+        .expect("function П");
+    let raise_block = function
+        .blocks
+        .iter()
+        .find(|block| {
+            matches!(
+                block.terminator,
+                AirTerminator::Raise { value: Some(_), .. }
+            )
+        })
+        .expect("explicit raise block");
+    let span = match &raise_block.terminator {
+        AirTerminator::Raise { span, .. } => *span,
+        _ => unreachable!(),
+    };
+    assert_eq!(text.line_col(span.start).0, 2);
+    assert!(
+        source[span.start..span.end].starts_with("ВызватьИсключение"),
+        "unexpected raise span slice: {:?}",
+        &source[span.start..span.end]
+    );
+
+    let optimized = optimize_module(&lowered.module);
+    let optimized_span = optimized
+        .functions
+        .iter()
+        .find(|function| function.name == "П")
+        .and_then(|function| {
+            function.blocks.iter().find_map(|block| match &block.terminator {
+                AirTerminator::Raise { value: Some(_), span, .. } => Some(*span),
+                _ => None,
+            })
+        })
+        .expect("optimized explicit raise span");
+    assert_eq!(optimized_span, span);
+
+    let bytecode = encode_module(&optimized).expect("encode module");
+    let bytecode_function = bytecode
+        .functions
+        .iter()
+        .find(|function| function.name == "П")
+        .expect("bytecode function П");
+    let raise_op = bytecode_function
+        .ops
+        .iter()
+        .find(|op| matches!(op.instr, BytecodeInstr::Raise { value: Some(_) }))
+        .expect("bytecode raise op");
+    assert_eq!(raise_op.span, span);
 }

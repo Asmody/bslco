@@ -54,6 +54,32 @@ impl AotTarget {
     }
 }
 
+/// Computes the 1-based line number and source line text for a byte offset.
+fn source_line_at(source: &str, offset: usize) -> (u32, String) {
+    let bytes = source.as_bytes();
+    let offset = offset.min(bytes.len());
+    let line_start = bytes[..offset]
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    let line_end = bytes[offset..]
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .map(|index| offset + index)
+        .unwrap_or(bytes.len());
+    let line = bytes[..offset]
+        .iter()
+        .filter(|&&byte| byte == b'\n')
+        .count() as u32
+        + 1;
+    let mut line_text = String::from_utf8_lossy(&bytes[line_start..line_end]).into_owned();
+    if line_text.ends_with('\r') {
+        line_text.pop();
+    }
+    (line, line_text)
+}
+
 /// Errors produced by the LLVM emitter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LlvmError {
@@ -119,12 +145,30 @@ pub fn emit_program_core(
     modules: &[AirModule],
     target: AotTarget,
 ) -> Result<LlvmProgram, LlvmError> {
-    let (emitted_modules, _) = emit_program_modules(program, modules, target)?;
+    emit_program_core_impl(program, modules, target, None, &[])
+}
+
+fn emit_program_core_impl(
+    program: &LinkedProgram,
+    modules: &[AirModule],
+    target: AotTarget,
+    script_path: Option<&str>,
+    sources: &[Option<&str>],
+) -> Result<LlvmProgram, LlvmError> {
+    let (emitted_modules, _) = emit_program_modules(program, modules, target, sources)?;
     let modules_meta: Vec<LlvmModule> = emitted_modules
         .iter()
         .map(|emitted| emitted.module.clone())
         .collect();
-    let main_ir = emit_main_ir(target, modules, &modules_meta)?;
+    let main_ir = match script_path {
+        Some(script_path) => emit_main_ir_with_mode(
+            target,
+            modules,
+            &modules_meta,
+            MainMode::WithPath(script_path),
+        )?,
+        None => emit_main_ir(target, modules, &modules_meta)?,
+    };
     Ok(assemble_program(target, emitted_modules, main_ir))
 }
 
@@ -136,14 +180,19 @@ pub fn emit_program_core_with_script_path(
     target: AotTarget,
     script_path: &str,
 ) -> Result<LlvmProgram, LlvmError> {
-    let (emitted_modules, _) = emit_program_modules(program, modules, target)?;
-    let modules_meta: Vec<LlvmModule> = emitted_modules
-        .iter()
-        .map(|emitted| emitted.module.clone())
-        .collect();
-    let main_ir =
-        emit_main_ir_with_mode(target, modules, &modules_meta, MainMode::WithPath(script_path))?;
-    Ok(assemble_program(target, emitted_modules, main_ir))
+    emit_program_core_impl(program, modules, target, Some(script_path), &[])
+}
+
+/// Emits deterministic textual LLVM IR with script path metadata and module
+/// source texts used to attach raise locations to explicit `Raise` terms.
+pub fn emit_program_core_with_script_path_and_sources(
+    program: &LinkedProgram,
+    modules: &[AirModule],
+    target: AotTarget,
+    script_path: &str,
+    sources: &[Option<&str>],
+) -> Result<LlvmProgram, LlvmError> {
+    emit_program_core_impl(program, modules, target, Some(script_path), sources)
 }
 
 /// Emits deterministic textual LLVM IR for static AOT test mode.
@@ -157,7 +206,27 @@ pub fn emit_test_program_core(
     entry_module: ModuleId,
     script_path: &str,
 ) -> Result<LlvmProgram, LlvmError> {
-    let (emitted_modules, index) = emit_program_modules(program, modules, target)?;
+    emit_test_program_core_with_sources(
+        program,
+        modules,
+        target,
+        entry_module,
+        script_path,
+        &[],
+    )
+}
+
+/// Emits deterministic textual LLVM IR for static AOT test mode with module
+/// source texts used for raise location descriptions.
+pub fn emit_test_program_core_with_sources(
+    program: &LinkedProgram,
+    modules: &[AirModule],
+    target: AotTarget,
+    entry_module: ModuleId,
+    script_path: &str,
+    sources: &[Option<&str>],
+) -> Result<LlvmProgram, LlvmError> {
+    let (emitted_modules, index) = emit_program_modules(program, modules, target, sources)?;
     let test_exports = resolve_test_exports(program, modules, &index, entry_module)?;
     let modules_meta: Vec<LlvmModule> = emitted_modules
         .iter()
@@ -215,13 +284,15 @@ fn emit_program_modules(
     program: &LinkedProgram,
     modules: &[AirModule],
     target: AotTarget,
+    sources: &[Option<&str>],
 ) -> Result<(Vec<EmittedModule>, ProgramIndex), LlvmError> {
     validate_program_modules(program, modules)?;
     let index = ProgramIndex::new(program, modules);
     let mut emitted_modules = Vec::with_capacity(modules.len());
     for (module_index, module) in modules.iter().enumerate() {
         let module_id = module_index as ModuleId;
-        let emitted = emit_module(program, modules, &index, module_id, module, target)?;
+        let source = sources.get(module_index).and_then(|source| *source);
+        let emitted = emit_module(program, modules, &index, module_id, module, target, source)?;
         emitted_modules.push(emitted);
     }
     Ok((emitted_modules, index))
@@ -977,6 +1048,7 @@ fn scan_module(
     index: &ProgramIndex,
     module_id: ModuleId,
     module: &AirModule,
+    source: Option<&str>,
     strings: &mut StringPool,
 ) -> Result<Vec<String>, LlvmError> {
     let mut external_functions: Vec<String> = Vec::new();
@@ -994,6 +1066,20 @@ fn scan_module(
         for block in &function.blocks {
             if matches!(block.terminator, AirTerminator::Unreachable) {
                 strings.intern(UNREACHABLE_MESSAGE);
+            }
+            if let AirTerminator::Raise {
+                value: Some(_),
+                span,
+                ..
+            } = &block.terminator
+            {
+                if let Some(source) = source {
+                    if span.start <= source.len() {
+                        strings.intern(&module.name);
+                        let (_, line_text) = source_line_at(source, span.start);
+                        strings.intern(&line_text);
+                    }
+                }
             }
             for (op_index, op) in block.ops.iter().enumerate() {
                 match &op.instr {
@@ -1105,9 +1191,12 @@ fn emit_module(
     module_id: ModuleId,
     module: &AirModule,
     target: AotTarget,
+    source: Option<&str>,
 ) -> Result<EmittedModule, LlvmError> {
     let mut strings = StringPool::new(module_id);
-    let external_functions = scan_module(program, modules, index, module_id, module, &mut strings)?;
+    let external_functions = scan_module(
+        program, modules, index, module_id, module, source, &mut strings,
+    )?;
 
     let mut ir = String::new();
     writeln!(ir, "; bsl-llvm M4a core module").unwrap();
@@ -1170,7 +1259,7 @@ fn emit_module(
             is_entry,
         });
         ir.push_str(&emit_function(
-            program, modules, index, module_id, module, function, &strings,
+            program, modules, index, module_id, module, function, &strings, source,
         )?);
     }
 
@@ -1187,17 +1276,25 @@ fn emit_module(
     })
 }
 
-fn emit_function(
-    program: &LinkedProgram,
-    modules: &[AirModule],
-    index: &ProgramIndex,
+fn emit_function<'a, 's>(
+    program: &'a LinkedProgram,
+    modules: &'a [AirModule],
+    index: &'a ProgramIndex,
     module_id: ModuleId,
-    module: &AirModule,
-    function: &AirFunction,
-    strings: &StringPool,
+    module: &'a AirModule,
+    function: &'a AirFunction,
+    strings: &'a StringPool,
+    module_source: Option<&'s str>,
 ) -> Result<String, LlvmError> {
     let mut emitter = FunctionEmitter::new(
-        program, modules, index, module_id, module, function, strings,
+        program,
+        modules,
+        index,
+        module_id,
+        module,
+        function,
+        strings,
+        module_source,
     );
     emitter.emit()?;
     Ok(emitter.out)
@@ -1266,7 +1363,7 @@ fn plan_function(function: &AirFunction) -> FunctionPlan {
     plan
 }
 
-struct FunctionEmitter<'a> {
+struct FunctionEmitter<'a, 's> {
     program: &'a LinkedProgram,
     modules: &'a [AirModule],
     index: &'a ProgramIndex,
@@ -1274,6 +1371,7 @@ struct FunctionEmitter<'a> {
     module: &'a AirModule,
     function: &'a AirFunction,
     strings: &'a StringPool,
+    module_source: Option<&'s str>,
     plan: FunctionPlan,
     local_slots: usize,
     alloc_slots: usize,
@@ -1285,7 +1383,7 @@ struct FunctionEmitter<'a> {
     next_arg_buffer: usize,
 }
 
-impl<'a> FunctionEmitter<'a> {
+impl<'a, 's> FunctionEmitter<'a, 's> {
     fn new(
         program: &'a LinkedProgram,
         modules: &'a [AirModule],
@@ -1294,6 +1392,7 @@ impl<'a> FunctionEmitter<'a> {
         module: &'a AirModule,
         function: &'a AirFunction,
         strings: &'a StringPool,
+        module_source: Option<&'s str>,
     ) -> Self {
         let plan = plan_function(function);
         let local_slots = function.slots.len();
@@ -1310,6 +1409,7 @@ impl<'a> FunctionEmitter<'a> {
             module,
             function,
             strings,
+            module_source,
             plan,
             local_slots,
             alloc_slots,
@@ -2218,14 +2318,28 @@ impl<'a> FunctionEmitter<'a> {
                 ));
                 self.emit_line("br label %bsl.exit.ok");
             }
-            AirTerminator::Raise { value, unwind } => {
+            AirTerminator::Raise { value, unwind, span } => {
                 let status = self.temp("st");
                 match value {
                     Some(value) => {
                         let ptr = self.value_ptr(*value);
-                        self.emit_line(&format!(
-                            "{status} = call i32 @bsl_raise_value(ptr %rt, ptr {ptr})"
-                        ));
+                        let location = self
+                            .module_source
+                            .filter(|source| span.start <= source.len())
+                            .map(|source| source_line_at(source, span.start));
+                        if let Some((line, source_line)) = location {
+                            let module_symbol = self.strings.symbol(&self.module.name);
+                            let line_symbol = self.strings.symbol(&source_line);
+                            self.emit_line(&format!(
+                                "{status} = call i32 @bsl_raise_value_at(ptr %rt, ptr {ptr}, ptr @{module_symbol}, i32 {}, i32 {line}, ptr @{line_symbol}, i32 {})",
+                                self.module.name.len(),
+                                source_line.len()
+                            ));
+                        } else {
+                            self.emit_line(&format!(
+                                "{status} = call i32 @bsl_raise_value(ptr %rt, ptr {ptr})"
+                            ));
+                        }
                     }
                     None => {
                         self.emit_line(&format!("{status} = call i32 @bsl_raise_current(ptr %rt)"));

@@ -161,8 +161,12 @@ fn encode_function(function: &AirFunction) -> BytecodeFunction {
             ops.push(BytecodeOp { instr, span: op.span });
             unwind_targets.push(op.unwind.map(block_pc));
         }
-        let (instr, unwind) = match &block.terminator {
-            AirTerminator::Jump(target) => (BytecodeInstr::Jump { target: block_pc(*target) }, None),
+        let (instr, unwind, span) = match &block.terminator {
+            AirTerminator::Jump(target) => (
+                BytecodeInstr::Jump { target: block_pc(*target) },
+                None,
+                block.span,
+            ),
             AirTerminator::Branch { condition, then_block, else_block } => (
                 BytecodeInstr::Branch {
                     condition: *condition,
@@ -170,15 +174,21 @@ fn encode_function(function: &AirFunction) -> BytecodeFunction {
                     else_pc: block_pc(*else_block),
                 },
                 None,
+                block.span,
             ),
-            AirTerminator::Return { value } => (BytecodeInstr::Return { value: *value }, None),
-            AirTerminator::Raise { value, unwind } => (
+            AirTerminator::Return { value } => (
+                BytecodeInstr::Return { value: *value },
+                None,
+                block.span,
+            ),
+            AirTerminator::Raise { value, unwind, span } => (
                 BytecodeInstr::Raise { value: *value },
                 unwind.map(block_pc),
+                *span,
             ),
-            AirTerminator::Unreachable => (BytecodeInstr::Unreachable, None),
+            AirTerminator::Unreachable => (BytecodeInstr::Unreachable, None, block.span),
         };
-        ops.push(BytecodeOp { instr, span: block.span });
+        ops.push(BytecodeOp { instr, span });
         unwind_targets.push(unwind);
     }
 

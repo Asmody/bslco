@@ -7,6 +7,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::collections;
 use crate::decimal::Decimal;
 use crate::error::RuntimeError;
+use crate::error_info::{self, ErrorInfoState, ErrorLocation};
 use crate::filesystem;
 use crate::heap::{
     CallableValue, FileState, Heap, HeapObject, HostId, IteratorState, RefTarget, TextEncoding,
@@ -248,11 +249,24 @@ impl Runtime {
     }
 
     pub fn alloc_error_info(&mut self, description: &str) -> Value {
-        let text = self.alloc_string(description);
-        let id = self
-            .heap
-            .alloc(HeapObject::Structure(vec![("Описание".to_string(), text)]));
+        self.alloc_error_info_state(ErrorInfoState {
+            description: crate::encode_utf16(description),
+            cause: None,
+            location: None,
+        })
+    }
+
+    pub fn alloc_error_info_state(&mut self, state: ErrorInfoState) -> Value {
+        let id = self.heap.alloc(HeapObject::ErrorInfo(state));
         Value::obj(id)
+    }
+
+    pub fn alloc_located_error_info(&mut self, description: &str, location: ErrorLocation) -> Value {
+        self.alloc_error_info_state(ErrorInfoState {
+            description: crate::encode_utf16(description),
+            cause: None,
+            location: Some(location),
+        })
     }
 
     pub fn set_named_global(&mut self, name: &str, value: Value) {
@@ -766,6 +780,23 @@ impl Runtime {
                     Ok(self.make_bound_method(object, name))
                 }
             }
+            ObjectKind::ErrorInfo => match name.to_lowercase().as_str() {
+                "описание" => {
+                    let description = match self.heap.get(object_id)? {
+                        HeapObject::ErrorInfo(state) => crate::decode_utf16(&state.description),
+                        _ => String::new(),
+                    };
+                    Ok(self.alloc_string(&description))
+                }
+                "причина" => {
+                    let cause = match self.heap.get(object_id)? {
+                        HeapObject::ErrorInfo(state) => state.cause,
+                        _ => None,
+                    };
+                    Ok(cause.unwrap_or(Value::undefined()))
+                }
+                _ => Err(RuntimeError::UnknownMember(name.to_string())),
+            },
             ObjectKind::Other => Err(RuntimeError::UnknownMember(name.to_string())),
         }
     }
@@ -836,6 +867,7 @@ impl Runtime {
             ObjectKind::TextDocument => {
                 crate::text_document::set_property(self, object_id, name, value)
             }
+            ObjectKind::ErrorInfo => Err(RuntimeError::UnknownMember(name.to_string())),
             ObjectKind::TypeDescription
             | ObjectKind::NumberQualifiers
             | ObjectKind::StringQualifiers
@@ -952,6 +984,7 @@ impl Runtime {
                     | ObjectKind::File
                     | ObjectKind::JsonReader
                     | ObjectKind::JsonWriter
+                    | ObjectKind::ErrorInfo
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
                         Err(RuntimeError::TypeMismatch {
@@ -1045,6 +1078,7 @@ impl Runtime {
                     | ObjectKind::File
                     | ObjectKind::JsonReader
                     | ObjectKind::JsonWriter
+                    | ObjectKind::ErrorInfo
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
                         Err(RuntimeError::TypeMismatch {
@@ -1184,6 +1218,7 @@ impl Runtime {
             | ObjectKind::EnumType
             | ObjectKind::EnumValue
             | ObjectKind::Reflector
+            | ObjectKind::ErrorInfo
             | ObjectKind::Other => Err(RuntimeError::UnknownMethod(name.to_string())),
         }
     }
@@ -1325,7 +1360,12 @@ impl Runtime {
             }
             "подробноепредставлениеошибки" => {
                 let arg = single_builtin_arg(name, &args)?;
-                let text = self.error_description_text(arg)?;
+                let text = error_info::detailed_description(&self.heap, arg);
+                Ok(self.alloc_string(&text))
+            }
+            "краткоепредставлениеошибки" => {
+                let arg = single_builtin_arg(name, &args)?;
+                let text = error_info::short_description(&self.heap, arg);
                 Ok(self.alloc_string(&text))
             }
             "сокрлп" => {
@@ -2449,24 +2489,6 @@ impl Runtime {
         Ok(Value::obj(id))
     }
 
-    fn error_description_text(&self, value: Value) -> Result<String, RuntimeError> {
-        if value.tag() == ValueTag::Obj {
-            if let Some(id) = value.as_obj() {
-                let description = match self.heap.get(id)? {
-                    HeapObject::Structure(fields) | HeapObject::FixedStructure(fields) => fields
-                        .iter()
-                        .find(|(key, _)| key.to_lowercase() == "описание")
-                        .map(|(_, value)| *value),
-                    _ => None,
-                };
-                if let Some(description) = description {
-                    return ops::value_to_string(&self.heap, description);
-                }
-            }
-        }
-        ops::value_to_string(&self.heap, value)
-    }
-
     pub fn make_ref_cell(&mut self, value: Value) -> ObjId {
         self.heap.alloc(HeapObject::Ref(RefTarget::Cell(value)))
     }
@@ -2646,7 +2668,8 @@ impl Runtime {
                         | ObjectKind::RegexMatchCollection
                         | ObjectKind::RegexMatch
                         | ObjectKind::RegexGroupCollection
-                        | ObjectKind::RegexGroup => self.member_get(object, &name),
+                        | ObjectKind::RegexGroup
+                        | ObjectKind::ErrorInfo => self.member_get(object, &name),
                         ObjectKind::Array
                         | ObjectKind::FixedArray
                         | ObjectKind::Map
@@ -2749,6 +2772,7 @@ impl Runtime {
                         | ObjectKind::File
                         | ObjectKind::JsonReader
                         | ObjectKind::JsonWriter
+                        | ObjectKind::ErrorInfo
                         | ObjectKind::Host(_)
                         | ObjectKind::Other => {
                             Err(RuntimeError::TypeMismatch {
@@ -2866,9 +2890,83 @@ impl Runtime {
             "деревозначений" | "valuetree" => Ok(tree::new_value_tree(self)),
             "файл" | "file" => self.new_file_object(&args),
             "системнаяинформация" | "systeminfo" => self.new_system_info_object(&args),
+            "информацияобошибке" | "errorinfo" => self.new_error_info_object(&args),
             "регулярноевыражение" | "regex" => crate::regex::new_pattern_object(self, &args),
             _ => Err(RuntimeError::UnknownType(type_name.to_string())),
         }
+    }
+
+    fn new_error_info_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
+        if args.len() > 3 {
+            return Err(RuntimeError::Bsl(
+                "Слишком много фактических параметров для конструктора ИнформацияОбОшибке"
+                    .to_string(),
+            ));
+        }
+        let description = match args.first().copied() {
+            None => String::new(),
+            Some(value)
+                if matches!(
+                    value.tag(),
+                    ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+                ) =>
+            {
+                String::new()
+            }
+            Some(value) if value.tag() == ValueTag::Str => {
+                ops::decode_string(&self.heap, value)?
+            }
+            Some(value) => {
+                return Err(constructor_type_error(
+                    &self.heap,
+                    "ИнформацияОбОшибке",
+                    value,
+                ))
+            }
+        };
+        if let Some(stack) = args.get(1).copied() {
+            let valid_stack = match stack.tag() {
+                ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => true,
+                ValueTag::Obj => match stack.as_obj().map(|id| self.heap.get(id)) {
+                    Some(Ok(HeapObject::Array(_)))
+                    | Some(Ok(HeapObject::FixedArray(_))) => true,
+                    _ => false,
+                },
+                _ => false,
+            };
+            if !valid_stack {
+                return Err(constructor_type_error(
+                    &self.heap,
+                    "ИнформацияОбОшибке",
+                    stack,
+                ));
+            }
+        }
+        let cause = match args.get(2).copied() {
+            None => None,
+            Some(value)
+                if matches!(
+                    value.tag(),
+                    ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+                ) =>
+            {
+                None
+            }
+            Some(value) if error_info::is_error_info(&self.heap, value) => Some(value),
+            Some(value) => {
+                return Err(constructor_type_error(
+                    &self.heap,
+                    "ИнформацияОбОшибке",
+                    value,
+                ))
+            }
+        };
+        let state = ErrorInfoState {
+            description: crate::encode_utf16(&description),
+            cause,
+            location: None,
+        };
+        Ok(self.alloc_error_info_state(state))
     }
 
     fn new_file_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
@@ -3181,6 +3279,7 @@ impl Runtime {
                     | HeapObject::RegexPattern(_)
                     | HeapObject::RegexMatch(_)
                     | HeapObject::RegexGroup(_)
+                    | HeapObject::ErrorInfo(_)
                     | HeapObject::ScriptInstance { .. } => {
                         return Err(RuntimeError::Unsupported(format!(
                             "Итератор не поддерживается для типа {}",
@@ -3934,6 +4033,7 @@ enum ObjectKind {
     RegexMatch,
     RegexGroupCollection,
     RegexGroup,
+    ErrorInfo,
     Host(HostId),
     Other,
 }
@@ -3980,6 +4080,7 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::RegexMatch(_) => ObjectKind::RegexMatch,
         HeapObject::RegexGroupCollection(_) => ObjectKind::RegexGroupCollection,
         HeapObject::RegexGroup(_) => ObjectKind::RegexGroup,
+        HeapObject::ErrorInfo(_) => ObjectKind::ErrorInfo,
         HeapObject::Host { id, .. } => ObjectKind::Host(*id),
         HeapObject::Decimal(_)
         | HeapObject::String(_)

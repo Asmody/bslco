@@ -29,6 +29,8 @@ pub struct VmModule {
     pub symbol_functions: HashMap<SymbolId, FuncId>,
     pub global_symbols: HashMap<SymbolId, GlobalId>,
     pub module_objects: HashMap<String, ModuleId>,
+    /// Source text retained for error descriptions and diagnostics.
+    pub source_text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -144,6 +146,7 @@ impl VmProgram {
                     .get(index)
                     .map(|module| module.module_objects.clone())
                     .unwrap_or_default(),
+                source_text: None,
             });
         }
         let module_paths = vec![None; modules.len()];
@@ -165,6 +168,18 @@ impl VmProgram {
         self.module_paths
             .get(id as usize)
             .and_then(|path| path.as_deref())
+    }
+
+    pub fn set_module_source(&mut self, id: ModuleId, source: String) {
+        if let Some(module) = self.modules.get_mut(id as usize) {
+            module.source_text = Some(source);
+        }
+    }
+
+    pub fn module_source(&self, id: ModuleId) -> Option<&str> {
+        self.modules
+            .get(id as usize)
+            .and_then(|module| module.source_text.as_deref())
     }
 
     /// Appends a dynamically compiled module, assigning it the next module id.

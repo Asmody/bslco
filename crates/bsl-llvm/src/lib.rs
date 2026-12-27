@@ -17,8 +17,10 @@ pub use build::{
     LlvmBuildError,
 };
 pub use emit::{
-    emit_program_core, emit_program_core_with_script_path, emit_test_program_core, AotTarget,
-    LlvmError, LlvmModule, LlvmProgram, LlvmSymbol,
+    emit_program_core, emit_program_core_with_script_path,
+    emit_program_core_with_script_path_and_sources, emit_test_program_core,
+    emit_test_program_core_with_sources, AotTarget, LlvmError, LlvmModule, LlvmProgram,
+    LlvmSymbol,
 };
 pub use toolchain::{
     discover_toolchain, find_clang, find_runtime_staticlib, LinkerKind, Toolchain,

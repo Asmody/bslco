@@ -119,7 +119,11 @@ fn validator_requires_unwind_targets_to_be_handler_blocks() {
     assert!(errors.iter().any(|e| e.code == "air.bad_unwind_target"), "{errors:?}");
 
     let mut module = valid_module();
-    module.functions[0].blocks[0].terminator = AirTerminator::Raise { value: None, unwind: Some(0) };
+    module.functions[0].blocks[0].terminator = AirTerminator::Raise {
+        value: None,
+        unwind: Some(0),
+        span: span(),
+    };
     let errors = module.validate().unwrap_err();
     assert!(errors.iter().any(|e| e.code == "air.bad_unwind_target"), "{errors:?}");
 }
@@ -176,7 +180,11 @@ fn validator_accepts_try_and_cleanup_handler_blocks() {
         id: 1,
         handler: true,
         ops: vec![AirOp { instr: AirInstr::IteratorClose { iterator: 0 }, unwind: None, span: span() }],
-        terminator: AirTerminator::Raise { value: None, unwind: None },
+        terminator: AirTerminator::Raise {
+            value: None,
+            unwind: None,
+            span: span(),
+        },
         span: span(),
     });
     assert_eq!(module.validate(), Ok(()));
