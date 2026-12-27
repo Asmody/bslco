@@ -1,0 +1,1611 @@
+//! Standard-library-only UTF-16 regular expression engine and runtime object
+//! helpers for `РегулярноеВыражение`.
+
+use crate::error::RuntimeError;
+use crate::heap::{
+    Heap, HeapObject, RegexGroupCollectionState, RegexGroupState, RegexMatchCollectionState,
+    RegexMatchState, RegexPatternState,
+};
+use crate::ops;
+use crate::runtime::Runtime;
+use crate::value::{ObjId, Value, ValueTag};
+
+const MAX_NESTING_DEPTH: usize = 256;
+const MAX_REPEAT_COPIES: usize = 10_000;
+const MAX_MATCH_STEPS: usize = 2_000_000;
+
+/// Compilation/matching options. Both flags default to `true` to mirror the
+/// BSL object's default property values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegexFlags {
+    pub ignore_case: bool,
+    pub multiline: bool,
+}
+
+impl Default for RegexFlags {
+    fn default() -> Self {
+        Self {
+            ignore_case: true,
+            multiline: true,
+        }
+    }
+}
+
+/// One captured group with absolute 0-based UTF-16 offsets in the input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Capture {
+    pub name: String,
+    pub units: Vec<u16>,
+    pub start: usize,
+    pub length: usize,
+}
+
+/// A single match result (whole match plus capture groups, group 0 first).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegexMatch {
+    pub units: Vec<u16>,
+    pub start: usize,
+    pub length: usize,
+    pub groups: Vec<Capture>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Regex {
+    program: Vec<Inst>,
+    group_names: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Inst {
+    Char(u16),
+    Any,
+    Class(CharClass),
+    Start,
+    End,
+    SaveStart(usize),
+    SaveEnd(usize),
+    Split(usize, usize),
+    Jump(usize),
+    Match,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Expr {
+    Empty,
+    Char(u16),
+    Any,
+    Class(CharClass),
+    Start,
+    End,
+    Group {
+        capture: Option<usize>,
+        expr: Box<Expr>,
+    },
+    Concat(Vec<Expr>),
+    Alt(Vec<Expr>),
+    Repeat {
+        expr: Box<Expr>,
+        min: usize,
+        max: Option<usize>,
+        greedy: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CharClass {
+    negated: bool,
+    items: Vec<ClassItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ClassItem {
+    Range(u16, u16),
+    Digit,
+    NotDigit,
+    Space,
+    NotSpace,
+    Word,
+    NotWord,
+}
+
+enum ClassAtom {
+    Char(u16),
+    Item(ClassItem),
+}
+
+impl CharClass {
+    fn matches(&self, unit: u16, ignore_case: bool) -> bool {
+        let matched = self
+            .items
+            .iter()
+            .any(|item| item.matches(unit, ignore_case));
+        if self.negated {
+            !matched
+        } else {
+            matched
+        }
+    }
+}
+
+impl ClassItem {
+    fn matches(&self, unit: u16, ignore_case: bool) -> bool {
+        match self {
+            ClassItem::Range(low, high) => {
+                if unit >= *low && unit <= *high {
+                    return true;
+                }
+                if ignore_case {
+                    let folded = fold_unit(unit);
+                    if folded >= *low && folded <= *high {
+                        return true;
+                    }
+                    let low_folded = fold_unit(*low);
+                    let high_folded = fold_unit(*high);
+                    if low_folded <= high_folded
+                        && folded >= low_folded
+                        && folded <= high_folded
+                    {
+                        return true;
+                    }
+                }
+                false
+            }
+            ClassItem::Digit => is_digit_unit_unicode(unit),
+            ClassItem::NotDigit => !is_digit_unit_unicode(unit),
+            ClassItem::Space => is_space_unit(unit),
+            ClassItem::NotSpace => !is_space_unit(unit),
+            ClassItem::Word => is_word_unit(unit),
+            ClassItem::NotWord => !is_word_unit(unit),
+        }
+    }
+}
+
+struct Parser<'a> {
+    units: &'a [u16],
+    pos: usize,
+    groups: Vec<Option<String>>,
+    depth: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn new(units: &'a [u16]) -> Self {
+        Self {
+            units,
+            pos: 0,
+            groups: Vec::new(),
+            depth: 0,
+        }
+    }
+
+    fn peek(&self) -> Option<u16> {
+        self.units.get(self.pos).copied()
+    }
+
+    fn bump(&mut self) -> Option<u16> {
+        let unit = self.peek()?;
+        self.pos += 1;
+        Some(unit)
+    }
+
+    fn expect(&mut self, expected: u16, detail: &str) -> Result<(), RuntimeError> {
+        if self.peek() == Some(expected) {
+            self.pos += 1;
+            Ok(())
+        } else {
+            Err(pattern_error(detail))
+        }
+    }
+
+    fn parse(&mut self) -> Result<Expr, RuntimeError> {
+        let expr = self.parse_alternation()?;
+        if self.pos < self.units.len() {
+            if self.units[self.pos] == byte(b')') {
+                return Err(pattern_error("лишняя закрывающая скобка"));
+            }
+            return Err(pattern_error("неожиданный символ"));
+        }
+        Ok(expr)
+    }
+
+    fn parse_alternation(&mut self) -> Result<Expr, RuntimeError> {
+        let mut branches = vec![self.parse_sequence()?];
+        while self.peek() == Some(byte(b'|')) {
+            self.pos += 1;
+            branches.push(self.parse_sequence()?);
+        }
+        if branches.len() == 1 {
+            Ok(branches.pop().unwrap_or(Expr::Empty))
+        } else {
+            Ok(Expr::Alt(branches))
+        }
+    }
+
+    fn parse_sequence(&mut self) -> Result<Expr, RuntimeError> {
+        let mut items = Vec::new();
+        while let Some(unit) = self.peek() {
+            if unit == byte(b'|') || unit == byte(b')') {
+                break;
+            }
+            let atom = self.parse_atom()?;
+            items.push(self.parse_quantifier(atom)?);
+        }
+        if items.is_empty() {
+            Ok(Expr::Empty)
+        } else if items.len() == 1 {
+            Ok(items.pop().unwrap_or(Expr::Empty))
+        } else {
+            Ok(Expr::Concat(items))
+        }
+    }
+
+    fn parse_atom(&mut self) -> Result<Expr, RuntimeError> {
+        let Some(unit) = self.bump() else {
+            return Err(pattern_error("неожиданный конец шаблона"));
+        };
+        if unit == byte(b'(') {
+            return self.parse_group();
+        }
+        if unit == byte(b'[') {
+            return self.parse_class();
+        }
+        if unit == byte(b'.') {
+            return Ok(Expr::Any);
+        }
+        if unit == byte(b'^') {
+            return Ok(Expr::Start);
+        }
+        if unit == byte(b'$') {
+            return Ok(Expr::End);
+        }
+        if unit == byte(b'\\') {
+            return self.parse_escape();
+        }
+        if unit == byte(b'*') || unit == byte(b'+') || unit == byte(b'?') {
+            return Err(pattern_error("квантификатор без предшествующего выражения"));
+        }
+        if unit == byte(b'{')
+            && self
+                .units
+                .get(self.pos)
+                .copied()
+                .map(is_digit_unit)
+                .unwrap_or(false)
+        {
+            return Err(pattern_error("квантификатор без предшествующего выражения"));
+        }
+        Ok(Expr::Char(unit))
+    }
+
+    fn parse_group(&mut self) -> Result<Expr, RuntimeError> {
+        if self.depth >= MAX_NESTING_DEPTH {
+            return Err(pattern_error("слишком глубокая вложенность групп"));
+        }
+        self.depth += 1;
+        let result = self.parse_group_inner();
+        self.depth -= 1;
+        result
+    }
+
+    fn parse_group_inner(&mut self) -> Result<Expr, RuntimeError> {
+        if self.peek() == Some(byte(b'?')) {
+            self.pos += 1;
+            match self.bump() {
+                Some(unit) if unit == byte(b':') => {
+                    let inner = self.parse_alternation()?;
+                    self.expect(byte(b')'), "незавершённая группа")?;
+                    Ok(Expr::Group {
+                        capture: None,
+                        expr: Box::new(inner),
+                    })
+                }
+                Some(unit) if unit == byte(b'<') => {
+                    let name = self.parse_group_name()?;
+                    let id = self.groups.len();
+                    self.groups.push(Some(name));
+                    let inner = self.parse_alternation()?;
+                    self.expect(byte(b')'), "незавершённая группа")?;
+                    Ok(Expr::Group {
+                        capture: Some(id),
+                        expr: Box::new(inner),
+                    })
+                }
+                Some(_) => Err(pattern_error("неподдерживаемая конструкция группы")),
+                None => Err(pattern_error("незавершённая группа")),
+            }
+        } else {
+            let id = self.groups.len();
+            self.groups.push(None);
+            let inner = self.parse_alternation()?;
+            self.expect(byte(b')'), "незавершённая группа")?;
+            Ok(Expr::Group {
+                capture: Some(id),
+                expr: Box::new(inner),
+            })
+        }
+    }
+
+    fn parse_group_name(&mut self) -> Result<String, RuntimeError> {
+        let start = self.pos;
+        while let Some(unit) = self.peek() {
+            if unit == byte(b'>') {
+                break;
+            }
+            self.pos += 1;
+        }
+        if self.peek() != Some(byte(b'>')) {
+            return Err(pattern_error("незавершённое имя группы"));
+        }
+        let name_units = &self.units[start..self.pos];
+        if name_units.is_empty() {
+            return Err(pattern_error("пустое имя группы"));
+        }
+        if is_digit_unit(name_units[0]) || !name_units.iter().all(|&unit| is_word_unit(unit)) {
+            return Err(pattern_error("недопустимое имя группы"));
+        }
+        let name = String::from_utf16_lossy(name_units);
+        self.pos += 1;
+        Ok(name)
+    }
+
+    fn parse_escape(&mut self) -> Result<Expr, RuntimeError> {
+        let Some(unit) = self.bump() else {
+            return Err(pattern_error("незавершённая escape-последовательность"));
+        };
+        if let Some(item) = class_item_for_escape(unit) {
+            return Ok(Expr::Class(CharClass {
+                negated: false,
+                items: vec![item],
+            }));
+        }
+        let literal = match unit {
+            value if value == byte(b'n') => 0x0A,
+            value if value == byte(b'r') => 0x0D,
+            value if value == byte(b't') => 0x09,
+            value if value == byte(b'f') => 0x0C,
+            value if value == byte(b'v') => 0x0B,
+            value if is_ascii_alphanumeric(value) => {
+                return Err(pattern_error(format!(
+                    "неизвестная escape-последовательность \\{}",
+                    char::from_u32(value as u32).unwrap_or('?')
+                )))
+            }
+            value => value,
+        };
+        Ok(Expr::Char(literal))
+    }
+
+    fn parse_class(&mut self) -> Result<Expr, RuntimeError> {
+        let negated = if self.peek() == Some(byte(b'^')) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        };
+        let mut items = Vec::new();
+        let mut first = true;
+        loop {
+            let Some(unit) = self.peek() else {
+                return Err(pattern_error("незавершённый класс символов"));
+            };
+            if unit == byte(b']') && !first {
+                self.pos += 1;
+                break;
+            }
+            first = false;
+            let atom = self.parse_class_atom()?;
+            let low = match atom {
+                ClassAtom::Char(low) => low,
+                ClassAtom::Item(item) => {
+                    items.push(item);
+                    continue;
+                }
+            };
+            let has_range = self.peek() == Some(byte(b'-'))
+                && self
+                    .units
+                    .get(self.pos + 1)
+                    .copied()
+                    .map(|next| next != byte(b']'))
+                    .unwrap_or(false);
+            if has_range {
+                self.pos += 1;
+                match self.parse_class_atom()? {
+                    ClassAtom::Char(high) => {
+                        if low > high {
+                            return Err(pattern_error("неверный диапазон в классе символов"));
+                        }
+                        items.push(ClassItem::Range(low, high));
+                    }
+                    ClassAtom::Item(_) => {
+                        return Err(pattern_error("недопустимый диапазон в классе символов"));
+                    }
+                }
+            } else {
+                items.push(ClassItem::Range(low, low));
+            }
+        }
+        if items.is_empty() {
+            return Err(pattern_error("пустой класс символов"));
+        }
+        Ok(Expr::Class(CharClass { negated, items }))
+    }
+
+    fn parse_class_atom(&mut self) -> Result<ClassAtom, RuntimeError> {
+        let Some(unit) = self.bump() else {
+            return Err(pattern_error("незавершённый класс символов"));
+        };
+        if unit != byte(b'\\') {
+            return Ok(ClassAtom::Char(unit));
+        }
+        let Some(escape) = self.bump() else {
+            return Err(pattern_error("незавершённая escape-последовательность"));
+        };
+        if let Some(item) = class_item_for_escape(escape) {
+            return Ok(ClassAtom::Item(item));
+        }
+        let literal = match escape {
+            value if value == byte(b'n') => 0x0A,
+            value if value == byte(b'r') => 0x0D,
+            value if value == byte(b't') => 0x09,
+            value if value == byte(b'f') => 0x0C,
+            value if value == byte(b'v') => 0x0B,
+            value if is_ascii_alphanumeric(value) => {
+                return Err(pattern_error(format!(
+                    "неизвестная escape-последовательность в классе символов \\{}",
+                    char::from_u32(value as u32).unwrap_or('?')
+                )))
+            }
+            value => value,
+        };
+        Ok(ClassAtom::Char(literal))
+    }
+
+    fn parse_quantifier(&mut self, atom: Expr) -> Result<Expr, RuntimeError> {
+        let (min, max, has_quantifier) = match self.peek() {
+            Some(unit) if unit == byte(b'*') => {
+                self.pos += 1;
+                (0usize, None, true)
+            }
+            Some(unit) if unit == byte(b'+') => {
+                self.pos += 1;
+                (1usize, None, true)
+            }
+            Some(unit) if unit == byte(b'?') => {
+                self.pos += 1;
+                (0usize, Some(1usize), true)
+            }
+            Some(unit)
+                if unit == byte(b'{')
+                    && self
+                        .units
+                        .get(self.pos + 1)
+                        .copied()
+                        .map(is_digit_unit)
+                        .unwrap_or(false) =>
+            {
+                let (min, max) = self.parse_braced_quantifier()?;
+                (min, max, true)
+            }
+            _ => (0usize, Some(1usize), false),
+        };
+        if !has_quantifier {
+            return Ok(atom);
+        }
+        if matches!(&atom, Expr::Start | Expr::End) {
+            return Err(pattern_error("квантификатор после якоря"));
+        }
+        let greedy = if self.peek() == Some(byte(b'?')) {
+            self.pos += 1;
+            false
+        } else {
+            true
+        };
+        if self.quantifier_starts_here() {
+            return Err(pattern_error("повторный квантификатор"));
+        }
+        Ok(Expr::Repeat {
+            expr: Box::new(atom),
+            min,
+            max,
+            greedy,
+        })
+    }
+
+    fn quantifier_starts_here(&self) -> bool {
+        match self.peek() {
+            Some(unit) if unit == byte(b'*') || unit == byte(b'+') || unit == byte(b'?') => true,
+            Some(unit) if unit == byte(b'{') => self
+                .units
+                .get(self.pos + 1)
+                .copied()
+                .map(is_digit_unit)
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    fn parse_braced_quantifier(&mut self) -> Result<(usize, Option<usize>), RuntimeError> {
+        self.pos += 1; // '{'
+        let min = self.parse_quantifier_number()?;
+        if self.peek() == Some(byte(b'}')) {
+            self.pos += 1;
+            return Ok((min, Some(min)));
+        }
+        if self.peek() != Some(byte(b',')) {
+            return Err(pattern_error("незавершённый квантификатор"));
+        }
+        self.pos += 1;
+        match self.peek() {
+            Some(unit) if unit == byte(b'}') => {
+                self.pos += 1;
+                Ok((min, None))
+            }
+            Some(unit) if is_digit_unit(unit) => {
+                let max = self.parse_quantifier_number()?;
+                if max < min {
+                    return Err(pattern_error("неверный диапазон квантификатора"));
+                }
+                self.expect(byte(b'}'), "незавершённый квантификатор")?;
+                Ok((min, Some(max)))
+            }
+            _ => Err(pattern_error("неверный квантификатор")),
+        }
+    }
+
+    fn parse_quantifier_number(&mut self) -> Result<usize, RuntimeError> {
+        let mut value = 0usize;
+        let mut digits = 0usize;
+        while let Some(unit) = self.peek() {
+            if !is_digit_unit(unit) {
+                break;
+            }
+            digits += 1;
+            value = value
+                .checked_mul(10)
+                .and_then(|value| {
+                    value.checked_add((unit - byte(b'0')) as usize)
+                })
+                .ok_or_else(|| pattern_error("слишком большое значение квантификатора"))?;
+            if value > MAX_REPEAT_COPIES {
+                return Err(pattern_error("слишком большое значение квантификатора"));
+            }
+            self.pos += 1;
+        }
+        if digits == 0 {
+            return Err(pattern_error("неверный квантификатор"));
+        }
+        Ok(value)
+    }
+}
+
+struct Compiler {
+    insts: Vec<Inst>,
+}
+
+impl Compiler {
+    fn new() -> Self {
+        Self { insts: Vec::new() }
+    }
+
+    fn emit(&mut self, inst: Inst) -> usize {
+        self.insts.push(inst);
+        self.insts.len() - 1
+    }
+
+    fn compile_expr(&mut self, expr: &Expr, mapping: &[usize]) {
+        match expr {
+            Expr::Empty => {}
+            Expr::Char(unit) => {
+                self.emit(Inst::Char(*unit));
+            }
+            Expr::Any => {
+                self.emit(Inst::Any);
+            }
+            Expr::Class(class) => {
+                self.emit(Inst::Class(class.clone()));
+            }
+            Expr::Start => {
+                self.emit(Inst::Start);
+            }
+            Expr::End => {
+                self.emit(Inst::End);
+            }
+            Expr::Group { capture, expr } => {
+                if let Some(internal) = capture {
+                    let index = mapping.get(*internal).copied().unwrap_or(0);
+                    self.emit(Inst::SaveStart(index));
+                    self.compile_expr(expr, mapping);
+                    self.emit(Inst::SaveEnd(index));
+                } else {
+                    self.compile_expr(expr, mapping);
+                }
+            }
+            Expr::Concat(items) => {
+                for item in items {
+                    self.compile_expr(item, mapping);
+                }
+            }
+            Expr::Alt(branches) => {
+                self.compile_alt(branches, mapping);
+            }
+            Expr::Repeat {
+                expr,
+                min,
+                max,
+                greedy,
+            } => {
+                for _ in 0..*min {
+                    self.compile_expr(expr, mapping);
+                }
+                match max {
+                    None => self.compile_star(expr, *greedy, mapping),
+                    Some(max) => {
+                        if *max > *min {
+                            for _ in *min..*max {
+                                self.compile_optional(expr, *greedy, mapping);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn compile_alt(&mut self, branches: &[Expr], mapping: &[usize]) {
+        if branches.is_empty() {
+            return;
+        }
+        if branches.len() == 1 {
+            self.compile_expr(&branches[0], mapping);
+            return;
+        }
+        let split = self.emit(Inst::Split(0, 0));
+        let first = self.insts.len();
+        self.compile_expr(&branches[0], mapping);
+        let jump = self.emit(Inst::Jump(0));
+        let second = self.insts.len();
+        self.compile_alt(&branches[1..], mapping);
+        let end = self.insts.len();
+        self.insts[split] = Inst::Split(first, second);
+        self.insts[jump] = Inst::Jump(end);
+    }
+
+    fn compile_star(&mut self, expr: &Expr, greedy: bool, mapping: &[usize]) {
+        let split = self.emit(Inst::Split(0, 0));
+        let body = self.insts.len();
+        self.compile_expr(expr, mapping);
+        self.emit(Inst::Jump(split));
+        let after = self.insts.len();
+        self.insts[split] = if greedy {
+            Inst::Split(body, after)
+        } else {
+            Inst::Split(after, body)
+        };
+    }
+
+    fn compile_optional(&mut self, expr: &Expr, greedy: bool, mapping: &[usize]) {
+        let split = self.emit(Inst::Split(0, 0));
+        let body = self.insts.len();
+        self.compile_expr(expr, mapping);
+        let after = self.insts.len();
+        self.insts[split] = if greedy {
+            Inst::Split(body, after)
+        } else {
+            Inst::Split(after, body)
+        };
+    }
+}
+
+impl Regex {
+    pub fn compile(pattern: &str) -> Result<Self, RuntimeError> {
+        Self::compile_utf16(&crate::encode_utf16(pattern))
+    }
+
+    pub fn compile_utf16(pattern: &[u16]) -> Result<Self, RuntimeError> {
+        let mut parser = Parser::new(pattern);
+        let ast = parser.parse()?;
+        let groups = parser.groups;
+        let mut mapping = vec![0usize; groups.len()];
+        let mut group_names = vec![String::new(); groups.len() + 1];
+        group_names[0] = "0".to_string();
+        let mut next = 1usize;
+        for (internal, name) in groups.iter().enumerate() {
+            if name.is_none() {
+                mapping[internal] = next;
+                group_names[next] = next.to_string();
+                next += 1;
+            }
+        }
+        for (internal, name) in groups.iter().enumerate() {
+            if let Some(name) = name {
+                mapping[internal] = next;
+                group_names[next] = name.clone();
+                next += 1;
+            }
+        }
+        let mut compiler = Compiler::new();
+        compiler.compile_expr(&ast, &mapping);
+        compiler.emit(Inst::Match);
+        Ok(Self {
+            program: compiler.insts,
+            group_names,
+        })
+    }
+
+    pub fn find(
+        &self,
+        input: &[u16],
+        flags: RegexFlags,
+    ) -> Result<Option<RegexMatch>, RuntimeError> {
+        self.find_from(input, 0, flags)
+    }
+
+    pub fn find_from(
+        &self,
+        input: &[u16],
+        from: usize,
+        flags: RegexFlags,
+    ) -> Result<Option<RegexMatch>, RuntimeError> {
+        if from > input.len() {
+            return Ok(None);
+        }
+        for start in from..=input.len() {
+            if let Some(found) = self.match_at(input, start, flags)? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn is_match(&self, input: &[u16], flags: RegexFlags) -> Result<bool, RuntimeError> {
+        Ok(self.find(input, flags)?.is_some())
+    }
+
+    pub fn find_all(
+        &self,
+        input: &[u16],
+        flags: RegexFlags,
+    ) -> Result<Vec<RegexMatch>, RuntimeError> {
+        let mut matches = Vec::new();
+        let mut search_from = 0usize;
+        loop {
+            if search_from > input.len() {
+                break;
+            }
+            let Some(found) = self.find_from(input, search_from, flags)? else {
+                break;
+            };
+            let end = found.start + found.length;
+            let empty = found.length == 0;
+            matches.push(found);
+            if empty {
+                if end >= input.len() {
+                    break;
+                }
+                search_from = end + 1;
+            } else {
+                search_from = end;
+            }
+        }
+        Ok(matches)
+    }
+
+    pub fn split(
+        &self,
+        input: &[u16],
+        flags: RegexFlags,
+    ) -> Result<Vec<Vec<u16>>, RuntimeError> {
+        let matches = self.find_all(input, flags)?;
+        let mut parts = Vec::new();
+        let mut last = 0usize;
+        for found in &matches {
+            let start = found.start.min(input.len());
+            let end = (found.start + found.length).min(input.len());
+            if start < last {
+                continue;
+            }
+            parts.push(input[last..start].to_vec());
+            last = end;
+        }
+        parts.push(input[last..].to_vec());
+        Ok(parts)
+    }
+
+    pub fn replace_all(
+        &self,
+        input: &[u16],
+        replacement: &[u16],
+        flags: RegexFlags,
+    ) -> Result<Vec<u16>, RuntimeError> {
+        let matches = self.find_all(input, flags)?;
+        let mut output = Vec::with_capacity(input.len());
+        let mut last = 0usize;
+        for found in &matches {
+            let start = found.start.min(input.len());
+            let end = (found.start + found.length).min(input.len());
+            if start < last {
+                continue;
+            }
+            output.extend_from_slice(&input[last..start]);
+            expand_replacement(replacement, found, &mut output);
+            last = end;
+        }
+        output.extend_from_slice(&input[last..]);
+        Ok(output)
+    }
+
+    fn match_at(
+        &self,
+        input: &[u16],
+        start: usize,
+        flags: RegexFlags,
+    ) -> Result<Option<RegexMatch>, RuntimeError> {
+        let group_count = self.group_names.len();
+        let mut caps = vec![(usize::MAX, usize::MAX); group_count];
+        let mut pc = 0usize;
+        let mut pos = start;
+        let mut choices: Vec<(usize, usize, Vec<(usize, usize)>)> = Vec::new();
+        let mut steps = 0usize;
+        loop {
+            steps += 1;
+            if steps > MAX_MATCH_STEPS {
+                return Err(RuntimeError::Bsl(
+                    "Слишком сложное регулярное выражение".to_string(),
+                ));
+            }
+            let mut failed = false;
+            match &self.program[pc] {
+                Inst::Char(expected) => {
+                    if pos < input.len() && units_equal(input[pos], *expected, flags.ignore_case)
+                    {
+                        pos += 1;
+                        pc += 1;
+                    } else {
+                        failed = true;
+                    }
+                }
+                Inst::Any => {
+                    if pos < input.len() && input[pos] != 0x0A {
+                        pos += 1;
+                        pc += 1;
+                    } else {
+                        failed = true;
+                    }
+                }
+                Inst::Class(class) => {
+                    if pos < input.len() && class.matches(input[pos], flags.ignore_case) {
+                        pos += 1;
+                        pc += 1;
+                    } else {
+                        failed = true;
+                    }
+                }
+                Inst::Start => {
+                    let at_start = pos == 0
+                        || (flags.multiline && pos > 0 && input[pos - 1] == 0x0A);
+                    if at_start {
+                        pc += 1;
+                    } else {
+                        failed = true;
+                    }
+                }
+                Inst::End => {
+                    let at_end = pos == input.len();
+                    let before_newline = pos < input.len()
+                        && input[pos] == 0x0A
+                        && (flags.multiline || pos + 1 == input.len());
+                    if at_end || before_newline {
+                        pc += 1;
+                    } else {
+                        failed = true;
+                    }
+                }
+                Inst::SaveStart(group) => {
+                    caps[*group].0 = pos;
+                    pc += 1;
+                }
+                Inst::SaveEnd(group) => {
+                    caps[*group].1 = pos;
+                    pc += 1;
+                }
+                Inst::Split(first, second) => {
+                    choices.push((*second, pos, caps.clone()));
+                    pc = *first;
+                }
+                Inst::Jump(target) => {
+                    pc = *target;
+                }
+                Inst::Match => {
+                    let mut groups = Vec::with_capacity(group_count);
+                    for (index, name) in self.group_names.iter().enumerate() {
+                        let (group_start, group_end) = if index == 0 {
+                            (start, pos)
+                        } else {
+                            caps[index]
+                        };
+                        let (absolute_start, length) = if group_start == usize::MAX
+                            || group_end == usize::MAX
+                            || group_end < group_start
+                        {
+                            (0usize, 0usize)
+                        } else {
+                            (group_start, group_end - group_start)
+                        };
+                        let units = if length == 0 {
+                            Vec::new()
+                        } else {
+                            input[absolute_start..absolute_start + length].to_vec()
+                        };
+                        groups.push(Capture {
+                            name: name.clone(),
+                            units,
+                            start: absolute_start,
+                            length,
+                        });
+                    }
+                    return Ok(Some(RegexMatch {
+                        units: input[start..pos].to_vec(),
+                        start,
+                        length: pos - start,
+                        groups,
+                    }));
+                }
+            }
+            if failed {
+                match choices.pop() {
+                    Some((next_pc, next_pos, next_caps)) => {
+                        pc = next_pc;
+                        pos = next_pos;
+                        caps = next_caps;
+                    }
+                    None => return Ok(None),
+                }
+            }
+        }
+    }
+}
+
+fn expand_replacement(replacement: &[u16], matched: &RegexMatch, output: &mut Vec<u16>) {
+    let mut index = 0usize;
+    while index < replacement.len() {
+        let unit = replacement[index];
+        if unit != byte(b'$') {
+            output.push(unit);
+            index += 1;
+            continue;
+        }
+        index += 1;
+        if index >= replacement.len() {
+            output.push(unit);
+            break;
+        }
+        let next = replacement[index];
+        if next == byte(b'$') {
+            output.push(next);
+            index += 1;
+        } else if next == byte(b'&') {
+            output.extend_from_slice(&matched.units);
+            index += 1;
+        } else if is_digit_unit(next) {
+            let start = index;
+            while index < replacement.len() && is_digit_unit(replacement[index]) {
+                index += 1;
+            }
+            if let Some(number) = parse_small_number(&replacement[start..index]) {
+                if let Some(group) = matched.groups.get(number) {
+                    output.extend_from_slice(&group.units);
+                }
+            }
+        } else if next == byte(b'{') {
+            let content_start = index + 1;
+            let mut cursor = content_start;
+            while cursor < replacement.len() && replacement[cursor] != byte(b'}') {
+                cursor += 1;
+            }
+            if cursor < replacement.len() {
+                let content = &replacement[content_start..cursor];
+                if let Some(group) = find_group(matched, content) {
+                    output.extend_from_slice(&group.units);
+                }
+                index = cursor + 1;
+            } else {
+                output.push(byte(b'$'));
+            }
+        } else {
+            output.push(byte(b'$'));
+        }
+    }
+}
+
+fn find_group<'a>(matched: &'a RegexMatch, name: &[u16]) -> Option<&'a Capture> {
+    if name.is_empty() {
+        return None;
+    }
+    if name.iter().all(|&unit| is_digit_unit(unit)) {
+        let index = parse_small_number(name)?;
+        return matched.groups.get(index);
+    }
+    let wanted = String::from_utf16_lossy(name).to_lowercase();
+    matched
+        .groups
+        .iter()
+        .find(|group| group.name.to_lowercase() == wanted)
+}
+
+fn parse_small_number(units: &[u16]) -> Option<usize> {
+    let mut value = 0usize;
+    for &unit in units {
+        let digit = (unit - byte(b'0')) as usize;
+        value = value.checked_mul(10)?.checked_add(digit)?;
+    }
+    Some(value)
+}
+
+fn pattern_error(detail: impl AsRef<str>) -> RuntimeError {
+    RuntimeError::Bsl(format!(
+        "Недопустимый шаблон регулярного выражения: {}",
+        detail.as_ref()
+    ))
+}
+
+fn byte(value: u8) -> u16 {
+    value as u16
+}
+
+fn is_digit_unit(unit: u16) -> bool {
+    unit >= byte(b'0') && unit <= byte(b'9')
+}
+
+fn is_ascii_letter(unit: u16) -> bool {
+    (byte(b'a')..=byte(b'z')).contains(&unit) || (byte(b'A')..=byte(b'Z')).contains(&unit)
+}
+
+fn is_ascii_alphanumeric(unit: u16) -> bool {
+    is_ascii_letter(unit) || is_digit_unit(unit)
+}
+
+fn is_digit_unit_unicode(unit: u16) -> bool {
+    if is_digit_unit(unit) {
+        true
+    } else {
+        char::from_u32(unit as u32)
+            .map(char::is_numeric)
+            .unwrap_or(false)
+    }
+}
+
+fn is_space_unit(unit: u16) -> bool {
+    matches!(
+        unit,
+        0x09..=0x0D
+            | 0x20
+            | 0x85
+            | 0xA0
+            | 0x1680
+            | 0x2000..=0x200A
+            | 0x2028
+            | 0x2029
+            | 0x202F
+            | 0x205F
+            | 0x3000
+    )
+}
+
+fn is_word_unit(unit: u16) -> bool {
+    if unit < 0x80 {
+        is_ascii_alphanumeric(unit) || unit == byte(b'_')
+    } else {
+        char::from_u32(unit as u32)
+            .map(|character| character.is_alphanumeric() || character == '_')
+            .unwrap_or(false)
+    }
+}
+
+fn class_item_for_escape(unit: u16) -> Option<ClassItem> {
+    if unit == byte(b'd') {
+        Some(ClassItem::Digit)
+    } else if unit == byte(b'D') {
+        Some(ClassItem::NotDigit)
+    } else if unit == byte(b's') {
+        Some(ClassItem::Space)
+    } else if unit == byte(b'S') {
+        Some(ClassItem::NotSpace)
+    } else if unit == byte(b'w') {
+        Some(ClassItem::Word)
+    } else if unit == byte(b'W') {
+        Some(ClassItem::NotWord)
+    } else {
+        None
+    }
+}
+
+fn fold_unit(unit: u16) -> u16 {
+    if unit < 0x80 {
+        if (byte(b'A')..=byte(b'Z')).contains(&unit) {
+            unit + 32
+        } else {
+            unit
+        }
+    } else if let Some(character) = char::from_u32(unit as u32) {
+        let mut lowered = character.to_lowercase();
+        if let Some(first) = lowered.next() {
+            if lowered.next().is_none() {
+                let code = first as u32;
+                if code <= 0xFFFF {
+                    return code as u16;
+                }
+            }
+        }
+        unit
+    } else {
+        unit
+    }
+}
+
+fn units_equal(left: u16, right: u16, ignore_case: bool) -> bool {
+    left == right || (ignore_case && fold_unit(left) == fold_unit(right))
+}
+
+// Runtime object integration.
+
+fn expect_method_args(
+    name: &str,
+    args: &[Value],
+    expected: usize,
+) -> Result<(), RuntimeError> {
+    if args.len() < expected {
+        return Err(RuntimeError::InsufficientArguments(name.to_string()));
+    }
+    if args.len() > expected {
+        let expected_label = match expected {
+            0 => "0 аргументов",
+            1 => "1 аргумент",
+            2 => "2 аргумента",
+            _ => "неверное число аргументов",
+        };
+        return Err(RuntimeError::TypeMismatch {
+            expected: expected_label,
+            actual: args.len().to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn string_argument(rt: &Runtime, value: Value) -> Result<Vec<u16>, RuntimeError> {
+    if value.tag() != ValueTag::Str {
+        return Err(RuntimeError::TypeMismatch {
+            expected: "Строка",
+            actual: ops::type_name(&rt.heap, value),
+        });
+    }
+    Ok(ops::string_units(&rt.heap, value)?.to_vec())
+}
+
+fn pattern_state(heap: &Heap, id: ObjId) -> Result<&RegexPatternState, RuntimeError> {
+    match heap.get(id)? {
+        HeapObject::RegexPattern(state) => Ok(state),
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидался объект РегулярноеВыражение".to_string(),
+        )),
+    }
+}
+
+fn match_collection_state(
+    heap: &Heap,
+    id: ObjId,
+) -> Result<&RegexMatchCollectionState, RuntimeError> {
+    match heap.get(id)? {
+        HeapObject::RegexMatchCollection(state) => Ok(state),
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидалась коллекция совпадений регулярного выражения".to_string(),
+        )),
+    }
+}
+
+fn match_state(heap: &Heap, id: ObjId) -> Result<&RegexMatchState, RuntimeError> {
+    match heap.get(id)? {
+        HeapObject::RegexMatch(state) => Ok(state),
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидался объект СовпадениеРегулярногоВыражения".to_string(),
+        )),
+    }
+}
+
+fn group_collection_state(
+    heap: &Heap,
+    id: ObjId,
+) -> Result<&RegexGroupCollectionState, RuntimeError> {
+    match heap.get(id)? {
+        HeapObject::RegexGroupCollection(state) => Ok(state),
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидалась коллекция групп регулярного выражения".to_string(),
+        )),
+    }
+}
+
+fn group_state(heap: &Heap, id: ObjId) -> Result<&RegexGroupState, RuntimeError> {
+    match heap.get(id)? {
+        HeapObject::RegexGroup(state) => Ok(state),
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидался объект ГруппаРегулярногоВыражения".to_string(),
+        )),
+    }
+}
+
+pub(crate) fn new_pattern_object(
+    rt: &mut Runtime,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.is_empty() {
+        return Err(RuntimeError::Bsl(
+            "Недостаточно фактических параметров: не указан шаблон регулярного выражения"
+                .to_string(),
+        ));
+    }
+    if args.len() > 1 {
+        return Err(RuntimeError::Bsl(
+            "Слишком много фактических параметров для конструктора РегулярноеВыражение"
+                .to_string(),
+        ));
+    }
+    let argument = args[0];
+    if argument.tag() != ValueTag::Str {
+        return Err(RuntimeError::TypeMismatch {
+            expected: "Строка",
+            actual: ops::type_name(&rt.heap, argument),
+        });
+    }
+    let pattern = ops::string_units(&rt.heap, argument)?;
+    let regex = Regex::compile_utf16(pattern)?;
+    let id = rt.heap.alloc(HeapObject::RegexPattern(RegexPatternState {
+        regex,
+        ignore_case: true,
+        multiline: true,
+    }));
+    Ok(Value::obj(id))
+}
+
+pub(crate) fn alloc_match(rt: &mut Runtime, mat: RegexMatch) -> Value {
+    let id = rt
+        .heap
+        .alloc(HeapObject::RegexMatch(RegexMatchState { mat }));
+    Value::obj(id)
+}
+
+pub(crate) fn alloc_group(rt: &mut Runtime, group: Capture) -> Value {
+    let id = rt
+        .heap
+        .alloc(HeapObject::RegexGroup(RegexGroupState { group }));
+    Value::obj(id)
+}
+
+fn alloc_match_collection(rt: &mut Runtime, matches: Vec<RegexMatch>) -> Value {
+    let id = rt
+        .heap
+        .alloc(HeapObject::RegexMatchCollection(RegexMatchCollectionState {
+            matches,
+        }));
+    Value::obj(id)
+}
+
+fn alloc_group_collection(rt: &mut Runtime, groups: Vec<Capture>) -> Value {
+    let id = rt
+        .heap
+        .alloc(HeapObject::RegexGroupCollection(RegexGroupCollectionState {
+            groups,
+        }));
+    Value::obj(id)
+}
+
+pub(crate) fn is_pattern_method(name: &str) -> bool {
+    matches!(
+        name.to_lowercase().as_str(),
+        "совпадает"
+            | "ismatch"
+            | "найтисовпадения"
+            | "matches"
+            | "разделить"
+            | "split"
+            | "заменить"
+            | "replace"
+    )
+}
+
+pub(crate) fn is_match_collection_method(name: &str) -> bool {
+    matches!(name.to_lowercase().as_str(), "количество" | "count")
+}
+
+pub(crate) fn is_group_collection_method(name: &str) -> bool {
+    matches!(
+        name.to_lowercase().as_str(),
+        "количество" | "count" | "поимени" | "fromname"
+    )
+}
+
+pub(crate) fn pattern_member_get(
+    rt: &mut Runtime,
+    id: ObjId,
+    name: &str,
+) -> Result<Option<Value>, RuntimeError> {
+    let lower = name.to_lowercase();
+    match lower.as_str() {
+        "игнорироватьрегистр" | "ignorecase" => {
+            Ok(Some(Value::bool(pattern_state(&rt.heap, id)?.ignore_case)))
+        }
+        "многострочный" | "multiline" => {
+            Ok(Some(Value::bool(pattern_state(&rt.heap, id)?.multiline)))
+        }
+        _ if is_pattern_method(&lower) => Ok(Some(rt.make_bound_method(Value::obj(id), name))),
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn pattern_member_set(
+    rt: &mut Runtime,
+    id: ObjId,
+    name: &str,
+    value: Value,
+) -> Result<(), RuntimeError> {
+    let flag = if value.tag() == ValueTag::Bool {
+        value.as_bool().unwrap_or(false)
+    } else {
+        return Err(RuntimeError::TypeMismatch {
+            expected: "Булево",
+            actual: ops::type_name(&rt.heap, value),
+        });
+    };
+    match name.to_lowercase().as_str() {
+        "игнорироватьрегистр" | "ignorecase" => match rt.heap.get_mut(id)? {
+            HeapObject::RegexPattern(state) => {
+                state.ignore_case = flag;
+                Ok(())
+            }
+            _ => Err(RuntimeError::InvalidOperand(
+                "Ожидался объект РегулярноеВыражение".to_string(),
+            )),
+        },
+        "многострочный" | "multiline" => match rt.heap.get_mut(id)? {
+            HeapObject::RegexPattern(state) => {
+                state.multiline = flag;
+                Ok(())
+            }
+            _ => Err(RuntimeError::InvalidOperand(
+                "Ожидался объект РегулярноеВыражение".to_string(),
+            )),
+        },
+        _ => Err(RuntimeError::UnknownMember(name.to_string())),
+    }
+}
+
+pub(crate) fn match_collection_member_get(
+    rt: &mut Runtime,
+    id: ObjId,
+    name: &str,
+) -> Option<Value> {
+    if is_match_collection_method(name) {
+        Some(rt.make_bound_method(Value::obj(id), name))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn group_collection_member_get(
+    rt: &mut Runtime,
+    id: ObjId,
+    name: &str,
+) -> Option<Value> {
+    if is_group_collection_method(name) {
+        Some(rt.make_bound_method(Value::obj(id), name))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn match_member_get(
+    rt: &mut Runtime,
+    id: ObjId,
+    name: &str,
+) -> Result<Option<Value>, RuntimeError> {
+    let matched = match_state(&rt.heap, id)?.mat.clone();
+    match name.to_lowercase().as_str() {
+        "значение" | "value" => Ok(Some(rt.alloc_string_utf16(matched.units))),
+        "длина" | "length" => Ok(Some(Value::int(matched.length as i64))),
+        "индекс" | "index" => Ok(Some(Value::int(matched.start as i64))),
+        "группы" | "groups" => Ok(Some(alloc_group_collection(rt, matched.groups))),
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn group_member_get(
+    rt: &mut Runtime,
+    id: ObjId,
+    name: &str,
+) -> Result<Option<Value>, RuntimeError> {
+    let group = group_state(&rt.heap, id)?.group.clone();
+    match name.to_lowercase().as_str() {
+        "значение" | "value" => Ok(Some(rt.alloc_string_utf16(group.units))),
+        "длина" | "length" => Ok(Some(Value::int(group.length as i64))),
+        "индекс" | "index" => Ok(Some(Value::int(group.start as i64))),
+        "имя" | "name" => Ok(Some(rt.alloc_string(&group.name))),
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn call_pattern_method(
+    rt: &mut Runtime,
+    id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let args = rt.deref_args(args)?;
+    match name.to_lowercase().as_str() {
+        "совпадает" | "ismatch" => {
+            expect_method_args(name, &args, 1)?;
+            let input = string_argument(rt, args[0])?;
+            let matched = {
+                let state = pattern_state(&rt.heap, id)?;
+                state.regex.is_match(
+                    &input,
+                    RegexFlags {
+                        ignore_case: state.ignore_case,
+                        multiline: state.multiline,
+                    },
+                )?
+            };
+            Ok(Value::bool(matched))
+        }
+        "найтисовпадения" | "matches" => {
+            expect_method_args(name, &args, 1)?;
+            let input = string_argument(rt, args[0])?;
+            let matches = {
+                let state = pattern_state(&rt.heap, id)?;
+                state.regex.find_all(
+                    &input,
+                    RegexFlags {
+                        ignore_case: state.ignore_case,
+                        multiline: state.multiline,
+                    },
+                )?
+            };
+            Ok(alloc_match_collection(rt, matches))
+        }
+        "разделить" | "split" => {
+            expect_method_args(name, &args, 1)?;
+            let input = string_argument(rt, args[0])?;
+            let parts = {
+                let state = pattern_state(&rt.heap, id)?;
+                state.regex.split(
+                    &input,
+                    RegexFlags {
+                        ignore_case: state.ignore_case,
+                        multiline: state.multiline,
+                    },
+                )?
+            };
+            let items = parts
+                .into_iter()
+                .map(|part| rt.alloc_string_utf16(part))
+                .collect();
+            Ok(rt.alloc_array(items))
+        }
+        "заменить" | "replace" => {
+            expect_method_args(name, &args, 2)?;
+            let input = string_argument(rt, args[0])?;
+            let replacement = string_argument(rt, args[1])?;
+            let result = {
+                let state = pattern_state(&rt.heap, id)?;
+                state.regex.replace_all(
+                    &input,
+                    &replacement,
+                    RegexFlags {
+                        ignore_case: state.ignore_case,
+                        multiline: state.multiline,
+                    },
+                )?
+            };
+            Ok(rt.alloc_string_utf16(result))
+        }
+        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
+    }
+}
+
+pub(crate) fn call_match_collection_method(
+    rt: &mut Runtime,
+    id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let args = rt.deref_args(args)?;
+    match name.to_lowercase().as_str() {
+        "количество" | "count" => {
+            expect_method_args(name, &args, 0)?;
+            let length = match_collection_state(&rt.heap, id)?.matches.len();
+            Ok(Value::int(length as i64))
+        }
+        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
+    }
+}
+
+pub(crate) fn call_group_collection_method(
+    rt: &mut Runtime,
+    id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let args = rt.deref_args(args)?;
+    match name.to_lowercase().as_str() {
+        "количество" | "count" => {
+            expect_method_args(name, &args, 0)?;
+            let length = group_collection_state(&rt.heap, id)?.groups.len();
+            Ok(Value::int(length as i64))
+        }
+        "поимени" | "fromname" => {
+            expect_method_args(name, &args, 1)?;
+            let group_name = string_argument(rt, args[0])?;
+            let wanted = String::from_utf16_lossy(&group_name).to_lowercase();
+            let found = group_collection_state(&rt.heap, id)?
+                .groups
+                .iter()
+                .find(|group| group.name.to_lowercase() == wanted)
+                .cloned();
+            match found {
+                Some(group) => Ok(alloc_group(rt, group)),
+                None => Err(RuntimeError::Bsl(format!(
+                    "Группа с именем '{}' не найдена",
+                    String::from_utf16_lossy(&group_name)
+                ))),
+            }
+        }
+        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
+    }
+}
+
+pub(crate) fn match_collection_index_get(
+    rt: &mut Runtime,
+    id: ObjId,
+    index: Value,
+) -> Result<Value, RuntimeError> {
+    let numeric = ops::index_to_i64(&rt.heap, index)?;
+    let matched = {
+        let state = match_collection_state(&rt.heap, id)?;
+        let position = ops::zero_based_position(numeric, state.matches.len())?;
+        state.matches[position].clone()
+    };
+    Ok(alloc_match(rt, matched))
+}
+
+pub(crate) fn group_collection_index_get(
+    rt: &mut Runtime,
+    id: ObjId,
+    index: Value,
+) -> Result<Value, RuntimeError> {
+    let numeric = ops::index_to_i64(&rt.heap, index)?;
+    let group = {
+        let state = group_collection_state(&rt.heap, id)?;
+        let position = ops::zero_based_position(numeric, state.groups.len())?;
+        state.groups[position].clone()
+    };
+    Ok(alloc_group(rt, group))
+}
+
+pub(crate) fn match_collection_items(
+    rt: &mut Runtime,
+    id: ObjId,
+) -> Result<Vec<Value>, RuntimeError> {
+    let matches = match_collection_state(&rt.heap, id)?.matches.clone();
+    Ok(matches
+        .into_iter()
+        .map(|matched| alloc_match(rt, matched))
+        .collect())
+}
+
+pub(crate) fn group_collection_items(
+    rt: &mut Runtime,
+    id: ObjId,
+) -> Result<Vec<Value>, RuntimeError> {
+    let groups = group_collection_state(&rt.heap, id)?.groups.clone();
+    Ok(groups
+        .into_iter()
+        .map(|group| alloc_group(rt, group))
+        .collect())
+}

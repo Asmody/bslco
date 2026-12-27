@@ -10,6 +10,7 @@ pub mod format;
 pub mod heap;
 pub mod json;
 pub mod ops;
+pub mod regex;
 pub mod runtime;
 pub mod streams;
 pub mod strings;

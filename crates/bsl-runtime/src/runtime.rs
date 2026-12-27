@@ -675,6 +675,44 @@ impl Runtime {
                 }
             }
             ObjectKind::File => file_member_get(self, object_id, name),
+            ObjectKind::RegexPattern => {
+                if let Some(value) = crate::regex::pattern_member_get(self, object_id, name)? {
+                    Ok(value)
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::RegexMatchCollection => {
+                if let Some(value) = crate::regex::match_collection_member_get(self, object_id, name)
+                {
+                    Ok(value)
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::RegexMatch => {
+                if let Some(value) = crate::regex::match_member_get(self, object_id, name)? {
+                    Ok(value)
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::RegexGroupCollection => {
+                if let Some(value) =
+                    crate::regex::group_collection_member_get(self, object_id, name)
+                {
+                    Ok(value)
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::RegexGroup => {
+                if let Some(value) = crate::regex::group_member_get(self, object_id, name)? {
+                    Ok(value)
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
             ObjectKind::Host(host_id) => {
                 let found = {
                     let Runtime { heap, hosts, .. } = self;
@@ -742,6 +780,13 @@ impl Runtime {
             }
             ObjectKind::TreeRow => tree::tree_row_member_set(self, object_id, name, value),
             ObjectKind::TreeRows => tree::tree_rows_member_set(self, object_id, name, value),
+            ObjectKind::RegexPattern => {
+                crate::regex::pattern_member_set(self, object_id, name, value)
+            }
+            ObjectKind::RegexMatchCollection
+            | ObjectKind::RegexMatch
+            | ObjectKind::RegexGroupCollection
+            | ObjectKind::RegexGroup => Err(RuntimeError::UnknownMember(name.to_string())),
             ObjectKind::Host(host_id) => {
                 let Runtime { heap, hosts, .. } = self;
                 let host = hosts.get_mut(host_id as usize).ok_or_else(|| {
@@ -836,7 +881,16 @@ impl Runtime {
                     ObjectKind::TreeRows => {
                         tree::tree_rows_index_get(self, object_id, index)
                     }
-                    ObjectKind::ValueTree
+                    ObjectKind::RegexMatchCollection => {
+                        crate::regex::match_collection_index_get(self, object_id, index)
+                    }
+                    ObjectKind::RegexGroupCollection => {
+                        crate::regex::group_collection_index_get(self, object_id, index)
+                    }
+                    ObjectKind::RegexPattern
+                    | ObjectKind::RegexMatch
+                    | ObjectKind::RegexGroup
+                    | ObjectKind::ValueTree
                     | ObjectKind::TreeColumn
                     | ObjectKind::TableColumn
                     | ObjectKind::ValueListItem
@@ -919,7 +973,13 @@ impl Runtime {
                     ObjectKind::TreeRow => {
                         tree::tree_row_index_set(self, object_id, index, value)
                     }
-                    ObjectKind::ValueTree
+                    ObjectKind::RegexMatchCollection | ObjectKind::RegexGroupCollection => {
+                        Err(collections::read_only_error())
+                    }
+                    ObjectKind::RegexPattern
+                    | ObjectKind::RegexMatch
+                    | ObjectKind::RegexGroup
+                    | ObjectKind::ValueTree
                     | ObjectKind::TreeColumns
                     | ObjectKind::TreeColumn
                     | ObjectKind::TreeRows => Err(RuntimeError::TypeMismatch {
@@ -1040,6 +1100,17 @@ impl Runtime {
                 crate::streams::call_data_writer_method(self, object_id, name, args)
             }
             ObjectKind::File => call_file_method(self, object_id, name, args),
+            ObjectKind::RegexPattern => {
+                crate::regex::call_pattern_method(self, object_id, name, args)
+            }
+            ObjectKind::RegexMatchCollection => {
+                crate::regex::call_match_collection_method(self, object_id, name, args)
+            }
+            ObjectKind::RegexMatch => Err(RuntimeError::UnknownMethod(name.to_string())),
+            ObjectKind::RegexGroupCollection => {
+                crate::regex::call_group_collection_method(self, object_id, name, args)
+            }
+            ObjectKind::RegexGroup => Err(RuntimeError::UnknownMethod(name.to_string())),
             ObjectKind::Host(host_id) => {
                 let deref_args = self.deref_args(args)?;
                 let (result, spawned) = {
@@ -2439,7 +2510,12 @@ impl Runtime {
                         | ObjectKind::MemoryStream
                         | ObjectKind::BinaryData
                         | ObjectKind::DataWriter
-                        | ObjectKind::File => self.member_get(object, &name),
+                        | ObjectKind::File
+                        | ObjectKind::RegexPattern
+                        | ObjectKind::RegexMatchCollection
+                        | ObjectKind::RegexMatch
+                        | ObjectKind::RegexGroupCollection
+                        | ObjectKind::RegexGroup => self.member_get(object, &name),
                         ObjectKind::Array
                         | ObjectKind::FixedArray
                         | ObjectKind::Map
@@ -2513,7 +2589,16 @@ impl Runtime {
                         ObjectKind::TreeRows => {
                             tree::tree_rows_index_get(self, object_id, index)
                         }
-                        ObjectKind::ValueTree
+                        ObjectKind::RegexMatchCollection => {
+                            crate::regex::match_collection_index_get(self, object_id, index)
+                        }
+                        ObjectKind::RegexGroupCollection => {
+                            crate::regex::group_collection_index_get(self, object_id, index)
+                        }
+                        ObjectKind::RegexPattern
+                        | ObjectKind::RegexMatch
+                        | ObjectKind::RegexGroup
+                        | ObjectKind::ValueTree
                         | ObjectKind::TreeColumn
                         | ObjectKind::ValueListItem
                         | ObjectKind::TableColumn
@@ -2646,6 +2731,7 @@ impl Runtime {
             "деревозначений" | "valuetree" => Ok(tree::new_value_tree(self)),
             "файл" | "file" => self.new_file_object(&args),
             "системнаяинформация" | "systeminfo" => self.new_system_info_object(&args),
+            "регулярноевыражение" | "regex" => crate::regex::new_pattern_object(self, &args),
             _ => Err(RuntimeError::UnknownType(type_name.to_string())),
         }
     }
@@ -2911,6 +2997,12 @@ impl Runtime {
                             .collect()
                     }
                     HeapObject::TreeRows(_) => tree::tree_rows_items(self, object_id)?,
+                    HeapObject::RegexMatchCollection(_) => {
+                        crate::regex::match_collection_items(self, object_id)?
+                    }
+                    HeapObject::RegexGroupCollection(_) => {
+                        crate::regex::group_collection_items(self, object_id)?
+                    }
                     HeapObject::Decimal(_)
                     | HeapObject::String(_)
                     | HeapObject::Structure(_)
@@ -2950,6 +3042,9 @@ impl Runtime {
                     | HeapObject::BinaryData(_)
                     | HeapObject::DataWriter(_)
                     | HeapObject::File(_)
+                    | HeapObject::RegexPattern(_)
+                    | HeapObject::RegexMatch(_)
+                    | HeapObject::RegexGroup(_)
                     | HeapObject::ScriptInstance { .. } => {
                         return Err(RuntimeError::Unsupported(format!(
                             "Итератор не поддерживается для типа {}",
@@ -3697,6 +3792,11 @@ enum ObjectKind {
     BinaryData,
     DataWriter,
     File,
+    RegexPattern,
+    RegexMatchCollection,
+    RegexMatch,
+    RegexGroupCollection,
+    RegexGroup,
     Host(HostId),
     Other,
 }
@@ -3737,6 +3837,11 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::BinaryData(_) => ObjectKind::BinaryData,
         HeapObject::DataWriter(_) => ObjectKind::DataWriter,
         HeapObject::File(_) => ObjectKind::File,
+        HeapObject::RegexPattern(_) => ObjectKind::RegexPattern,
+        HeapObject::RegexMatchCollection(_) => ObjectKind::RegexMatchCollection,
+        HeapObject::RegexMatch(_) => ObjectKind::RegexMatch,
+        HeapObject::RegexGroupCollection(_) => ObjectKind::RegexGroupCollection,
+        HeapObject::RegexGroup(_) => ObjectKind::RegexGroup,
         HeapObject::Host { id, .. } => ObjectKind::Host(*id),
         HeapObject::Decimal(_)
         | HeapObject::String(_)

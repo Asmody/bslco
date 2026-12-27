@@ -24,6 +24,8 @@ pub(crate) fn call_builtin(
         "символ" | "char" => symbol(rt, args, name),
         "стрзаменить" => replace_all(rt, args, name),
         "нстр" => localize(rt, args, name),
+        "врег" | "upper" => case_convert(rt, args, name, true),
+        "нрег" | "lower" => case_convert(rt, args, name, false),
         _ => return None,
     };
     Some(result)
@@ -619,4 +621,38 @@ fn localized_error() -> RuntimeError {
     RuntimeError::Bsl(format!(
         "{INVALID_PARAMETER}: недопустимый формат локализованной строки"
     ))
+}
+
+fn case_convert(
+    rt: &mut Runtime,
+    args: &[Value],
+    name: &str,
+    upper: bool,
+) -> Result<Value, RuntimeError> {
+    expect_args(name, args, 1, 1)?;
+    let units = units_or_empty(&rt.heap, args[0])?;
+    Ok(rt.alloc_string_utf16(convert_units_case(&units, upper)))
+}
+
+fn convert_units_case(units: &[u16], upper: bool) -> Vec<u16> {
+    let mut output = Vec::with_capacity(units.len());
+    for decoded in std::char::decode_utf16(units.iter().copied()) {
+        match decoded {
+            Ok(character) => {
+                if upper {
+                    for mapped in character.to_uppercase() {
+                        let mut buffer = [0u16; 2];
+                        output.extend_from_slice(mapped.encode_utf16(&mut buffer));
+                    }
+                } else {
+                    for mapped in character.to_lowercase() {
+                        let mut buffer = [0u16; 2];
+                        output.extend_from_slice(mapped.encode_utf16(&mut buffer));
+                    }
+                }
+            }
+            Err(error) => output.push(error.unpaired_surrogate()),
+        }
+    }
+    output
 }

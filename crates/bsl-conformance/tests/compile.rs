@@ -239,6 +239,11 @@ fn standard_registry_covers_m3_matrix() {
         ("ПотокВПамяти", &["MemoryStream"]),
         ("ДвоичныеДанные", &["BinaryData"]),
         ("ЗаписьДанных", &["DataWriter"]),
+        ("РегулярноеВыражение", &["Regex"]),
+        ("КоллекцияСовпаденийРегулярногоВыражения", &[]),
+        ("СовпадениеРегулярногоВыражения", &[]),
+        ("КоллекцияГруппРегулярногоВыражения", &[]),
+        ("ГруппаРегулярногоВыражения", &[]),
     ];
     for (name, aliases) in types.iter().copied() {
         for candidate in std::iter::once(name).chain(aliases.iter().copied()) {
@@ -343,6 +348,8 @@ fn standard_registry_covers_m3_matrix() {
         ("Приостановить", &[], 1, 0),
         ("ПодключитьВнешнююКомпоненту", &[], 1, 0),
         ("ПустаяСтрока", &[], 1, 0),
+        ("ВРег", &["Upper"], 1, 0),
+        ("НРег", &["Lower"], 1, 0),
     ];
     for (name, aliases, required, optional) in functions.iter().copied() {
         let function = registry
@@ -386,6 +393,19 @@ fn standard_registry_accepts_stream_and_encoding_members_in_source() {
 КонецПроцедуры
 "#;
     let (program, path) = compile_script("stream_members", script);
+    assert_eq!(program.modules.len(), 1);
+    let _ = fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn standard_registry_accepts_regex_types_and_case_globals_in_source() {
+    let script = r#"Процедура Тест()
+    Р = Новый РегулярноеВыражение("(\d)");
+    С = Р.Совпадает(ВРег("a"));
+    Н = НРег("A");
+КонецПроцедуры
+"#;
+    let (program, path) = compile_script("regex_members", script);
     assert_eq!(program.modules.len(), 1);
     let _ = fs::remove_dir_all(path.parent().unwrap());
 }

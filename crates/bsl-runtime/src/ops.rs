@@ -190,6 +190,19 @@ pub(crate) fn canonical_type_name(name: &str) -> String {
         "treerows" | "строкидеревазначений" => "СтрокиДереваЗначений".to_string(),
         "object" | "объект" => "Объект".to_string(),
         "ref" | "ссылка" => "Ссылка".to_string(),
+        "regex" | "регулярноевыражение" => "РегулярноеВыражение".to_string(),
+        "regexmatchcollection" | "коллекциясовпаденийрегулярноговыражения" => {
+            "КоллекцияСовпаденийРегулярногоВыражения".to_string()
+        }
+        "regexmatch" | "совпадениерегулярноговыражения" => {
+            "СовпадениеРегулярногоВыражения".to_string()
+        }
+        "regexgroupcollection" | "коллекциягруппрегулярноговыражения" => {
+            "КоллекцияГруппРегулярногоВыражения".to_string()
+        }
+        "regexgroup" | "группарегулярноговыражения" => {
+            "ГруппаРегулярногоВыражения".to_string()
+        }
         _ => name.to_string(),
     }
 }
@@ -354,6 +367,17 @@ pub fn type_name(heap: &Heap, value: Value) -> String {
                 Ok(HeapObject::MemoryStream(_)) => "ПотокВПамяти".to_string(),
                 Ok(HeapObject::BinaryData(_)) => "ДвоичныеДанные".to_string(),
                 Ok(HeapObject::DataWriter(_)) => "ЗаписьДанных".to_string(),
+                Ok(HeapObject::RegexPattern(_)) => "РегулярноеВыражение".to_string(),
+                Ok(HeapObject::RegexMatchCollection(_)) => {
+                    "КоллекцияСовпаденийРегулярногоВыражения".to_string()
+                }
+                Ok(HeapObject::RegexMatch(_)) => {
+                    "СовпадениеРегулярногоВыражения".to_string()
+                }
+                Ok(HeapObject::RegexGroupCollection(_)) => {
+                    "КоллекцияГруппРегулярногоВыражения".to_string()
+                }
+                Ok(HeapObject::RegexGroup(_)) => "ГруппаРегулярногоВыражения".to_string(),
                 Ok(HeapObject::Decimal(_))
                 | Ok(HeapObject::String(_))
                 | Ok(HeapObject::Ref(_))
@@ -444,6 +468,17 @@ fn value_to_string_at(
                 HeapObject::MemoryStream(_) => Ok("ПотокВПамяти".to_string()),
                 HeapObject::BinaryData(_) => Ok("ДвоичныеДанные".to_string()),
                 HeapObject::DataWriter(_) => Ok("ЗаписьДанных".to_string()),
+                HeapObject::RegexPattern(_) => Ok("РегулярноеВыражение".to_string()),
+                HeapObject::RegexMatchCollection(_) => {
+                    Ok("КоллекцияСовпаденийРегулярногоВыражения".to_string())
+                }
+                HeapObject::RegexMatch(_) => {
+                    Ok("СовпадениеРегулярногоВыражения".to_string())
+                }
+                HeapObject::RegexGroupCollection(_) => {
+                    Ok("КоллекцияГруппРегулярногоВыражения".to_string())
+                }
+                HeapObject::RegexGroup(_) => Ok("ГруппаРегулярногоВыражения".to_string()),
                 HeapObject::Decimal(_)
                 | HeapObject::String(_)
                 | HeapObject::Ref(_)

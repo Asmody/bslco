@@ -195,6 +195,33 @@ pub struct TableRowState {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct RegexPatternState {
+    pub regex: crate::regex::Regex,
+    pub ignore_case: bool,
+    pub multiline: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegexMatchCollectionState {
+    pub matches: Vec<crate::regex::RegexMatch>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegexMatchState {
+    pub mat: crate::regex::RegexMatch,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegexGroupCollectionState {
+    pub groups: Vec<crate::regex::Capture>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegexGroupState {
+    pub group: crate::regex::Capture,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ValueTreeState {
     pub columns: Vec<Value>,
     pub rows: Vec<Value>,
@@ -289,6 +316,11 @@ pub enum HeapObject {
     MemoryStream(MemoryStreamState),
     BinaryData(BinaryDataState),
     DataWriter(DataWriterState),
+    RegexPattern(RegexPatternState),
+    RegexMatchCollection(RegexMatchCollectionState),
+    RegexMatch(RegexMatchState),
+    RegexGroupCollection(RegexGroupCollectionState),
+    RegexGroup(RegexGroupState),
 }
 
 struct Slot {
@@ -623,6 +655,11 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::MemoryStream(_)
         | HeapObject::BinaryData(_)
         | HeapObject::DataWriter(_)
+        | HeapObject::RegexPattern(_)
+        | HeapObject::RegexMatchCollection(_)
+        | HeapObject::RegexMatch(_)
+        | HeapObject::RegexGroupCollection(_)
+        | HeapObject::RegexGroup(_)
         | HeapObject::ScriptInstance { fields: None, .. } => {}
     }
 }
