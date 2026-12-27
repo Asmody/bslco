@@ -1,6 +1,5 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::decimal::Decimal;
@@ -73,12 +72,19 @@ pub enum TextEncoding {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum TextWriterTarget {
+    File(String),
+    Stream(MemoryStreamState),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct TextWriterState {
-    pub path: Option<PathBuf>,
+    pub target: Option<TextWriterTarget>,
     pub closed: bool,
     pub encoding: TextEncoding,
     pub line_delimiter: String,
     pub eol_replacement: String,
+    pub bom_pending: bool,
     pub lock_owner: Option<ObjId>,
 }
 

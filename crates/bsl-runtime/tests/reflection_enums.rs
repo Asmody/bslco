@@ -159,9 +159,12 @@ fn temp_file_name_text_writer_and_delete_files_work() {
     rt.call_method(writer, "Записать", &[second_part]).unwrap();
     rt.call_method(writer, "Закрыть", &[]).unwrap();
     rt.call_method(writer, "Закрыть", &[]).unwrap();
+    let mut expected_first = vec![0xEF, 0xBB, 0xBF];
+    expected_first.extend_from_slice("первая\r\nвторая".as_bytes());
     assert_eq!(
-        fs::read_to_string(&first_path).expect("written file"),
-        "первая\r\nвторая"
+        fs::read(&first_path).expect("written file"),
+        expected_first,
+        "default writer emits UTF-8 BOM and CRLF"
     );
     let after_close = s(&mut rt, "нельзя");
     assert!(
@@ -178,10 +181,12 @@ fn temp_file_name_text_writer_and_delete_files_work() {
         .expect("ЗаписьТекста with omitted optional args");
     rt.call_method(writer2, "Записать", &[Value::int(42)]).unwrap();
     rt.call_method(writer2, "Закрыть", &[]).unwrap();
+    let mut expected_second = vec![0xEF, 0xBB, 0xBF];
+    expected_second.extend_from_slice(b"42");
     assert_eq!(
-        fs::read_to_string(&second_path).expect("written file 2"),
-        "42",
-        "non-string write arguments are stringified"
+        fs::read(&second_path).expect("written file 2"),
+        expected_second,
+        "non-string write arguments are stringified with default BOM"
     );
 
     let delete_first = s(&mut rt, &first_path);

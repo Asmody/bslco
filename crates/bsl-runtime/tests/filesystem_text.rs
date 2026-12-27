@@ -253,7 +253,14 @@ fn text_writer_reader_roundtrip_encoding_and_nul_paths() {
     let again = s(&mut rt, "снова");
     rt.call_method(writer, "ЗаписатьСтроку", &[again]).unwrap();
     rt.call_method(writer, "Закрыть", &[]).unwrap();
-    assert_eq!(fs::read_to_string(&file_path).unwrap(), "снова\r\n");
+    assert_eq!(
+        fs::read(&file_path).unwrap(),
+        [0xEF, 0xBB, 0xBF]
+            .into_iter()
+            .chain("снова\r\n".as_bytes().iter().copied())
+            .collect::<Vec<u8>>(),
+        "reopening with defaults writes UTF-8 BOM and CRLF"
+    );
 
     let reader_path = s(&mut rt, &noisy_path);
     let reader = rt
@@ -737,8 +744,8 @@ fn file_object_time_metadata_updates_and_path_kind_globals() {
     );
     assert_eq!(
         rt.call_method(file, "Размер", &[]).unwrap().as_int(),
-        Some(6),
-        "size must reflect written bytes with default CRLF"
+        Some(9),
+        "size must reflect UTF-8 BOM plus written bytes with default CRLF"
     );
 
     let noisy_again = s(&mut rt, &format!("{file_text}\0tail"));

@@ -597,10 +597,12 @@ fn writer_separator_argument_and_reader_roundtrip_defaults() {
         let text = s(&mut rt, "1\n2\n3");
         rt.call_method(writer, "Записать", &[text]).unwrap();
         rt.call_method(writer, "Закрыть", &[]).unwrap();
+        let mut expected = vec![0xEF, 0xBB, 0xBF];
+        expected.extend_from_slice(expected_raw.as_bytes());
         assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            expected_raw,
-            "raw bytes for separator {separator:?}"
+            fs::read(&path).unwrap(),
+            expected,
+            "raw bytes with default BOM for separator {separator:?}"
         );
 
         let path_value = s(&mut rt, &path_text);
@@ -623,7 +625,9 @@ fn writer_separator_argument_and_reader_roundtrip_defaults() {
     let second = s(&mut rt, "2");
     rt.call_method(writer, "ЗаписатьСтроку", &[second]).unwrap();
     rt.call_method(writer, "Закрыть", &[]).unwrap();
-    assert_eq!(fs::read_to_string(&default_path).unwrap(), "1\r\n2\r\n");
+    let mut default_expected = vec![0xEF, 0xBB, 0xBF];
+    default_expected.extend_from_slice(b"1\r\n2\r\n");
+    assert_eq!(fs::read(&default_path).unwrap(), default_expected);
     let path_value = s(&mut rt, &default_text);
     let reader = new_reader(&mut rt, &[path_value]).unwrap();
     assert_eq!(read_string(&mut rt, reader), Some("1".to_string()));
@@ -639,10 +643,9 @@ fn writer_separator_argument_and_reader_roundtrip_defaults() {
     let compat = s(&mut rt, "123123123\r\n45/645/645/6\r\n789789789");
     rt.call_method(writer, "Записать", &[compat]).unwrap();
     rt.call_method(writer, "Закрыть", &[]).unwrap();
-    assert_eq!(
-        fs::read_to_string(&compat_path).unwrap(),
-        "123123123\r\r\n45/645/645/6\r\r\n789789789"
-    );
+    let mut compat_expected = vec![0xEF, 0xBB, 0xBF];
+    compat_expected.extend_from_slice("123123123\r\r\n45/645/645/6\r\r\n789789789".as_bytes());
+    assert_eq!(fs::read(&compat_path).unwrap(), compat_expected);
     let path_value = s(&mut rt, &compat_text);
     let reader = new_reader(&mut rt, &[path_value]).unwrap();
     assert_eq!(read_string(&mut rt, reader), Some("123123123".to_string()));

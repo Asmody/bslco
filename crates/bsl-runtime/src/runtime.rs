@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -10,7 +9,7 @@ use crate::error::RuntimeError;
 use crate::filesystem;
 use crate::heap::{
     CallableValue, FileState, Heap, HeapObject, HostId, IteratorState, RefTarget, TextEncoding,
-    TextReaderSource, TextReaderState, TextWriterState,
+    TextReaderSource, TextReaderState, TextWriterState, TextWriterTarget,
 };
 use crate::ops;
 use crate::table;
@@ -1686,6 +1685,59 @@ impl Runtime {
         }
     }
 
+    fn parse_optional_bool_arg(
+        &self,
+        value: Option<Value>,
+        default: bool,
+    ) -> Result<bool, RuntimeError> {
+        match value {
+            None => Ok(default),
+            Some(value)
+                if matches!(
+                    value.tag(),
+                    ValueTag::Omitted | ValueTag::Undefined | ValueTag::Null
+                ) =>
+            {
+                Ok(default)
+            }
+            Some(value) => self.to_bool(value),
+        }
+    }
+
+    fn writer_target_from_arg(&self, value: Value) -> Result<TextWriterTarget, RuntimeError> {
+        match value.tag() {
+            ValueTag::Str => {
+                let raw = ops::decode_string(&self.heap, value)?;
+                let path = filesystem::sanitize_path(&raw);
+                if path.is_empty() {
+                    return Err(RuntimeError::Bsl(
+                        "Недостаточно фактических параметров: не указан путь файла".to_string(),
+                    ));
+                }
+                Ok(TextWriterTarget::File(path))
+            }
+            ValueTag::Obj => {
+                let id = value.as_obj().ok_or(RuntimeError::InvalidHandle)?;
+                match self.heap.get(id)? {
+                    HeapObject::MemoryStream(state) => {
+                        Ok(TextWriterTarget::Stream(state.clone()))
+                    }
+                    _ => Err(RuntimeError::TypeMismatch {
+                        expected: "Строка или ПотокВПамяти",
+                        actual: ops::type_name(&self.heap, value),
+                    }),
+                }
+            }
+            ValueTag::Omitted | ValueTag::Undefined | ValueTag::Null => Err(RuntimeError::Bsl(
+                "Недостаточно фактических параметров: не указан путь файла".to_string(),
+            )),
+            _ => Err(RuntimeError::TypeMismatch {
+                expected: "Строка или ПотокВПамяти",
+                actual: ops::type_name(&self.heap, value),
+            }),
+        }
+    }
+
     fn parse_text_writer_args(&self, args: &[Value]) -> Result<WriterOpenParams, RuntimeError> {
         if args.is_empty() {
             return Err(RuntimeError::Bsl(
@@ -1698,43 +1750,45 @@ impl Runtime {
                 actual: args.len().to_string(),
             });
         }
-        let source_value = args[0];
-        if matches!(
-            source_value.tag(),
-            ValueTag::Omitted | ValueTag::Undefined | ValueTag::Null
-        ) {
-            return Err(RuntimeError::Bsl(
-                "Недостаточно фактических параметров: не указан путь файла".to_string(),
-            ));
-        }
-        if source_value.tag() != ValueTag::Str {
-            return Err(RuntimeError::TypeMismatch {
-                expected: "Строка",
-                actual: ops::type_name(&self.heap, source_value),
-            });
-        }
-        let raw_source = ops::decode_string(&self.heap, source_value)?;
-        let path = filesystem::sanitize_path(&raw_source);
-        if path.is_empty() {
-            return Err(RuntimeError::Bsl(
-                "Недостаточно фактических параметров: не указан путь файла".to_string(),
-            ));
-        }
-        let encoding = self
-            .parse_optional_text_encoding(args.get(1).copied())?
-            .unwrap_or(TextEncoding::Utf8NoBom);
+        let target = self.writer_target_from_arg(args[0])?;
+        let parsed_encoding = self.parse_optional_text_encoding(args.get(1).copied())?;
         let line_delimiter = self
             .parse_optional_string_arg(args.get(2).copied())?
             .unwrap_or_else(|| "\n".to_string());
-        let eol_replacement = self
-            .parse_optional_string_arg(args.get(4).copied())?
-            .unwrap_or_else(|| "\r\n".to_string());
-        Ok(WriterOpenParams {
-            path,
-            encoding,
-            line_delimiter,
-            eol_replacement,
-        })
+        match target {
+            TextWriterTarget::File(path) => {
+                let append = self.parse_optional_bool_arg(args.get(3).copied(), false)?;
+                let eol_replacement = self
+                    .parse_optional_string_arg(args.get(4).copied())?
+                    .unwrap_or_else(|| "\r\n".to_string());
+                let encoding = parsed_encoding.unwrap_or(TextEncoding::Utf8);
+                let write_bom = encoding == TextEncoding::Utf8 && !append;
+                Ok(WriterOpenParams {
+                    target: TextWriterTarget::File(path),
+                    encoding,
+                    line_delimiter,
+                    eol_replacement,
+                    append,
+                    write_bom,
+                })
+            }
+            TextWriterTarget::Stream(stream) => {
+                let eol_replacement = self
+                    .parse_optional_string_arg(args.get(3).copied())?
+                    .unwrap_or_else(|| "\r\n".to_string());
+                let write_bom = self.parse_optional_bool_arg(args.get(4).copied(), false)?;
+                let encoding = parsed_encoding.unwrap_or(TextEncoding::Utf8NoBom);
+                let write_bom = write_bom && encoding != TextEncoding::Ansi;
+                Ok(WriterOpenParams {
+                    target: TextWriterTarget::Stream(stream),
+                    encoding,
+                    line_delimiter,
+                    eol_replacement,
+                    append: false,
+                    write_bom,
+                })
+            }
+        }
     }
 
     fn open_text_writer_target(
@@ -1742,17 +1796,45 @@ impl Runtime {
         owner: ObjId,
         params: &WriterOpenParams,
     ) -> Result<(), RuntimeError> {
-        self.file_locks.acquire(
-            &self.heap,
-            &params.path,
-            owner,
-            filesystem::FileLockKind::Writer,
-        )?;
-        if let Err(error) = filesystem::create_text_file(&params.path) {
-            self.file_locks.release_owner(owner);
-            return Err(error);
+        let lock_owner = match &params.target {
+            TextWriterTarget::File(path) => {
+                self.file_locks.acquire(
+                    &self.heap,
+                    path,
+                    owner,
+                    filesystem::FileLockKind::Writer,
+                )?;
+                let initial_bytes: &[u8] = if params.write_bom {
+                    &filesystem::UTF8_BOM
+                } else {
+                    &[]
+                };
+                if let Err(error) =
+                    filesystem::open_text_file_for_writer(path, params.append, initial_bytes)
+                {
+                    self.file_locks.release_owner(owner);
+                    return Err(error);
+                }
+                Some(owner)
+            }
+            TextWriterTarget::Stream(_) => None,
+        };
+        match self.heap.get_mut(owner)? {
+            HeapObject::TextWriter(state) => {
+                state.target = Some(params.target.clone());
+                state.closed = false;
+                state.encoding = params.encoding;
+                state.line_delimiter = params.line_delimiter.clone();
+                state.eol_replacement = params.eol_replacement.clone();
+                state.bom_pending = matches!(&params.target, TextWriterTarget::Stream(_))
+                    && params.write_bom;
+                state.lock_owner = lock_owner;
+                Ok(())
+            }
+            _ => Err(RuntimeError::InvalidOperand(
+                "Ожидался объект ЗаписьТекста".to_string(),
+            )),
         }
-        Ok(())
     }
 
     fn reader_source_from_arg(&self, value: Value) -> Result<TextReaderSource, RuntimeError> {
@@ -1843,7 +1925,7 @@ impl Runtime {
                 if path.is_empty() {
                     return Err(RuntimeError::Bsl("Не указан путь файла".to_string()));
                 }
-                std::fs::File::open(std::path::Path::new(path)).map_err(|error| {
+                std::fs::File::open(filesystem::os_path(path)).map_err(|error| {
                     RuntimeError::Bsl(format!("Ошибка чтения файла '{path}': {error}"))
                 })?;
                 self.file_locks.acquire(
@@ -1859,39 +1941,20 @@ impl Runtime {
     }
 
     fn new_text_writer_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
+        let id = self.heap.alloc(HeapObject::TextWriter(TextWriterState {
+            target: None,
+            closed: true,
+            encoding: TextEncoding::Utf8NoBom,
+            line_delimiter: "\n".to_string(),
+            eol_replacement: "\r\n".to_string(),
+            bom_pending: false,
+            lock_owner: None,
+        }));
         if args.is_empty() {
-            let id = self.heap.alloc(HeapObject::TextWriter(TextWriterState {
-                path: None,
-                closed: true,
-                encoding: TextEncoding::Utf8NoBom,
-                line_delimiter: "\n".to_string(),
-                eol_replacement: "\r\n".to_string(),
-                lock_owner: None,
-            }));
             return Ok(Value::obj(id));
         }
         let params = self.parse_text_writer_args(args)?;
-        let id = self.heap.alloc(HeapObject::TextWriter(TextWriterState {
-            path: None,
-            closed: true,
-            encoding: params.encoding,
-            line_delimiter: params.line_delimiter.clone(),
-            eol_replacement: params.eol_replacement.clone(),
-            lock_owner: None,
-        }));
         self.open_text_writer_target(id, &params)?;
-        match self.heap.get_mut(id)? {
-            HeapObject::TextWriter(state) => {
-                state.path = Some(PathBuf::from(params.path));
-                state.closed = false;
-                state.lock_owner = Some(id);
-            }
-            _ => {
-                return Err(RuntimeError::InvalidOperand(
-                    "Ожидался объект ЗаписьТекста".to_string(),
-                ))
-            }
-        }
         Ok(Value::obj(id))
     }
 
@@ -2783,10 +2846,12 @@ fn is_reflector_method(name: &str) -> bool {
 }
 
 struct WriterOpenParams {
-    path: String,
+    target: TextWriterTarget,
     encoding: TextEncoding,
     line_delimiter: String,
     eol_replacement: String,
+    append: bool,
+    write_bom: bool,
 }
 
 struct ReaderOpenParams {
@@ -2842,12 +2907,12 @@ fn call_text_writer_method(
                 });
             }
             let snapshot = text_writer_state(runtime, id)?;
-            let Some(path) = snapshot.path else {
-                return Err(RuntimeError::Bsl("Файл не открыт".to_string()));
-            };
             if snapshot.closed {
                 return Err(RuntimeError::Bsl("Файл не открыт".to_string()));
             }
+            let Some(target) = snapshot.target else {
+                return Err(RuntimeError::Bsl("Файл не открыт".to_string()));
+            };
             let mut text = ops::value_to_string(&runtime.heap, args[0])?;
             if matches!(
                 name.to_lowercase().as_str(),
@@ -2856,36 +2921,41 @@ fn call_text_writer_method(
                 text.push_str(&snapshot.line_delimiter);
             }
             let translated = translate_line_feeds(&text, &snapshot.eol_replacement);
-            filesystem::write_text_append(&path.to_string_lossy(), &translated)?;
+            let bytes = filesystem::encode_text(&translated, snapshot.encoding);
+            match target {
+                TextWriterTarget::File(path) => {
+                    filesystem::write_text_bytes_append(&path, &bytes)?;
+                }
+                TextWriterTarget::Stream(stream) => {
+                    if snapshot.bom_pending {
+                        crate::streams::write_bytes(&stream, &filesystem::UTF8_BOM)?;
+                        match runtime.heap.get_mut(id)? {
+                            HeapObject::TextWriter(state) => {
+                                state.bom_pending = false;
+                            }
+                            _ => {
+                                return Err(RuntimeError::InvalidOperand(
+                                    "Ожидался объект ЗаписьТекста".to_string(),
+                                ))
+                            }
+                        }
+                    }
+                    crate::streams::write_bytes(&stream, &bytes)?;
+                }
+            }
             Ok(Value::undefined())
         }
         "открыть" | "open" => {
+            let params = runtime.parse_text_writer_args(&args)?;
             let snapshot = text_writer_state(runtime, id)?;
-            let params = if args.is_empty() {
-                match snapshot.path.clone() {
-                    Some(path) => WriterOpenParams {
-                        path: path.to_string_lossy().to_string(),
-                        encoding: snapshot.encoding,
-                        line_delimiter: snapshot.line_delimiter.clone(),
-                        eol_replacement: snapshot.eol_replacement.clone(),
-                    },
-                    None => {
-                        return Err(RuntimeError::Bsl(
-                            "Недостаточно фактических параметров: не указан путь файла"
-                                .to_string(),
-                        ))
-                    }
-                }
-            } else {
-                runtime.parse_text_writer_args(&args)?
-            };
             if let Some(owner) = snapshot.lock_owner {
                 runtime.file_locks.release_owner(owner);
             }
             match runtime.heap.get_mut(id)? {
                 HeapObject::TextWriter(state) => {
-                    state.path = None;
+                    state.target = None;
                     state.closed = true;
+                    state.bom_pending = false;
                     state.lock_owner = None;
                 }
                 _ => {
@@ -2895,21 +2965,6 @@ fn call_text_writer_method(
                 }
             }
             runtime.open_text_writer_target(id, &params)?;
-            match runtime.heap.get_mut(id)? {
-                HeapObject::TextWriter(state) => {
-                    state.path = Some(PathBuf::from(params.path));
-                    state.closed = false;
-                    state.encoding = params.encoding;
-                    state.line_delimiter = params.line_delimiter;
-                    state.eol_replacement = params.eol_replacement;
-                    state.lock_owner = Some(id);
-                }
-                _ => {
-                    return Err(RuntimeError::InvalidOperand(
-                        "Ожидался объект ЗаписьТекста".to_string(),
-                    ))
-                }
-            }
             Ok(Value::undefined())
         }
         "закрыть" | "close" => {
@@ -2925,7 +2980,9 @@ fn call_text_writer_method(
             }
             match runtime.heap.get_mut(id)? {
                 HeapObject::TextWriter(state) => {
+                    state.target = None;
                     state.closed = true;
+                    state.bom_pending = false;
                     state.lock_owner = None;
                 }
                 _ => {
@@ -3013,7 +3070,7 @@ fn ensure_reader_content(runtime: &mut Runtime, id: ObjId) -> Result<(), Runtime
     };
     let bytes = match meta.source {
         TextReaderSource::File(path) => {
-            std::fs::read(std::path::Path::new(&path)).map_err(|error| {
+            std::fs::read(filesystem::os_path(&path)).map_err(|error| {
                 RuntimeError::Bsl(format!("Ошибка чтения файла '{path}': {error}"))
             })?
         }

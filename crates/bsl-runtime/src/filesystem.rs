@@ -16,6 +16,23 @@ pub(crate) fn sanitize_path(raw: &str) -> String {
     }
 }
 
+/// Converts a sanitized BSL path to an OS path. On Windows, verbatim prefixes
+/// (`\\?\` / `\\?\UNC\`) are stripped for actual filesystem calls because
+/// verbatim paths reject the forward-slash mixtures that scripts commonly
+/// concatenate onto `ТекущийСценарий().Источник`.
+pub(crate) fn os_path(raw: &str) -> std::path::PathBuf {
+    let source = sanitize_path(raw);
+    if cfg!(windows) {
+        if let Some(rest) = source.strip_prefix("\\\\?\\UNC\\") {
+            return std::path::PathBuf::from(format!("\\\\{rest}"));
+        }
+        if let Some(rest) = source.strip_prefix("\\\\?\\") {
+            return std::path::PathBuf::from(rest);
+        }
+    }
+    std::path::PathBuf::from(source)
+}
+
 fn is_separator(character: char) -> bool {
     character == '/' || (cfg!(windows) && character == '\\')
 }
@@ -157,7 +174,7 @@ fn metadata_for(raw: &str) -> Option<fs::Metadata> {
     if source.is_empty() {
         return None;
     }
-    fs::metadata(Path::new(&source)).ok()
+    fs::metadata(os_path(&source)).ok()
 }
 
 pub(crate) fn exists(raw: &str) -> bool {
@@ -176,7 +193,7 @@ pub(crate) fn metadata_kind(raw: &str) -> Result<fs::Metadata, RuntimeError> {
     if source.is_empty() {
         return Err(RuntimeError::Bsl("Файл не найден: пустой путь".to_string()));
     }
-    fs::metadata(Path::new(&source)).map_err(|error| {
+    fs::metadata(os_path(&source)).map_err(|error| {
         RuntimeError::Bsl(format!("Файл не найден '{source}': {error}"))
     })
 }
@@ -205,21 +222,45 @@ pub(crate) fn created_time(raw: &str) -> Option<i64> {
     system_time_to_seconds(time)
 }
 
-pub(crate) fn create_text_file(raw: &str) -> Result<(), RuntimeError> {
+pub(crate) const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
+
+/// Creates or reopens a text file for a writer. In truncate mode the file is
+/// recreated and any initial BOM bytes are written immediately; append mode
+/// preserves existing contents and never writes an initial BOM.
+pub(crate) fn open_text_file_for_writer(
+    raw: &str,
+    append: bool,
+    initial_bytes: &[u8],
+) -> Result<(), RuntimeError> {
     let source = sanitize_path(raw);
     if source.is_empty() {
         return Err(RuntimeError::Bsl(
             "Недостаточно фактических параметров: не указан путь файла".to_string(),
         ));
     }
-    fs::File::create(Path::new(&source))
-        .map(|_| ())
-        .map_err(|error| {
+    if append {
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(os_path(&source))
+            .map(|_| ())
+            .map_err(|error| {
+                RuntimeError::Bsl(format!("Ошибка открытия файла '{source}': {error}"))
+            })
+    } else {
+        let mut file = fs::File::create(os_path(&source)).map_err(|error| {
             RuntimeError::Bsl(format!("Ошибка создания файла '{source}': {error}"))
-        })
+        })?;
+        if !initial_bytes.is_empty() {
+            std::io::Write::write_all(&mut file, initial_bytes).map_err(|error| {
+                RuntimeError::Bsl(format!("Ошибка записи в файл '{source}': {error}"))
+            })?;
+        }
+        Ok(())
+    }
 }
 
-pub(crate) fn write_text_append(raw: &str, text: &str) -> Result<(), RuntimeError> {
+pub(crate) fn write_text_bytes_append(raw: &str, bytes: &[u8]) -> Result<(), RuntimeError> {
     let source = sanitize_path(raw);
     if source.is_empty() {
         return Err(RuntimeError::Bsl("Не указан путь файла".to_string()));
@@ -227,11 +268,11 @@ pub(crate) fn write_text_append(raw: &str, text: &str) -> Result<(), RuntimeErro
     let mut file = fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(Path::new(&source))
+        .open(os_path(&source))
         .map_err(|error| {
             RuntimeError::Bsl(format!("Ошибка открытия файла '{source}': {error}"))
         })?;
-    std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|error| {
+    std::io::Write::write_all(&mut file, bytes).map_err(|error| {
         RuntimeError::Bsl(format!("Ошибка записи в файл '{source}': {error}"))
     })
 }
@@ -241,7 +282,7 @@ pub(crate) fn read_binary_file(raw: &str) -> Result<Vec<u8>, RuntimeError> {
     if source.is_empty() {
         return Err(RuntimeError::Bsl("Не указан путь файла".to_string()));
     }
-    fs::read(Path::new(&source))
+    fs::read(os_path(&source))
         .map_err(|error| RuntimeError::Bsl(format!("Ошибка чтения файла '{source}': {error}")))
 }
 
@@ -270,6 +311,33 @@ fn decode_cp1251(bytes: &[u8]) -> String {
         }
     }
     text
+}
+
+fn encode_cp1251(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len());
+    for character in text.chars() {
+        let code = character as u32;
+        if code < 0x80 {
+            bytes.push(code as u8);
+        } else if (0x0410..=0x044F).contains(&code) {
+            bytes.push((0xC0 + (code - 0x0410)) as u8);
+        } else if let Some(index) = CP1251_HIGH.iter().position(|&c| c == character) {
+            bytes.push(0x80 + index as u8);
+        } else {
+            bytes.push(b'?');
+        }
+    }
+    bytes
+}
+
+/// Encodes text bytes using the requested writer encoding. The UTF-8 BOM is
+/// handled separately by the writer lifecycle, so both UTF-8 variants produce
+/// raw UTF-8 payload bytes here.
+pub(crate) fn encode_text(text: &str, encoding: TextEncoding) -> Vec<u8> {
+    match encoding {
+        TextEncoding::Ansi => encode_cp1251(text),
+        TextEncoding::Utf8NoBom | TextEncoding::Utf8 => text.as_bytes().to_vec(),
+    }
 }
 
 /// Decodes text bytes using the requested encoding. `None` is the default
@@ -367,7 +435,7 @@ pub(crate) fn create_directory(raw: &str) -> Result<(), RuntimeError> {
             "Не указан путь создаваемого каталога".to_string(),
         ));
     }
-    fs::create_dir_all(Path::new(&source)).map_err(|error| {
+    fs::create_dir_all(os_path(&source)).map_err(|error| {
         RuntimeError::Bsl(format!("Ошибка создания каталога '{source}': {error}"))
     })
 }
@@ -377,12 +445,13 @@ pub(crate) fn delete_path(raw: &str) -> Result<(), RuntimeError> {
     if source.is_empty() {
         return Ok(());
     }
-    let removal = match fs::symlink_metadata(Path::new(&source)) {
+    let target_path = os_path(&source);
+    let removal = match fs::symlink_metadata(&target_path) {
         Ok(metadata) => {
             if metadata.is_dir() {
-                fs::remove_dir_all(Path::new(&source))
+                fs::remove_dir_all(&target_path)
             } else {
-                fs::remove_file(Path::new(&source))
+                fs::remove_file(&target_path)
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -429,7 +498,7 @@ pub(crate) fn search_files(directory: &str, mask: &str) -> Result<Vec<String>, R
     if directory.is_empty() {
         return Ok(Vec::new());
     }
-    let entries = match fs::read_dir(Path::new(&directory)) {
+    let entries = match fs::read_dir(os_path(&directory)) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => {
@@ -483,7 +552,7 @@ pub(crate) fn set_current_directory(raw: &str) -> Result<(), RuntimeError> {
             "Не указан путь текущего каталога".to_string(),
         ));
     }
-    std::env::set_current_dir(Path::new(&source)).map_err(|error| {
+    std::env::set_current_dir(os_path(&source)).map_err(|error| {
         RuntimeError::Bsl(format!(
             "Ошибка установки текущего каталога '{source}': {error}"
         ))
