@@ -81,11 +81,9 @@ impl LocalHttpFixture {
                         }
                         let (status, content_type, body): (&str, &str, &[u8]) =
                             match (method.as_str(), path) {
-                                ("GET", "/get") => (
-                                    "200 OK",
-                                    "application/json",
-                                    b"{\"ok\": true}".as_slice(),
-                                ),
+                                ("GET", "/get") => {
+                                    ("200 OK", "application/json", b"{\"ok\": true}".as_slice())
+                                }
                                 ("GET", "/image") => ("200 OK", "image/png", IMAGE_BODY),
                                 ("DELETE", "/image") => (
                                     "405 Method Not Allowed",
@@ -180,14 +178,16 @@ fn format_report(report: &TestReport) -> String {
     )
 }
 
-fn format_outcome(file: &str, result: &Result<TestReport, RunError>, requests: &[String]) -> String {
+fn format_outcome(
+    file: &str,
+    result: &Result<TestReport, RunError>,
+    requests: &[String],
+) -> String {
     let body = match result {
         Ok(report) => format_report(report),
         Err(error) => format!("error={error}"),
     };
-    format!(
-        "{file}: {body}\nfixture requests: {requests:?}"
-    )
+    format!("{file}: {body}\nfixture requests: {requests:?}")
 }
 
 fn run_vm_pair(
@@ -206,9 +206,8 @@ fn run_vm_pair(
         format_outcome(file, &stress, &requests)
     );
 
-    let normal = normal.unwrap_or_else(|error| {
-        panic!("{file}: run_test_file failed: {error}\n{context}")
-    });
+    let normal =
+        normal.unwrap_or_else(|error| panic!("{file}: run_test_file failed: {error}\n{context}"));
     let stress = stress.unwrap_or_else(|error| {
         panic!("{file}: run_test_file_with_gc_stress failed: {error}\n{context}")
     });
@@ -221,10 +220,7 @@ fn run_vm_pair(
         normal.failed_tests, 0,
         "{file}: normal reference tests failed\n{context}"
     );
-    assert!(
-        normal.ok(),
-        "{file}: normal report is not ok\n{context}"
-    );
+    assert!(normal.ok(), "{file}: normal report is not ok\n{context}");
     if require_checks {
         assert!(
             normal.checks > 0,
@@ -248,10 +244,7 @@ fn run_vm_pair(
         stress.checks, normal.checks,
         "{file}: stress checks differ from normal\n{context}"
     );
-    assert!(
-        stress.ok(),
-        "{file}: stress report is not ok\n{context}"
-    );
+    assert!(stress.ok(), "{file}: stress report is not ok\n{context}");
     assert_eq!(
         stress.failed_tests, normal.failed_tests,
         "{file}: stress failed differs from normal\n{context}"
@@ -277,7 +270,10 @@ fn m3c3_reference_tests_pass_on_vm_normal_and_gc_stress() {
         ("global-funcs.os", 75, true),
     ];
     let expected_total: usize = targets.iter().map(|(_, count, _)| count).sum();
-    assert_eq!(expected_total, 122, "M3c3 target table must total 122 tests");
+    assert_eq!(
+        expected_total, 122,
+        "M3c3 target table must total 122 tests"
+    );
 
     let _env_lock = ENV_LOCK
         .lock()
@@ -294,11 +290,15 @@ fn m3c3_reference_tests_pass_on_vm_normal_and_gc_stress() {
     assert_eq!(total, expected_total, "unexpected total test count");
     let requests = fixture.request_log();
     assert!(
-        requests.iter().any(|request| request.starts_with("GET /get")),
+        requests
+            .iter()
+            .any(|request| request.starts_with("GET /get")),
         "fixture must have served GET /get: {requests:?}"
     );
     assert!(
-        requests.iter().any(|request| request.starts_with("GET /image")),
+        requests
+            .iter()
+            .any(|request| request.starts_with("GET /image")),
         "fixture must have served GET /image: {requests:?}"
     );
     assert!(

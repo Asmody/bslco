@@ -273,3 +273,22 @@ fn prebrat_test_records_failure_and_requires_message() {
         vec!["остановка теста".to_string()]
     );
 }
+
+#[test]
+fn check_type_accepts_errorinfo_alias() {
+    let mut rt = Runtime::new();
+    let info = rt
+        .new_object("ИнформацияОбОшибке", &[])
+        .expect("error info object");
+    let expected = rt.alloc_string("ErrorInfo");
+    let state = Rc::new(RefCell::new(UnitTestState::default()));
+    let mut host = UnitTestHost {
+        state: state.clone(),
+    };
+
+    host.call_method(&mut rt.heap, "ПроверитьТип", &[info, expected])
+        .expect("ПроверитьТип with ErrorInfo alias");
+
+    assert_eq!(state.borrow().checks, 1);
+    assert!(state.borrow().failures.is_empty());
+}

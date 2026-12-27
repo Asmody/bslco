@@ -1052,4 +1052,3 @@ fn unit_test_host_check_contains_records_checks_and_failures() {
     ));
     assert_eq!(state.borrow().checks, 5);
 }
-

@@ -535,7 +535,20 @@ fn copy_and_move_local_files_support_overwrite_create_and_missing_errors() {
     assert!(!second_source.exists());
     assert_eq!(fs::read(&overwrite_dest).unwrap(), b"second");
 
-    // Missing source raises.
+    // Missing source raises and preserves an existing destination.
+    let preserved_dest = dir.join("preserved.bin");
+    fs::write(&preserved_dest, b"keep-existing").unwrap();
+    let missing_value = s(&mut rt, &missing.to_string_lossy());
+    let dest_value = s(&mut rt, &preserved_dest.to_string_lossy());
+    let error = rt
+        .call_builtin("ПереместитьФайл", &[missing_value, dest_value])
+        .expect_err("move missing source must fail");
+    assert!(
+        error.to_string().to_lowercase().contains("не найден"),
+        "error: {error}"
+    );
+    assert_eq!(fs::read(&preserved_dest).unwrap(), b"keep-existing");
+
     let missing_value = s(&mut rt, &missing.to_string_lossy());
     let dest_value = s(&mut rt, &dir.join("never2.bin").to_string_lossy());
     let error = rt

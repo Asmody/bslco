@@ -564,6 +564,27 @@ mod platform {
         tm.tm_sec = (seconds_of_day % 60) as c_int;
         tm.tm_isdst = -1;
         let utc = unsafe { mktime(&mut tm) };
+        if utc == -1 {
+            // -1 is both mktime's error sentinel and the legitimate epoch
+            // timestamp 1969-12-31T23:59:59Z. Round-trip through localtime_r
+            // to distinguish an error from that valid value.
+            let mut check = Tm::blank();
+            if unsafe { localtime_r(&utc, &mut check) }.is_null() {
+                return None;
+            }
+            let check_year = i64::from(check.tm_year) + 1900;
+            let check_month = i64::from(check.tm_mon) + 1;
+            let check_day = i64::from(check.tm_mday);
+            if check_year != year
+                || check_month != month
+                || check_day != day
+                || i64::from(check.tm_hour) != seconds_of_day / 3_600
+                || i64::from(check.tm_min) != (seconds_of_day % 3_600) / 60
+                || i64::from(check.tm_sec) != seconds_of_day % 60
+            {
+                return None;
+            }
+        }
         Some(utc as i64)
     }
 }
@@ -576,5 +597,21 @@ mod platform {
 
     pub fn utc_seconds_from_local_seconds(_seconds: i64) -> Option<i64> {
         None
+    }
+}
+
+#[cfg(all(test, unix, target_pointer_width = "64"))]
+mod tests {
+    use super::platform;
+
+    #[test]
+    fn unix_local_utc_conversions_accept_normal_timestamps() {
+        let local = 1_700_000_000i64;
+        let utc = platform::utc_seconds_from_local_seconds(local)
+            .expect("normal local timestamp must convert");
+        assert!(utc.abs() < 10_000_000_000, "unexpected utc: {utc}");
+        let back = platform::local_seconds_from_utc_seconds(utc)
+            .expect("normal utc timestamp must convert");
+        assert!(back.abs() < 10_000_000_000, "unexpected local: {back}");
     }
 }

@@ -2248,7 +2248,9 @@ fn coerce_date_value(
         _ => return Ok(Value::empty_date()),
     };
     let adjusted = match qualifiers.mode {
-        DATE_PART_DATE => ticks.div_euclid(TICKS_PER_DAY) * TICKS_PER_DAY,
+        DATE_PART_DATE => ticks
+            .div_euclid(TICKS_PER_DAY)
+            .saturating_mul(TICKS_PER_DAY),
         DATE_PART_TIME => {
             let time_of_day = ticks.rem_euclid(TICKS_PER_DAY);
             days_from_civil(1, 1, 1)
@@ -2522,5 +2524,32 @@ pub(crate) fn compare_sort_values(heap: &Heap, left: Value, right: Value) -> Ord
             compare_sort_strings(&left_name, &right_name)
         }
         _ => Ordering::Equal,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_part_date_handles_extreme_ticks_without_overflow() {
+        let runtime = Runtime::new();
+        let qualifiers = DateQualifiersData {
+            mode: DATE_PART_DATE,
+        };
+        for ticks in [i64::MIN, i64::MIN + 1, -1, 0, i64::MAX - 1, i64::MAX] {
+            let result = coerce_date_value(&runtime, Value::date_ticks(ticks), &qualifiers)
+                .expect("extreme date coercion");
+            assert_eq!(result.tag(), ValueTag::Date);
+        }
+
+        let day = 86_400 * crate::datetime::TICKS_PER_SECOND;
+        let result = coerce_date_value(
+            &runtime,
+            Value::date_ticks(day + 123),
+            &qualifiers,
+        )
+        .expect("ordinary date truncation");
+        assert_eq!(result.as_date_ticks(), Some(day));
     }
 }

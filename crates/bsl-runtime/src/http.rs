@@ -24,6 +24,40 @@ use crate::value::{ObjId, Value, ValueTag};
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTPS_ERROR: &str = "Протокол HTTPS не поддерживается: TLS недоступен";
 
+/// Hard limits applied to peer-controlled response metadata and bodies.
+const MAX_STATUS_LINE_BYTES: usize = 8 * 1024;
+const MAX_HEADER_LINE_BYTES: usize = 16 * 1024;
+const MAX_HEADER_COUNT: usize = 256;
+const MAX_HEADER_TOTAL_BYTES: usize = 64 * 1024;
+const MAX_CHUNK_LINE_BYTES: usize = 1024;
+const MAX_CHUNK_SIZE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy)]
+struct ResponseLimits {
+    max_status_line: usize,
+    max_header_line: usize,
+    max_header_count: usize,
+    max_header_total: usize,
+    max_chunk_line: usize,
+    max_chunk_size: usize,
+    max_body: usize,
+}
+
+impl Default for ResponseLimits {
+    fn default() -> Self {
+        Self {
+            max_status_line: MAX_STATUS_LINE_BYTES,
+            max_header_line: MAX_HEADER_LINE_BYTES,
+            max_header_count: MAX_HEADER_COUNT,
+            max_header_total: MAX_HEADER_TOTAL_BYTES,
+            max_chunk_line: MAX_CHUNK_LINE_BYTES,
+            max_chunk_size: MAX_CHUNK_SIZE_BYTES,
+            max_body: MAX_RESPONSE_BODY_BYTES,
+        }
+    }
+}
+
 /// Parsed absolute HTTP/HTTPS URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedUrl {
@@ -60,7 +94,34 @@ fn host_for_authority(host: &str) -> String {
     }
 }
 
+fn contains_control_or_whitespace(text: &str) -> bool {
+    text.chars()
+        .any(|character| character.is_control() || character.is_whitespace())
+}
+
+fn validate_url_text(raw: &str) -> Result<(), RuntimeError> {
+    if contains_control_or_whitespace(raw) {
+        return Err(bsl(format!("Недопустимые символы в URL: '{raw}'")));
+    }
+    Ok(())
+}
+
+fn validate_host(host: &str, raw: &str) -> Result<(), RuntimeError> {
+    if host.is_empty() {
+        return Err(bsl(format!("Не указан хост в URL: '{raw}'")));
+    }
+    if contains_control_or_whitespace(host)
+        || host.contains(['[', ']', '/', '?', '#', '@', ':'])
+    {
+        return Err(bsl(format!("Некорректный хост в URL: '{raw}'")));
+    }
+    Ok(())
+}
+
 fn parse_port(text: &str, raw: &str) -> Result<u16, RuntimeError> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(bsl(format!("Некорректный порт в URL: '{raw}'")));
+    }
     let port = text
         .parse::<u16>()
         .map_err(|_| bsl(format!("Некорректный порт в URL: '{raw}'")))?;
@@ -70,9 +131,70 @@ fn parse_port(text: &str, raw: &str) -> Result<u16, RuntimeError> {
     Ok(port)
 }
 
+fn is_token_char(character: char) -> bool {
+    character.is_ascii_alphanumeric()
+        || matches!(
+            character,
+            '!' | '#'
+                | '$'
+                | '%'
+                | '&'
+                | '\''
+                | '*'
+                | '+'
+                | '-'
+                | '.'
+                | '^'
+                | '_'
+                | '`'
+                | '|'
+                | '~'
+        )
+}
+
+fn validate_method(method: &str) -> Result<(), RuntimeError> {
+    if method.is_empty() || !method.chars().all(is_token_char) {
+        return Err(bsl(format!("Некорректный HTTP-метод: '{method}'")));
+    }
+    Ok(())
+}
+
+fn validate_header_name(name: &str) -> Result<(), RuntimeError> {
+    if name.is_empty() || !name.chars().all(is_token_char) {
+        return Err(bsl(format!("Некорректное имя HTTP-заголовка: '{name}'")));
+    }
+    Ok(())
+}
+
+fn validate_header_value(value: &str) -> Result<(), RuntimeError> {
+    if value.chars().any(char::is_control) {
+        return Err(bsl(
+            "Недопустимые управляющие символы в значении HTTP-заголовка".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_target(target: &str) -> Result<(), RuntimeError> {
+    if target.is_empty() || contains_control_or_whitespace(target) || !target.starts_with('/') {
+        return Err(bsl(format!("Некорректный путь HTTP-запроса: '{target}'")));
+    }
+    Ok(())
+}
+
+fn validate_credential(value: &str, label: &str) -> Result<(), RuntimeError> {
+    if contains_control_or_whitespace(value) {
+        return Err(bsl(format!(
+            "Недопустимые символы в {label} HTTP-соединения"
+        )));
+    }
+    Ok(())
+}
+
 /// Parses an absolute `http://` or `https://` URL.
 pub fn parse_url(raw: &str) -> Result<ParsedUrl, RuntimeError> {
-    let text = raw.trim();
+    validate_url_text(raw)?;
+    let text = raw;
     let Some(scheme_end) = text.find("://") else {
         return Err(bsl(format!("Некорректный URL: '{raw}'")));
     };
@@ -102,31 +224,32 @@ pub fn parse_url(raw: &str) -> Result<ParsedUrl, RuntimeError> {
         let Some(close) = after_bracket.find(']') else {
             return Err(bsl(format!("Некорректный IPv6-адрес в URL: '{raw}'")));
         };
-        let host = after_bracket[..close].to_string();
+        let host = &after_bracket[..close];
+        if host.is_empty() || host.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(bsl(format!("Некорректный IPv6-адрес в URL: '{raw}'")));
+        }
         let remainder = &after_bracket[close + 1..];
         if let Some(port_text) = remainder.strip_prefix(':') {
-            (host, parse_port(port_text, raw)?, true)
+            (host.to_string(), parse_port(port_text, raw)?, true)
         } else if remainder.is_empty() {
-            (host, default_port, false)
+            (host.to_string(), default_port, false)
         } else {
             return Err(bsl(format!("Некорректный URL: '{raw}'")));
         }
-    } else if let Some((host_part, port_part)) = authority.rsplit_once(':') {
-        if !port_part.is_empty() && port_part.chars().all(|character| character.is_ascii_digit()) {
-            (
-                host_part.to_string(),
-                parse_port(port_part, raw)?,
-                true,
-            )
+    } else {
+        if authority.matches(':').count() > 1 {
+            return Err(bsl(format!(
+                "Некорректный URL (незаключённый IPv6-адрес или лишние двоеточия): '{raw}'"
+            )));
+        }
+        if let Some((host_part, port_part)) = authority.split_once(':') {
+            validate_host(host_part, raw)?;
+            (host_part.to_string(), parse_port(port_part, raw)?, true)
         } else {
+            validate_host(authority, raw)?;
             (authority.to_string(), default_port, false)
         }
-    } else {
-        (authority.to_string(), default_port, false)
     };
-    if host.is_empty() {
-        return Err(bsl(format!("Не указан хост в URL: '{raw}'")));
-    }
     let without_fragment = target_raw.split('#').next().unwrap_or("");
     let path = if without_fragment.is_empty() || without_fragment == "?" {
         "/".to_string()
@@ -170,6 +293,247 @@ fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a s
         .map(|(_, value)| value.as_str())
 }
 
+fn read_line_bounded<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+    context: &str,
+) -> Result<Option<String>, RuntimeError> {
+    let mut line = Vec::new();
+    loop {
+        let available = reader
+            .fill_buf()
+            .map_err(|error| io_error(context, error))?;
+        if available.is_empty() {
+            if line.is_empty() {
+                return Ok(None);
+            }
+            return Err(bsl(format!("Неожиданный конец HTTP-ответа ({context})")));
+        }
+        if let Some(index) = available.iter().position(|&byte| byte == b'\n') {
+            let take = index + 1;
+            if line.len() + take > max_bytes {
+                return Err(bsl(format!(
+                    "Превышен допустимый размер строки HTTP-ответа ({context})"
+                )));
+            }
+            line.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            return String::from_utf8(line)
+                .map(Some)
+                .map_err(|_| bsl(format!("Некорректная кодировка HTTP-ответа ({context})")));
+        }
+        let take = available.len();
+        if line.len() + take > max_bytes {
+            return Err(bsl(format!(
+                "Превышен допустимый размер строки HTTP-ответа ({context})"
+            )));
+        }
+        line.extend_from_slice(available);
+        reader.consume(take);
+    }
+}
+
+fn read_response<R: BufRead>(
+    reader: &mut R,
+    is_head: bool,
+    limits: &ResponseLimits,
+) -> Result<HttpResponseData, RuntimeError> {
+    let Some(status_line) =
+        read_line_bounded(reader, limits.max_status_line, "чтение строки состояния")?
+    else {
+        return Err(bsl("Пустой ответ HTTP-сервера".to_string()));
+    };
+    let status_line = status_line.trim_end_matches(['\r', '\n']);
+    let mut parts = status_line.split_whitespace();
+    let version = parts.next().unwrap_or("");
+    if !version.to_ascii_uppercase().starts_with("HTTP/") {
+        return Err(bsl(format!(
+            "Некорректная строка состояния HTTP: '{status_line}'"
+        )));
+    }
+    let status_text = parts.next().unwrap_or("");
+    let status = status_text
+        .parse::<u16>()
+        .map_err(|_| bsl(format!("Некорректный статус HTTP: '{status_line}'")))?;
+
+    let mut response_headers = Vec::new();
+    let mut header_count = 0usize;
+    let mut header_bytes = 0usize;
+    loop {
+        let Some(line) = read_line_bounded(reader, limits.max_header_line, "чтение заголовков")?
+        else {
+            return Err(bsl(
+                "Неожиданный конец HTTP-ответа (заголовки не завершены)".to_string(),
+            ));
+        };
+        let line_len = line.len();
+        let line = line.trim_end_matches(['\r', '\n']);
+        if line.is_empty() {
+            break;
+        }
+        header_count += 1;
+        if header_count > limits.max_header_count {
+            return Err(bsl("Слишком много заголовков HTTP-ответа".to_string()));
+        }
+        header_bytes = header_bytes
+            .checked_add(line_len)
+            .ok_or_else(|| bsl("Превышен допустимый размер заголовков HTTP-ответа".to_string()))?;
+        if header_bytes > limits.max_header_total {
+            return Err(bsl("Превышен допустимый размер заголовков HTTP-ответа".to_string()));
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            response_headers.push((name.trim().to_string(), value.trim().to_string()));
+        }
+    }
+
+    let mut response_body = Vec::new();
+    let is_chunked = header_value(&response_headers, "transfer-encoding")
+        .map(|value| value.to_ascii_lowercase().contains("chunked"))
+        .unwrap_or(false);
+    let content_length = match header_value(&response_headers, "content-length") {
+        Some(value) => {
+            let text = value.trim();
+            if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(bsl("Некорректный Content-Length HTTP-ответа".to_string()));
+            }
+            let length = text.parse::<usize>().map_err(|_| {
+                bsl("Превышен допустимый размер тела HTTP-ответа (Content-Length)".to_string())
+            })?;
+            if length > limits.max_body {
+                return Err(bsl(
+                    "Превышен допустимый размер тела HTTP-ответа (Content-Length)".to_string(),
+                ));
+            }
+            Some(length)
+        }
+        None => None,
+    };
+    if !is_head {
+        if is_chunked {
+            loop {
+                let Some(size_line) =
+                    read_line_bounded(reader, limits.max_chunk_line, "чтение chunked-ответа")?
+                else {
+                    return Err(bsl(
+                        "Неожиданный конец HTTP-ответа (ожидался размер chunk-блока)".to_string(),
+                    ));
+                };
+                let size_text = size_line.trim().split(';').next().unwrap_or("").trim();
+                if size_text.is_empty()
+                    || !size_text.bytes().all(|byte| byte.is_ascii_hexdigit())
+                {
+                    return Err(bsl("Некорректный chunked-ответ HTTP".to_string()));
+                }
+                let size = usize::from_str_radix(size_text, 16)
+                    .map_err(|_| bsl("Некорректный chunked-ответ HTTP".to_string()))?;
+                if size == 0 {
+                    loop {
+                        let Some(trailer_line) = read_line_bounded(
+                            reader,
+                            limits.max_header_line,
+                            "чтение chunked-заголовков",
+                        )?
+                        else {
+                            return Err(bsl(
+                                "Неожиданный конец HTTP-ответа (chunked-заголовки не завершены)"
+                                    .to_string(),
+                            ));
+                        };
+                        let trailer_len = trailer_line.len();
+                        let trailer = trailer_line.trim_end_matches(['\r', '\n']);
+                        if trailer.is_empty() {
+                            break;
+                        }
+                        header_count += 1;
+                        if header_count > limits.max_header_count {
+                            return Err(bsl("Слишком много заголовков HTTP-ответа".to_string()));
+                        }
+                        header_bytes = header_bytes.checked_add(trailer_len).ok_or_else(|| {
+                            bsl("Превышен допустимый размер заголовков HTTP-ответа".to_string())
+                        })?;
+                        if header_bytes > limits.max_header_total {
+                            return Err(bsl(
+                                "Превышен допустимый размер заголовков HTTP-ответа".to_string(),
+                            ));
+                        }
+                    }
+                    break;
+                }
+                if size > limits.max_chunk_size {
+                    return Err(bsl(
+                        "Превышен допустимый размер chunk-блока HTTP-ответа".to_string(),
+                    ));
+                }
+                let new_len = response_body.len().checked_add(size).ok_or_else(|| {
+                    bsl("Превышен допустимый размер тела HTTP-ответа".to_string())
+                })?;
+                if new_len > limits.max_body {
+                    return Err(bsl(
+                        "Превышен допустимый размер тела HTTP-ответа".to_string(),
+                    ));
+                }
+                let start = response_body.len();
+                {
+                    let mut limited = (&mut *reader).take(size as u64);
+                    limited
+                        .read_to_end(&mut response_body)
+                        .map_err(|error| io_error("чтение chunked-тела", error))?;
+                }
+                if response_body.len() - start != size {
+                    return Err(bsl(
+                        "Неожиданный конец HTTP-ответа (чтение chunked-тела)".to_string(),
+                    ));
+                }
+                let Some(crlf) = read_line_bounded(reader, 16, "чтение chunked-разделителя")?
+                else {
+                    return Err(bsl(
+                        "Неожиданный конец HTTP-ответа (ожидался разделитель после chunk-блока)"
+                            .to_string(),
+                    ));
+                };
+                if crlf != "\r\n" && crlf != "\n" {
+                    return Err(bsl(
+                        "Некорректный chunked-ответ HTTP: отсутствует CRLF после chunk-блока"
+                            .to_string(),
+                    ));
+                }
+            }
+        } else if let Some(length) = content_length {
+            response_body.reserve(length.min(64 * 1024));
+            {
+                let mut limited = (&mut *reader).take(length as u64);
+                limited
+                    .read_to_end(&mut response_body)
+                    .map_err(|error| io_error("чтение тела ответа", error))?;
+            }
+            if response_body.len() != length {
+                return Err(bsl(
+                    "Неожиданный конец HTTP-ответа (чтение тела ответа)".to_string(),
+                ));
+            }
+        } else {
+            let limit = (limits.max_body as u64).saturating_add(1);
+            {
+                let mut limited = (&mut *reader).take(limit);
+                limited
+                    .read_to_end(&mut response_body)
+                    .map_err(|error| io_error("чтение тела ответа", error))?;
+            }
+            if response_body.len() > limits.max_body {
+                return Err(bsl(
+                    "Превышен допустимый размер тела HTTP-ответа".to_string(),
+                ));
+            }
+        }
+    }
+
+    Ok(HttpResponseData {
+        status: i64::from(status),
+        headers: response_headers,
+        body: response_body,
+    })
+}
+
 /// Performs one HTTP request against a URL.
 pub fn request(
     url: &str,
@@ -181,6 +545,17 @@ pub fn request(
     let parsed = parse_url(url)?;
     if parsed.scheme == "https" {
         return Err(bsl(HTTPS_ERROR));
+    }
+    validate_method(method)?;
+    let target = if parsed.path.is_empty() {
+        "/"
+    } else {
+        parsed.path.as_str()
+    };
+    validate_target(target)?;
+    for (name, value) in headers {
+        validate_header_name(name)?;
+        validate_header_value(value)?;
     }
     let effective_timeout = timeout_or_default(timeout);
     let addresses: Vec<SocketAddr> = (parsed.host.as_str(), parsed.port)
@@ -236,15 +611,6 @@ pub fn request(
         .set_write_timeout(Some(effective_timeout))
         .map_err(|error| io_error("настройка таймаута записи", error))?;
 
-    let method = method.trim();
-    if method.is_empty() {
-        return Err(bsl("Пустой HTTP-метод".to_string()));
-    }
-    let target = if parsed.path.is_empty() {
-        "/"
-    } else {
-        parsed.path.as_str()
-    };
     let default_port = if parsed.scheme == "https" { 443 } else { 80 };
     let host = host_for_authority(&parsed.host);
     let host_header = if parsed.port_explicit || parsed.port != default_port {
@@ -256,9 +622,7 @@ pub fn request(
         "{method} {target} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\nAccept-Encoding: identity\r\n"
     );
     for (name, value) in headers {
-        if !name.is_empty() {
-            head.push_str(&format!("{name}: {value}\r\n"));
-        }
+        head.push_str(&format!("{name}: {value}\r\n"));
     }
     if let Some(body) = body {
         head.push_str(&format!("Content-Length: {}\r\n", body.len()));
@@ -277,109 +641,8 @@ pub fn request(
         .map_err(|error| io_error("отправка запроса", error))?;
 
     let mut reader = BufReader::new(stream);
-    let mut status_line = String::new();
-    let bytes_read = reader
-        .read_line(&mut status_line)
-        .map_err(|error| io_error("чтение строки состояния", error))?;
-    if bytes_read == 0 {
-        return Err(bsl("Пустой ответ HTTP-сервера".to_string()));
-    }
-    let status_line = status_line.trim_end_matches(['\r', '\n']);
-    let mut parts = status_line.split_whitespace();
-    let version = parts.next().unwrap_or("");
-    if !version.to_ascii_uppercase().starts_with("HTTP/") {
-        return Err(bsl(format!(
-            "Некорректная строка состояния HTTP: '{status_line}'"
-        )));
-    }
-    let status_text = parts.next().unwrap_or("");
-    let status = status_text
-        .parse::<u16>()
-        .map_err(|_| bsl(format!("Некорректный статус HTTP: '{status_line}'")))?;
-
-    let mut response_headers = Vec::new();
-    loop {
-        let mut line = String::new();
-        let read = reader
-            .read_line(&mut line)
-            .map_err(|error| io_error("чтение заголовков", error))?;
-        if read == 0 {
-            break;
-        }
-        let line = line.trim_end_matches(['\r', '\n']);
-        if line.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':') {
-            response_headers.push((name.trim().to_string(), value.trim().to_string()));
-        }
-    }
-
-    let mut response_body = Vec::new();
     let is_head = method.eq_ignore_ascii_case("HEAD");
-    let is_chunked = header_value(&response_headers, "transfer-encoding")
-        .map(|value| value.to_ascii_lowercase().contains("chunked"))
-        .unwrap_or(false);
-    let content_length = header_value(&response_headers, "content-length")
-        .and_then(|value| value.trim().parse::<usize>().ok());
-    if !is_head {
-        if is_chunked {
-            loop {
-                let mut size_line = String::new();
-                let read = reader
-                    .read_line(&mut size_line)
-                    .map_err(|error| io_error("чтение chunked-ответа", error))?;
-                if read == 0 {
-                    break;
-                }
-                let size_text = size_line
-                    .trim()
-                    .split(';')
-                    .next()
-                    .unwrap_or("")
-                    .trim();
-                let size = usize::from_str_radix(size_text, 16)
-                    .map_err(|_| bsl("Некорректный chunked-ответ HTTP".to_string()))?;
-                if size == 0 {
-                    loop {
-                        let mut trailer = String::new();
-                        let read = reader
-                            .read_line(&mut trailer)
-                            .map_err(|error| io_error("чтение chunked-заголовков", error))?;
-                        if read == 0 || trailer.trim().is_empty() {
-                            break;
-                        }
-                    }
-                    break;
-                }
-                let mut chunk = vec![0u8; size];
-                reader
-                    .read_exact(&mut chunk)
-                    .map_err(|error| io_error("чтение chunked-тела", error))?;
-                response_body.extend_from_slice(&chunk);
-                let mut crlf = String::new();
-                reader
-                    .read_line(&mut crlf)
-                    .map_err(|error| io_error("чтение chunked-разделителя", error))?;
-            }
-        } else if let Some(length) = content_length {
-            let mut body = vec![0u8; length];
-            reader
-                .read_exact(&mut body)
-                .map_err(|error| io_error("чтение тела ответа", error))?;
-            response_body = body;
-        } else {
-            reader
-                .read_to_end(&mut response_body)
-                .map_err(|error| io_error("чтение тела ответа", error))?;
-        }
-    }
-
-    Ok(HttpResponseData {
-        status: i64::from(status),
-        headers: response_headers,
-        body: response_body,
-    })
+    read_response(&mut reader, is_head, &ResponseLimits::default())
 }
 
 /// Copies an HTTP(S) URL into a local file.
@@ -797,6 +1060,12 @@ pub(crate) fn call_connection_method(
     };
     let mut headers = request_data.headers.clone();
     if let Some(user) = state.user.as_deref() {
+        validate_credential(user, "имени пользователя")?;
+    }
+    if let Some(password) = state.password.as_deref() {
+        validate_credential(password, "пароле")?;
+    }
+    if let Some(user) = state.user.as_deref() {
         if !user.is_empty() {
             let password = state.password.as_deref().unwrap_or("");
             let credentials = format!("{user}:{password}");
@@ -1055,5 +1324,85 @@ pub(crate) fn call_response_method(
             Ok(Value::undefined())
         }
         _ => Err(RuntimeError::UnknownMethod(name.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn parse_with_limits(response: &[u8], limits: &ResponseLimits) -> Result<HttpResponseData, RuntimeError> {
+        let mut reader = Cursor::new(response);
+        read_response(&mut reader, false, limits)
+    }
+
+    #[test]
+    fn read_response_enforces_body_limits() {
+        let limits = ResponseLimits {
+            max_body: 8,
+            ..ResponseLimits::default()
+        };
+
+        let content_length =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n123456789";
+        let error = parse_with_limits(content_length, &limits).expect_err("content-length cap");
+        assert!(error.to_string().contains("Превышен"), "{error}");
+
+        let read_to_eof = b"HTTP/1.1 200 OK\r\n\r\n123456789";
+        let error = parse_with_limits(read_to_eof, &limits).expect_err("read-to-end cap");
+        assert!(error.to_string().contains("Превышен"), "{error}");
+
+        let chunked_total = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n12345\r\n4\r\n6789\r\n0\r\n\r\n";
+        let chunk_limits = ResponseLimits {
+            max_body: 8,
+            max_chunk_size: 8,
+            ..ResponseLimits::default()
+        };
+        let error = parse_with_limits(chunked_total, &chunk_limits).expect_err("chunk total cap");
+        assert!(error.to_string().contains("Превышен"), "{error}");
+
+        let chunk_size = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\n123456789\r\n0\r\n\r\n";
+        let chunk_limits = ResponseLimits {
+            max_chunk_size: 8,
+            ..ResponseLimits::default()
+        };
+        let error = parse_with_limits(chunk_size, &chunk_limits).expect_err("chunk size cap");
+        assert!(error.to_string().contains("Превышен"), "{error}");
+    }
+
+    #[test]
+    fn read_response_enforces_line_and_header_limits() {
+        let status_limit = ResponseLimits {
+            max_status_line: 8,
+            ..ResponseLimits::default()
+        };
+        let error = parse_with_limits(b"HTTP/1.1 200 OK\r\n\r\n", &status_limit)
+            .expect_err("status line cap");
+        assert!(error.to_string().contains("Превышен"), "{error}");
+
+        let header_line_limit = ResponseLimits {
+            max_header_line: 8,
+            ..ResponseLimits::default()
+        };
+        let error = parse_with_limits(b"HTTP/1.1 200 OK\r\nX-Long: value\r\n\r\n", &header_line_limit)
+            .expect_err("header line cap");
+        assert!(error.to_string().contains("Превышен"), "{error}");
+
+        let header_count_limit = ResponseLimits {
+            max_header_count: 1,
+            ..ResponseLimits::default()
+        };
+        let error = parse_with_limits(b"HTTP/1.1 200 OK\r\nA: 1\r\nB: 2\r\n\r\n", &header_count_limit)
+            .expect_err("header count cap");
+        assert!(error.to_string().contains("Слишком много"), "{error}");
+
+        let header_total_limit = ResponseLimits {
+            max_header_total: 10,
+            ..ResponseLimits::default()
+        };
+        let error = parse_with_limits(b"HTTP/1.1 200 OK\r\nA: 12345678\r\n\r\n", &header_total_limit)
+            .expect_err("header total cap");
+        assert!(error.to_string().contains("Превышен"), "{error}");
     }
 }

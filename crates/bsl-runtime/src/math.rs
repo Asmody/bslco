@@ -135,7 +135,24 @@ fn decimal_from_f64_15(value: f64, name: &str) -> Result<Decimal, RuntimeError> 
         return Err(domain_error(name, "результат не является конечным числом"));
     }
     let text = format!("{:.14e}", value);
-    Decimal::parse(&text).map_err(|error| domain_error(name, error))
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, ""));
+    let mantissa = match mantissa.split_once('.') {
+        Some((whole, fraction)) => {
+            let fraction = fraction.trim_end_matches('0');
+            if fraction.is_empty() {
+                whole.to_string()
+            } else {
+                format!("{whole}.{fraction}")
+            }
+        }
+        None => mantissa.to_string(),
+    };
+    let trimmed = if exponent.is_empty() {
+        mantissa
+    } else {
+        format!("{mantissa}e{exponent}")
+    };
+    Decimal::parse(&trimmed).map_err(|error| domain_error(name, error))
 }
 
 fn unary<F>(
@@ -495,4 +512,20 @@ fn compare_numbers(
     let left = ops::decimal_from_value(heap, left)?;
     let right = ops::decimal_from_value(heap, right)?;
     Ok(left.cmp(&right))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decimal_from_f64_15_trims_trailing_mantissa_zeros() {
+        let tiny = decimal_from_f64_15(1e-28, "Pow").expect("1e-28 is representable");
+        assert_eq!(tiny.to_string(), "0.0000000000000000000000000001");
+        let two_tiny = decimal_from_f64_15(2e-28, "Pow").expect("2e-28 is representable");
+        assert_eq!(two_tiny.to_string(), "0.0000000000000000000000000002");
+
+        let regular = decimal_from_f64_15(8103.083927575384, "Exp").unwrap();
+        assert_eq!(regular.to_string(), "8103.08392757538");
+    }
 }

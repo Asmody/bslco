@@ -1394,7 +1394,13 @@ fn fill_properties_copies_structure_and_fixed_structure_fields() {
     ));
 
     // Builtin dereferences refs; case-insensitive builtin name.
-    let receiver2 = new_obj!(rt, "Структура", ).unwrap();
+    let receiver2 = new_obj!(
+        rt,
+        "Структура",
+        s(&mut rt, "Тест1"),
+        Value::int(0)
+    )
+    .unwrap();
     let receiver_ref = Value::ref_value(rt.make_ref_cell(receiver2));
     let source_ref = Value::ref_value(rt.make_ref_cell(source));
     builtin!(
@@ -1404,9 +1410,27 @@ fn fill_properties_copies_structure_and_fixed_structure_fields() {
         source_ref
     )
     .unwrap();
-    assert_eq!(count(&mut rt, receiver2), 0);
+    assert_eq!(count(&mut rt, receiver2), 1);
+    assert_eq!(rt.member_get(receiver2, "Тест1").unwrap(), Value::int(2));
     assert!(matches!(
-        rt.member_get(receiver2, "Тест1"),
+        rt.member_get(receiver2, "Новое"),
+        Err(RuntimeError::UnknownMember(_))
+    ));
+
+    // A receiver without matching properties still gains no source fields.
+    let empty_receiver = new_obj!(rt, "Структура", ).unwrap();
+    let empty_ref = Value::ref_value(rt.make_ref_cell(empty_receiver));
+    let source_ref = Value::ref_value(rt.make_ref_cell(source));
+    builtin!(
+        rt,
+        "заполнитьзначениясвойств",
+        empty_ref,
+        source_ref
+    )
+    .unwrap();
+    assert_eq!(count(&mut rt, empty_receiver), 0);
+    assert!(matches!(
+        rt.member_get(empty_receiver, "Тест1"),
         Err(RuntimeError::UnknownMember(_))
     ));
 

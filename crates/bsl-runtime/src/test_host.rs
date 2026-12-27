@@ -638,6 +638,7 @@ fn canonical_type_label(name: &str) -> String {
         "uuid" | "уникальныйидентификатор" => {
             "УникальныйИдентификатор".to_string()
         }
+        "errorinfo" | "информацияобошибке" => "ИнформацияОбОшибке".to_string(),
         "jsonreader" | "чтениеjson" => "ЧтениеJSON".to_string(),
         "jsonwriter" | "записьjson" => "ЗаписьJSON".to_string(),
         "textwriter" | "записьтекста" => "ЗаписьТекста".to_string(),

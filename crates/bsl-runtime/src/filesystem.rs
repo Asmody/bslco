@@ -718,10 +718,55 @@ fn same_file_path(source: &str, destination: &str) -> bool {
     }
 }
 
-/// Moves a local file, overwriting an existing destination file and falling
-/// back to copy+delete when rename is not possible (for example across
-/// filesystems).
-pub(crate) fn move_file(source_raw: &str, destination_raw: &str) -> Result<(), RuntimeError> {
+static NEXT_MOVE_TEMP: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MoveCheckpoint {
+    DirectRename,
+    StageCopy,
+    ReplaceDestination,
+    InstallStaged,
+}
+
+fn move_temp_sibling(destination: &std::path::Path, tag: &str) -> std::path::PathBuf {
+    let parent = match destination.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => std::path::Path::new("."),
+    };
+    let id = NEXT_MOVE_TEMP.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(".bslc-{tag}-{}-{id}.tmp", std::process::id()))
+}
+
+fn create_staging_file(
+    destination_path: &std::path::Path,
+    destination: &str,
+) -> Result<(std::path::PathBuf, fs::File), RuntimeError> {
+    for _ in 0..16 {
+        let temp_path = move_temp_sibling(destination_path, "move");
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+        {
+            Ok(file) => return Ok((temp_path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(RuntimeError::Bsl(format!(
+                    "Ошибка создания временного файла для '{destination}': {error}"
+                )))
+            }
+        }
+    }
+    Err(RuntimeError::Bsl(format!(
+        "Ошибка создания временного файла для '{destination}'"
+    )))
+}
+
+fn move_file_with(
+    source_raw: &str,
+    destination_raw: &str,
+    mut checkpoint: impl FnMut(MoveCheckpoint) -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
     let source = sanitize_path(source_raw);
     let destination = sanitize_path(destination_raw);
     if source.is_empty() {
@@ -742,6 +787,7 @@ pub(crate) fn move_file(source_raw: &str, destination_raw: &str) -> Result<(), R
     if same_file_path(&source, &destination) {
         return Ok(());
     }
+    let source_path = os_path(&source);
     let destination_path = os_path(&destination);
     match fs::symlink_metadata(&destination_path) {
         Ok(existing) if existing.is_dir() => {
@@ -749,9 +795,7 @@ pub(crate) fn move_file(source_raw: &str, destination_raw: &str) -> Result<(), R
                 "Приемник является каталогом: '{destination}'"
             )))
         }
-        Ok(_) => {
-            let _ = fs::remove_file(&destination_path);
-        }
+        Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
             return Err(RuntimeError::Bsl(format!(
@@ -759,19 +803,102 @@ pub(crate) fn move_file(source_raw: &str, destination_raw: &str) -> Result<(), R
             )))
         }
     }
-    match fs::rename(os_path(&source), &destination_path) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            let bytes = fs::read(os_path(&source)).map_err(|error| {
-                RuntimeError::Bsl(format!("Ошибка чтения файла '{source}': {error}"))
-            })?;
-            write_binary_file(&destination, &bytes)?;
-            fs::remove_file(os_path(&source)).map_err(|error| {
-                RuntimeError::Bsl(format!("Ошибка удаления файла '{source}': {error}"))
-            })?;
-            Ok(())
-        }
+    // Prefer an atomic rename; the OS replaces an existing destination file
+    // where supported.
+    let direct_rename_allowed = checkpoint(MoveCheckpoint::DirectRename).is_ok();
+    if direct_rename_allowed && fs::rename(&source_path, &destination_path).is_ok() {
+        return Ok(());
     }
+
+    // Cross-device moves and rename failures fall back to a staged copy in the
+    // destination directory followed by a safe replace. The existing
+    // destination is never removed until the complete staged copy is ready,
+    // and a failed install restores the previous destination.
+    checkpoint(MoveCheckpoint::StageCopy)?;
+    let mut input = fs::File::open(&source_path)
+        .map_err(|error| RuntimeError::Bsl(format!("Ошибка чтения файла '{source}': {error}")))?;
+    let (temp_path, mut output) = create_staging_file(&destination_path, &destination)?;
+    let copy_result = std::io::copy(&mut input, &mut output).map_err(|error| {
+        RuntimeError::Bsl(format!(
+            "Ошибка копирования файла '{source}' в '{destination}': {error}"
+        ))
+    });
+    drop(output);
+    if let Err(error) = copy_result {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+
+    if let Err(error) = checkpoint(MoveCheckpoint::ReplaceDestination) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    let backup_path = move_temp_sibling(&destination_path, "backup");
+    let backup_moved = match fs::symlink_metadata(&destination_path) {
+        Ok(existing) if existing.is_dir() => {
+            let _ = fs::remove_file(&temp_path);
+            return Err(RuntimeError::Bsl(format!(
+                "Приемник является каталогом: '{destination}'"
+            )));
+        }
+        Ok(_) => match fs::rename(&destination_path, &backup_path) {
+            Ok(()) => true,
+            Err(error) => {
+                let _ = fs::remove_file(&temp_path);
+                return Err(RuntimeError::Bsl(format!(
+                    "Ошибка замены файла-приемника '{destination}': {error}"
+                )));
+            }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => {
+            let _ = fs::remove_file(&temp_path);
+            return Err(RuntimeError::Bsl(format!(
+                "Ошибка проверки файла-приемника '{destination}': {error}"
+            )));
+        }
+    };
+
+    if let Err(error) = checkpoint(MoveCheckpoint::InstallStaged) {
+        let _ = fs::remove_file(&temp_path);
+        if backup_moved {
+            if let Err(restore_error) = fs::rename(&backup_path, &destination_path) {
+                return Err(RuntimeError::Bsl(format!(
+                    "Ошибка восстановления файла-приемника '{destination}' после '{error}': {restore_error}"
+                )));
+            }
+        }
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&temp_path, &destination_path) {
+        let _ = fs::remove_file(&temp_path);
+        if backup_moved {
+            let _ = fs::rename(&backup_path, &destination_path);
+        }
+        return Err(RuntimeError::Bsl(format!(
+            "Ошибка замены файла-приемника '{destination}': {error}"
+        )));
+    }
+    if let Err(error) = fs::remove_file(&source_path) {
+        let _ = fs::remove_file(&destination_path);
+        if backup_moved {
+            let _ = fs::rename(&backup_path, &destination_path);
+        }
+        return Err(RuntimeError::Bsl(format!(
+            "Ошибка удаления файла '{source}': {error}"
+        )));
+    }
+    if backup_moved {
+        let _ = fs::remove_file(&backup_path);
+    }
+    Ok(())
+}
+
+/// Moves a local file, overwriting an existing destination file and falling
+/// back to a safe staged copy+delete when rename is not possible (for example
+/// across filesystems).
+pub(crate) fn move_file(source_raw: &str, destination_raw: &str) -> Result<(), RuntimeError> {
+    move_file_with(source_raw, destination_raw, |_| Ok(()))
 }
 
 pub(crate) fn join_paths(parts: &[String]) -> String {
@@ -829,4 +956,114 @@ pub(crate) fn is_file_path(raw: &str) -> bool {
 
 pub(crate) fn is_directory_path(raw: &str) -> bool {
     metadata_for(raw).is_some_and(|metadata| metadata.is_dir())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static NEXT_TEST_DIR: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let id = NEXT_TEST_DIR.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "bslc_fs_move_{name}_{}_{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create temp dir");
+        path
+    }
+
+    fn setup(name: &str) -> (std::path::PathBuf, String, String) {
+        let dir = temp_dir(name);
+        let source = dir.join("source.bin");
+        let destination = dir.join("destination.bin");
+        fs::write(&source, b"new-content").expect("write source");
+        fs::write(&destination, b"old-content").expect("write destination");
+        (
+            dir,
+            source.to_string_lossy().into_owned(),
+            destination.to_string_lossy().into_owned(),
+        )
+    }
+
+    fn assert_only_source_and_destination(dir: &std::path::Path) {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .expect("read temp dir")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["destination.bin".to_string(), "source.bin".to_string()]
+        );
+    }
+
+    #[test]
+    fn move_failure_during_staging_preserves_destination() {
+        for failing_phase in [
+            MoveCheckpoint::StageCopy,
+            MoveCheckpoint::ReplaceDestination,
+        ] {
+            let (dir, source, destination) = setup("stage_fail");
+            let error = move_file_with(&source, &destination, |phase| {
+                if phase == MoveCheckpoint::DirectRename || phase == failing_phase {
+                    Err(RuntimeError::Bsl(format!("injected {phase:?}")))
+                } else {
+                    Ok(())
+                }
+            })
+            .expect_err("injected failure must abort");
+            assert!(error.to_string().contains("injected"), "error: {error}");
+            assert_eq!(fs::read(&destination).unwrap(), b"old-content");
+            assert_eq!(fs::read(&source).unwrap(), b"new-content");
+            assert_only_source_and_destination(&dir);
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn move_failure_installing_staged_file_restores_destination() {
+        let (dir, source, destination) = setup("install_fail");
+        let error = move_file_with(&source, &destination, |phase| match phase {
+            MoveCheckpoint::DirectRename | MoveCheckpoint::InstallStaged => {
+                Err(RuntimeError::Bsl(format!("injected {phase:?}")))
+            }
+            _ => Ok(()),
+        })
+        .expect_err("injected failure must abort");
+        assert!(error.to_string().contains("injected"), "error: {error}");
+        assert_eq!(fs::read(&destination).unwrap(), b"old-content");
+        assert_eq!(fs::read(&source).unwrap(), b"new-content");
+        assert_only_source_and_destination(&dir);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn move_missing_source_preserves_existing_destination() {
+        let (dir, _source, destination) = setup("missing_source");
+        let missing = dir.join("missing.bin");
+        let missing_text = missing.to_string_lossy().into_owned();
+        let error = move_file(&missing_text, &destination).expect_err("missing source");
+        assert!(error.to_string().to_lowercase().contains("не найден"));
+        assert_eq!(fs::read(&destination).unwrap(), b"old-content");
+        assert!(!missing.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn move_to_directory_destination_preserves_directory_contents() {
+        let (dir, source, _destination) = setup("dir_dest");
+        let destination_dir = dir.join("destination_dir");
+        fs::create_dir_all(&destination_dir).unwrap();
+        let nested = destination_dir.join("keep.txt");
+        fs::write(&nested, b"keep").unwrap();
+        let destination_text = destination_dir.to_string_lossy().into_owned();
+        let error = move_file(&source, &destination_text).expect_err("directory destination");
+        assert!(error.to_string().contains("каталог"), "error: {error}");
+        assert_eq!(fs::read(&nested).unwrap(), b"keep");
+        assert_eq!(fs::read(&source).unwrap(), b"new-content");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

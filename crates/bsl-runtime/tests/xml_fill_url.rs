@@ -798,7 +798,7 @@ fn url_encode_and_decode_exact_vectors() {
     let decoded = call_builtin!(rt, "РаскодироватьСтроку", s(&mut rt, "%251Script%20%D1%80%D1%83%D0%BB%D0%B8%D1%82%21%25"), standard.clone())
     .unwrap();
     assert_eq!(text_of!(rt, decoded), "%1Script рулит!%");
-    let decoded_in_url = call_builtin!(rt, "РаскодироватьСтроку", 
+    let decoded_in_url = call_builtin!(rt, "РаскодироватьСтроку",
             s(&mut rt, "%1Script%20%D1%80%D1%83%D0%BB%D0%B8%D1%82!%"),
             in_url.clone(),
         )
@@ -838,14 +838,14 @@ fn url_encode_and_decode_exact_vectors() {
     assert_bsl_err(call_builtin!(rt, "КодироватьСтроку", Value::int(1), standard.clone()));
     assert_bsl_err(call_builtin!(rt, "КодироватьСтроку", s(&mut rt, "x"), Value::int(1)));
     assert_bsl_err(call_builtin!(rt, "КодироватьСтроку", s(&mut rt, "x"), s(&mut rt, "КодировкаURL")));
-    assert_bsl_err(call_builtin!(rt, "КодироватьСтроку", 
+    assert_bsl_err(call_builtin!(rt, "КодироватьСтроку",
             s(&mut rt, "x"),
             enum_member(&mut rt, "НаправлениеСортировки", "Возр"),
         ));
     assert_bsl_err(call_builtin!(rt, "КодироватьСтроку", Value::undefined(), standard.clone()));
     assert_bsl_err(call_builtin!(rt, "РаскодироватьСтроку", Value::int(1), standard.clone()));
     assert_bsl_err(call_builtin!(rt, "РаскодироватьСтроку", s(&mut rt, "x"), Value::int(1)));
-    assert_bsl_err(call_builtin!(rt, "РаскодироватьСтроку", 
+    assert_bsl_err(call_builtin!(rt, "РаскодироватьСтроку",
             s(&mut rt, "x"),
             enum_member(&mut rt, "НаправлениеСортировки", "Возр"),
         ));
