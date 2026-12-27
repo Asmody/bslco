@@ -33,6 +33,18 @@ fn architecture_doc_has_required_sections() {
     ] {
         assert_contains(&text, section, "docs/architecture.md");
     }
+    for needle in ["AOT/OneScript = 2.86x", "57.11x", "7.19x", "7.26x", "§7.4"] {
+        assert_contains(
+            &text,
+            needle,
+            "docs/architecture.md (honest benchmark/DoD notes)",
+        );
+    }
+    assert!(
+        !text.contains("compile_file_to_air")
+            && !text.contains("runtime-разбор директив препроцессора"),
+        "docs/architecture.md must not mention private helper or misleading preprocessor wording"
+    );
 }
 
 #[test]
@@ -49,10 +61,24 @@ fn readme_documents_v1_state_and_limitations() {
     ] {
         assert_contains(&readme, needle, "README.md");
     }
-    assert_contains(&readme, "297", "README.md (static AOT test count)");
-    assert_contains(&readme, "26", "README.md (static AOT file count)");
+    assert_contains(
+        &readme,
+        "26 файлов / 297 тестов",
+        "README.md (static AOT file/test count)",
+    );
+    assert_contains(
+        &readme,
+        "36 эталонных файлов / 505 тестов",
+        "README.md (VM reference file/test count)",
+    );
     assert_contains(&readme, "M4c", "README.md (deferred full profile)");
     assert_contains(&readme, "full", "README.md (deferred full profile)");
+    assert_contains(
+        &readme,
+        "AOT/OneScript 2.86x",
+        "README.md (honest compute benchmark ratio)",
+    );
+    assert_contains(&readme, "§7.4", "README.md (DoD shortfall disclosure)");
 }
 
 #[test]

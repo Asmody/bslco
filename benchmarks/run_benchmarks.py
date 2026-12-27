@@ -86,8 +86,11 @@ def run_process(cmd, stage, bench_id, env, encoding, timeout):
 
 
 def parse_bench_line(bench_id, stdout, stderr, stage):
-    lines = [line.rstrip("\r") for line in stdout.splitlines() if line.strip()]
-    if len(lines) != 1:
+    normalized = stdout.replace("\r\n", "\n")
+    if normalized.endswith("\n"):
+        normalized = normalized[:-1]
+    lines = normalized.split("\n") if normalized else []
+    if len(lines) != 1 or not lines[0].strip():
         fail(
             stage,
             bench_id,
@@ -95,7 +98,10 @@ def parse_bench_line(bench_id, stdout, stderr, stage):
             stderr=stderr,
             stdout=stdout,
         )
-    match = BENCH_RE.match(lines[0])
+    line = lines[0]
+    if line.endswith("\r"):
+        line = line[:-1]
+    match = BENCH_RE.match(line)
     if match is None:
         fail(
             stage,
@@ -121,9 +127,11 @@ def measure_engine(stage, cmd, bench_id, env, iters):
     warmup_stdout, warmup_stderr = run_process(
         cmd, stage, bench_id, env, encoding, RUN_TIMEOUT_S
     )
-    parse_bench_line(bench_id, warmup_stdout, warmup_stderr, stage)
+    _, warmup_result = parse_bench_line(
+        bench_id, warmup_stdout, warmup_stderr, stage
+    )
     samples = []
-    results = set()
+    results = {warmup_result}
     last_stderr = ""
     for _ in range(iters):
         stdout, stderr = run_process(cmd, stage, bench_id, env, encoding, RUN_TIMEOUT_S)
@@ -174,7 +182,8 @@ def build_markdown(rows, iters, oscript_arg, bslco_arg, build_total_ms, out_arg)
     )
     lines.append(
         f"- Для каждого движка (OneScript, bslco VM `bslco run`, bslco AOT) выполняется "
-        f"1 прогревочный прогон и медиана {iters} измеренных прогонов из корня репозитория."
+        f"1 прогревочный прогон (его `result` также проверяется на `ok` и участвует в паритете) "
+        f"и медиана {iters} измеренных прогонов из корня репозитория."
     )
     lines.append(
         "- Контроль результата: каждый движок печатает ровно одну ASCII-строку "
@@ -223,6 +232,73 @@ def build_markdown(rows, iters, oscript_arg, bslco_arg, build_total_ms, out_arg)
     lines.append(
         f"Суммарное время сборки AOT (`bslco build`, {len(rows)} бенчмарков): "
         f"**{build_total_ms:.0f} мс** ({build_total_ms / 1000.0:.2f} с)."
+    )
+    lines.append("")
+
+    total_aot_vs_vm = total_aot / total_vm if total_vm else None
+    speedup = total_vm / total_aot if total_aot else None
+    reduction = (
+        (1.0 - total_aot_vs_vm) * 100.0 if total_aot_vs_vm is not None else None
+    )
+    faster, parity, slower = [], [], []
+    for row in rows:
+        ratio = row["bslco AOT"] / row["OneScript"] if row["OneScript"] else None
+        entry = f"`{row['id']}` ({format_ratio(row['bslco AOT'], row['OneScript'])})"
+        if ratio is not None and ratio < 0.95:
+            faster.append(entry)
+        elif ratio is not None and ratio <= 1.05:
+            parity.append(entry)
+        else:
+            slower.append(entry)
+    rows_by_id = {row["id"]: row for row in rows}
+    io_row = rows_by_id.get("io")
+    collections_row = rows_by_id.get("collections")
+
+    lines.append("## Примечания")
+    lines.append("")
+    lines.append(
+        f"- AOT быстрее OneScript: {', '.join(faster) or '—'}; на паритете: "
+        f"{', '.join(parity) or '—'}; AOT медленнее OneScript: {', '.join(slower) or '—'}."
+    )
+    lines.append(
+        f"- По сумме медиан: AOT/VM = {format_ratio(total_aot, total_vm)} "
+        f"(AOT быстрее bslco VM: ускорение {speedup:.2f}x, время AOT меньше на {reduction:.1f}%), "
+        f"VM/OneScript = {format_ratio(total_vm, total_os)}, "
+        f"AOT/OneScript = {format_ratio(total_aot, total_os)} (AOT в целом медленнее OneScript)."
+    )
+    if io_row is not None:
+        lines.append(
+            f"- `io` на паритете {format_ratio(io_row['bslco AOT'], io_row['bslco VM'])} "
+            "только между bslco VM и AOT "
+            f"(VM/OneScript = {format_ratio(io_row['bslco VM'], io_row['OneScript'])}, "
+            f"AOT/OneScript = {format_ratio(io_row['bslco AOT'], io_row['OneScript'])} "
+            "— оба медленнее OneScript)."
+        )
+    if collections_row is not None:
+        lines.append(
+            f"- `collections` медленнее OneScript в "
+            f"{format_ratio(collections_row['bslco VM'], collections_row['OneScript'])} (VM) "
+            f"и {format_ratio(collections_row['bslco AOT'], collections_row['OneScript'])} (AOT); "
+            "`collections` и `io` ограничены runtime bslco: `collections` — линейный "
+            "`Соответствие.Получить`, `io` — паритет VM/AOT."
+        )
+    collections_note = (
+        f"`collections` — 50k, {format_value(collections_row['OneScript'])} мс OneScript"
+        if collections_row is not None
+        else "`collections` — 50k"
+    )
+    lines.append(
+        "- Константы нагрузок подбирались после первых замеров в допустимом окне OneScript "
+        "100–5000 мс: `loops` 5M→11M, `calls` 200k→1M, `decimal` 200k→1M, `strings` 200k→500k, "
+        f"`io` 2k→20k (итоговые константы — в `benchmarks/*.os`; {collections_note})."
+    )
+    lines.append(
+        "- Соответствие DoD спецификации §7.4 («AOT показывает измеримый выигрыш над референсной "
+        "стековой ВМ на compute-бенчмарках») выполнено частично: AOT измеримо быстрее bslco VM "
+        f"по сумме медиан ({format_ratio(total_aot, total_vm)}), но медленнее OneScript в целом "
+        f"({format_ratio(total_aot, total_os)}). План M5 переформулировал критерий приёмки как "
+        "«AOT измеримо быстрее VM на compute-наборе»; это принятое отклонение M5, оптимизация "
+        "runtime/`Соответствие`/`io` — пост-v1 работа."
     )
     lines.append("")
     return "\n".join(lines)

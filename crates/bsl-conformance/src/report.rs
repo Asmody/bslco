@@ -94,9 +94,12 @@ pub fn run_script_file(path: &Path) -> Result<ScriptRun, RunError> {
         .filter(|parent| !parent.as_os_str().is_empty())
     {
         std::env::set_current_dir(parent).map_err(|error| {
-            RunError::Vm(VmError::Internal(format!(
-                "Ошибка установки текущего каталога '{}': {error}",
-                parent.display()
+            RunError::Compile(CompileError::Io(std::io::Error::new(
+                error.kind(),
+                format!(
+                    "Ошибка установки текущего каталога '{}': {error}",
+                    parent.display()
+                ),
             )))
         })?;
     }

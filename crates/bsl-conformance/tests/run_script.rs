@@ -144,6 +144,31 @@ fn run_script_file_restores_cwd_after_success_error_and_compile_error() {
 }
 
 #[test]
+fn run_script_file_maps_missing_parent_to_compile_error_and_restores_cwd() {
+    serial(|| {
+        let original = current_dir_canonical();
+        let missing_parent = std::env::temp_dir().join(format!(
+            "bslco_run_script_missing_parent_{}_{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = fs::remove_dir_all(&missing_parent);
+        let missing = missing_parent.join("nested").join("main.os");
+        match run_script_file(&missing) {
+            Err(RunError::Compile(_)) => {}
+            other => panic!(
+                "expected compile error for script under missing directory, got: {other:?}"
+            ),
+        }
+        assert_eq!(
+            current_dir_canonical(),
+            original,
+            "CWD must be restored after setup I/O failure"
+        );
+    });
+}
+
+#[test]
 fn run_script_file_uses_script_parent_directory_as_cwd() {
     serial(|| {
         let root = temp_dir("nested_relative");
