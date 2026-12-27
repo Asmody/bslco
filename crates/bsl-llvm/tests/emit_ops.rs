@@ -7,7 +7,10 @@ use bsl_ir::{
     lower_module, lower_program, AirBlock, AirCallTarget, AirConst, AirFunction, AirGlobal,
     AirInstr, AirModule, AirNewType, AirOp, AirTerminator, AirType,
 };
-use bsl_llvm::{emit_program_core, find_clang, AotTarget, LlvmError, LlvmProgram};
+use bsl_llvm::{
+    emit_program_core, emit_program_core_with_script_path, find_clang, AotTarget, LlvmError,
+    LlvmProgram,
+};
 use bsl_semantics::{
     bind_graph, bind_module, ContextRegistry, ExportId, GlobalPropertyId, LinkedProgram,
     ModuleExports, ModuleLoader, ParamInfo, TypeId,
@@ -692,10 +695,17 @@ fn dynamic_new_is_rejected_deterministically_at_emit_time() {
     let first = emit_handcrafted(module.clone(), AotTarget::WindowsX64Msvc);
     match first {
         Err(LlvmError::Unsupported(message)) => {
+            assert!(message.contains("unsupported AIR"), "{message}");
             assert!(message.contains("New"), "{message}");
             assert!(message.contains("main"), "{message}");
             assert!(message.contains("Ф"), "{message}");
             assert!(message.contains("block 0 op 0"), "{message}");
+            assert!(message.contains("static AOT"), "{message}");
+            assert!(
+                message.contains("is unavailable in static AOT builds"),
+                "{message}"
+            );
+            assert!(message.contains("unsupported AIR"), "{message}");
             assert_eq!(
                 Err(LlvmError::Unsupported(message)),
                 emit_handcrafted(module, AotTarget::WindowsX64Msvc),
@@ -704,6 +714,39 @@ fn dynamic_new_is_rejected_deterministically_at_emit_time() {
         }
         other => panic!("expected Unsupported for dynamic New, got {other:?}"),
     }
+}
+
+#[test]
+fn script_path_main_preserves_module_ir_and_symbols() {
+    let (program, modules) = compile_single(
+        "Функция Ф()\n\
+             Возврат 1;\n\
+         КонецФункции",
+    );
+    let baseline = emit_program_core(&program, &modules, AotTarget::WindowsX64Msvc).unwrap();
+    let with_path = emit_program_core_with_script_path(
+        &program,
+        &modules,
+        AotTarget::WindowsX64Msvc,
+        "/opt/scripts/main.os",
+    )
+    .unwrap();
+    assert_eq!(baseline.modules, with_path.modules);
+    assert_eq!(baseline.symbols, with_path.symbols);
+    assert_ne!(baseline.main_ir, with_path.main_ir);
+    assert!(with_path
+        .main_ir
+        .contains("@bsl_rt_set_script_path"));
+    assert!(!baseline.main_ir.contains("@bsl_rt_set_script_path"));
+
+    let second = emit_program_core_with_script_path(
+        &program,
+        &modules,
+        AotTarget::WindowsX64Msvc,
+        "/opt/scripts/main.os",
+    )
+    .unwrap();
+    assert_eq!(with_path, second);
 }
 
 // ---------------------------------------------------------------------------

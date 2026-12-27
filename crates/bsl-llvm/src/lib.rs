@@ -12,8 +12,14 @@ pub mod build;
 pub mod emit;
 pub mod toolchain;
 
-pub use build::{build_executable, build_program, BuildOptions, BuildOutput, LlvmBuildError};
-pub use emit::{emit_program_core, AotTarget, LlvmError, LlvmModule, LlvmProgram, LlvmSymbol};
+pub use build::{
+    build_executable, build_program, build_test_executable, BuildOptions, BuildOutput,
+    LlvmBuildError,
+};
+pub use emit::{
+    emit_program_core, emit_program_core_with_script_path, emit_test_program_core, AotTarget,
+    LlvmError, LlvmModule, LlvmProgram, LlvmSymbol,
+};
 pub use toolchain::{
     discover_toolchain, find_clang, find_runtime_staticlib, LinkerKind, Toolchain,
 };

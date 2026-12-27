@@ -1,12 +1,11 @@
 mod check;
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
-const USAGE: &str = "usage: bslc check <file-or-dir>...\n       bslc test <file-or-dir>...\n       bslc build <script.os> [-o <exe>] [--emit-llvm <dir>]";
-const BUILD_USAGE: &str = "usage: bslc build <script.os> [-o <exe>] [--emit-llvm <dir>]";
+const USAGE: &str = "usage: bslc check <file-or-dir>...\n       bslc test <file-or-dir>...\n       bslc build <script.os> [-o <exe>] [--emit-llvm <dir>]\n       bslc aot-test <script.os> [-o <exe>] [--emit-llvm <dir>]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -28,6 +27,7 @@ fn main() -> ExitCode {
         }
         Some("test") => run_test(&args[1..]),
         Some("build") => run_build(&args[1..]),
+        Some("aot-test") => run_aot_test(&args[1..]),
         Some("--version") | Some("-V") => {
             println!("bslc 0.1.0");
             ExitCode::SUCCESS
@@ -116,7 +116,23 @@ fn is_os_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn run_build(args: &[String]) -> ExitCode {
+struct BuildInvocation {
+    script: PathBuf,
+    output: PathBuf,
+    emit_llvm: Option<PathBuf>,
+}
+
+enum ParsedBuild {
+    Help,
+    Invocation(BuildInvocation),
+}
+
+fn build_usage(command: &str) -> String {
+    format!("usage: bslc {command} <script.os> [-o <exe>] [--emit-llvm <dir>]")
+}
+
+fn parse_build_args(command: &str, args: &[String]) -> Result<ParsedBuild, ExitCode> {
+    let usage = build_usage(command);
     let mut script: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut emit_llvm: Option<PathBuf> = None;
@@ -126,15 +142,15 @@ fn run_build(args: &[String]) -> ExitCode {
         let arg = args[index].as_str();
         match arg {
             "-h" | "--help" => {
-                println!("{BUILD_USAGE}");
-                return ExitCode::SUCCESS;
+                println!("{usage}");
+                return Ok(ParsedBuild::Help);
             }
             "-o" | "--output" => {
                 index += 1;
                 let Some(value) = args.get(index) else {
                     eprintln!("error: option '{arg}' requires a value");
-                    eprintln!("{BUILD_USAGE}");
-                    return ExitCode::from(2);
+                    eprintln!("{usage}");
+                    return Err(ExitCode::from(2));
                 };
                 output = Some(PathBuf::from(value));
             }
@@ -142,8 +158,8 @@ fn run_build(args: &[String]) -> ExitCode {
                 index += 1;
                 let Some(value) = args.get(index) else {
                     eprintln!("error: option '{arg}' requires a value");
-                    eprintln!("{BUILD_USAGE}");
-                    return ExitCode::from(2);
+                    eprintln!("{usage}");
+                    return Err(ExitCode::from(2));
                 };
                 emit_llvm = Some(PathBuf::from(value));
             }
@@ -151,8 +167,8 @@ fn run_build(args: &[String]) -> ExitCode {
                 let value = &arg["--output=".len()..];
                 if value.is_empty() {
                     eprintln!("error: option '--output' requires a value");
-                    eprintln!("{BUILD_USAGE}");
-                    return ExitCode::from(2);
+                    eprintln!("{usage}");
+                    return Err(ExitCode::from(2));
                 }
                 output = Some(PathBuf::from(value));
             }
@@ -160,21 +176,21 @@ fn run_build(args: &[String]) -> ExitCode {
                 let value = &arg["--emit-llvm=".len()..];
                 if value.is_empty() {
                     eprintln!("error: option '--emit-llvm' requires a value");
-                    eprintln!("{BUILD_USAGE}");
-                    return ExitCode::from(2);
+                    eprintln!("{usage}");
+                    return Err(ExitCode::from(2));
                 }
                 emit_llvm = Some(PathBuf::from(value));
             }
             _ if arg.starts_with('-') && arg != "-" => {
                 eprintln!("error: unknown option '{arg}'");
-                eprintln!("{BUILD_USAGE}");
-                return ExitCode::from(2);
+                eprintln!("{usage}");
+                return Err(ExitCode::from(2));
             }
             _ => {
                 if script.replace(PathBuf::from(arg)).is_some() {
                     eprintln!("error: expected one input script");
-                    eprintln!("{BUILD_USAGE}");
-                    return ExitCode::from(2);
+                    eprintln!("{usage}");
+                    return Err(ExitCode::from(2));
                 }
             }
         }
@@ -182,16 +198,29 @@ fn run_build(args: &[String]) -> ExitCode {
     }
 
     let Some(script) = script else {
-        eprintln!("{BUILD_USAGE}");
-        return ExitCode::from(2);
+        eprintln!("{usage}");
+        return Err(ExitCode::from(2));
     };
     let output = output.unwrap_or_else(|| default_output_path(&script));
+    Ok(ParsedBuild::Invocation(BuildInvocation {
+        script,
+        output,
+        emit_llvm,
+    }))
+}
+
+fn run_build(args: &[String]) -> ExitCode {
+    let invocation = match parse_build_args("build", args) {
+        Ok(ParsedBuild::Help) => return ExitCode::SUCCESS,
+        Ok(ParsedBuild::Invocation(invocation)) => invocation,
+        Err(code) => return code,
+    };
     let options = bsl_llvm::BuildOptions {
         target: bsl_llvm::AotTarget::host(),
-        emit_llvm_dir: emit_llvm,
+        emit_llvm_dir: invocation.emit_llvm,
         optimize: true,
     };
-    match bsl_llvm::build_executable(&script, &output, options) {
+    match bsl_llvm::build_executable(&invocation.script, &invocation.output, options) {
         Ok(built) => {
             println!("{}", built.executable.display());
             ExitCode::SUCCESS
@@ -199,6 +228,92 @@ fn run_build(args: &[String]) -> ExitCode {
         Err(error) => {
             eprintln!("error: {error}");
             ExitCode::from(1)
+        }
+    }
+}
+
+fn run_aot_test(args: &[String]) -> ExitCode {
+    let invocation = match parse_build_args("aot-test", args) {
+        Ok(ParsedBuild::Help) => return ExitCode::SUCCESS,
+        Ok(ParsedBuild::Invocation(invocation)) => invocation,
+        Err(code) => return code,
+    };
+    let options = bsl_llvm::BuildOptions {
+        target: bsl_llvm::AotTarget::host(),
+        emit_llvm_dir: invocation.emit_llvm,
+        optimize: true,
+    };
+    let built =
+        match bsl_llvm::build_test_executable(&invocation.script, &invocation.output, options) {
+            Ok(built) => built,
+            Err(error) => {
+                eprintln!("error: {error}");
+                return ExitCode::from(1);
+            }
+        };
+    let executable = match fs::canonicalize(&built.executable) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!(
+                "error: failed to resolve built executable '{}': {error}",
+                built.executable.display()
+            );
+            return ExitCode::from(2);
+        }
+    };
+    let script_path = match fs::canonicalize(&invocation.script) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!(
+                "error: failed to resolve script path '{}': {error}",
+                invocation.script.display()
+            );
+            return ExitCode::from(2);
+        }
+    };
+    let mut command = Command::new(&executable);
+    if let Some(parent) = script_path.parent() {
+        command.current_dir(parent);
+    }
+    let child = match command.output() {
+        Ok(child) => child,
+        Err(error) => {
+            eprintln!(
+                "error: failed to start built executable '{}': {error}",
+                executable.display()
+            );
+            return ExitCode::from(2);
+        }
+    };
+    if !child.stdout.is_empty() {
+        let mut stdout = io::stdout();
+        if stdout
+            .write_all(&child.stdout)
+            .and_then(|_| stdout.flush())
+            .is_err()
+        {
+            return ExitCode::from(2);
+        }
+    }
+    if !child.stderr.is_empty() {
+        let mut stderr = io::stderr();
+        if stderr
+            .write_all(&child.stderr)
+            .and_then(|_| stderr.flush())
+            .is_err()
+        {
+            return ExitCode::from(2);
+        }
+    }
+    match child.status.code() {
+        Some(code) if (0..=255).contains(&code) => ExitCode::from(code as u8),
+        Some(code) => {
+            eprintln!("error: built executable exited with code {code}");
+            ExitCode::from(1)
+        }
+        None => {
+            eprintln!("error: built executable terminated abnormally without exit code");
+            ExitCode::from(2)
         }
     }
 }

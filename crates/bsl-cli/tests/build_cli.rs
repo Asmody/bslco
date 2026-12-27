@@ -206,3 +206,284 @@ fn build_usage_help_and_bad_arguments() {
     let missing_value = bslc().args(["build", "x.os", "-o"]).output().unwrap();
     assert_eq!(missing_value.status.code(), Some(2));
 }
+
+fn passing_test_script() -> &'static str {
+    r#"Перем юТест;
+
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    ВсеТесты = Новый Массив;
+    ВсеТесты.Добавить("ТестПростой");
+    Возврат ВсеТесты;
+КонецФункции
+
+Процедура ТестПростой() Экспорт
+    юТест.ПроверитьРавенство(1 + 1, 2);
+КонецПроцедуры
+"#
+}
+
+#[test]
+fn aot_test_command_runs_passing_script_without_path_line() {
+    if !require_build_support() {
+        return;
+    }
+    let dir = TempDir::new("aot_test_pass");
+    let script = write_script(dir.path(), "passing.os", passing_test_script());
+    let exe = dir.path().join(if cfg!(windows) {
+        "passing_built.exe"
+    } else {
+        "passing_built"
+    });
+    let output = bslc()
+        .args([
+            "aot-test",
+            script.to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run bslc aot-test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert_eq!(
+        stdout,
+        "AOT-REPORT total=1 passed=1 failed=0 checks=1\n",
+        "stdout must contain only child output"
+    );
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+    assert!(
+        !stdout.contains("passing_built"),
+        "stdout must not print the built path: {stdout}"
+    );
+    assert!(exe.is_file(), "executable missing: {}", exe.display());
+}
+
+#[test]
+fn aot_test_command_resolves_relative_output_before_changing_child_cwd() {
+    if !require_build_support() {
+        return;
+    }
+    let root = TempDir::new("aot_test_relative");
+    let nested = root.path().join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    let script = nested.join("main.os");
+    fs::write(&script, passing_test_script()).unwrap();
+    let relative_exe = if cfg!(windows) {
+        "relative_out.exe"
+    } else {
+        "relative_out"
+    };
+    let output = bslc()
+        .current_dir(root.path())
+        .args(["aot-test", "nested/main.os", "-o", relative_exe])
+        .output()
+        .expect("run bslc aot-test with relative output");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert_eq!(
+        stdout,
+        "AOT-REPORT total=1 passed=1 failed=0 checks=1\n",
+        "stdout must contain only child output"
+    );
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+    assert!(
+        root.path().join(relative_exe).is_file(),
+        "relative output missing: {}",
+        root.path().join(relative_exe).display()
+    );
+}
+
+#[test]
+fn aot_test_command_runs_script_in_its_own_directory_for_relative_fixtures() {
+    if !require_build_support() {
+        return;
+    }
+    let root = TempDir::new("aot_test_cwd");
+    let script_dir = root.path().join("script_dir");
+    fs::create_dir_all(&script_dir).unwrap();
+    fs::write(script_dir.join("data.txt"), "данные").unwrap();
+    let script = r#"Перем юТест;
+
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    ВсеТесты = Новый Массив;
+    ВсеТесты.Добавить("ТестОтносительныйФайл");
+    Возврат ВсеТесты;
+КонецФункции
+
+Процедура ТестОтносительныйФайл() Экспорт
+    Файл = Новый Файл("data.txt");
+    юТест.ПроверитьИстину(Файл.Существует());
+    Чтение = Новый ЧтениеТекста("data.txt");
+    Текст = Чтение.Прочитать();
+    Чтение.Закрыть();
+    юТест.ПроверитьРавенство(Текст, "данные");
+КонецПроцедуры
+"#;
+    fs::write(script_dir.join("cwd_test.os"), script).unwrap();
+    let output = bslc()
+        .current_dir(root.path())
+        .args(["aot-test", "script_dir/cwd_test.os"])
+        .output()
+        .expect("run bslc aot-test with cwd fixture");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert_eq!(
+        stdout,
+        "AOT-REPORT total=1 passed=1 failed=0 checks=2\n",
+        "stdout must contain only child output"
+    );
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+    let default_exe = default_exe(root.path(), "cwd_test");
+    assert!(
+        default_exe.is_file(),
+        "default output missing: {}",
+        default_exe.display()
+    );
+}
+
+#[test]
+fn aot_test_command_propagates_child_failures_and_exit_codes() {
+    if !require_build_support() {
+        return;
+    }
+    let dir = TempDir::new("aot_test_fail");
+    let failing = r#"Перем юТест;
+
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    ВсеТесты = Новый Массив;
+    ВсеТесты.Добавить("ТестПровал");
+    Возврат ВсеТесты;
+КонецФункции
+
+Процедура ТестПровал() Экспорт
+    юТест.ПроверитьРавенство(1, 2, "сообщение");
+КонецПроцедуры
+"#;
+    let script = write_script(dir.path(), "failing.os", failing);
+    let exe = dir.path().join(if cfg!(windows) {
+        "failing_built.exe"
+    } else {
+        "failing_built"
+    });
+    let output = bslc()
+        .args([
+            "aot-test",
+            script.to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run bslc aot-test failure");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert_eq!(
+        stdout,
+        "AOT-FAIL ТестПровал: сообщение: ожидалось '1', получено '2'\n\
+         AOT-REPORT total=1 passed=0 failed=1 checks=1\n",
+        "stdout must contain only child report"
+    );
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+    assert!(!stdout.contains("failing_built"));
+
+    let internal_script = write_script(
+        dir.path(),
+        "internal.os",
+        "Процедура ТестНекий() Экспорт\nКонецПроцедуры\n",
+    );
+    let internal_exe = dir.path().join(if cfg!(windows) {
+        "internal_built.exe"
+    } else {
+        "internal_built"
+    });
+    let output = bslc()
+        .args([
+            "aot-test",
+            internal_script.to_str().unwrap(),
+            "-o",
+            internal_exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run bslc aot-test internal failure");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.is_empty(), "stdout: {stdout}");
+    assert_eq!(
+        stderr,
+        "В таблице экспортов не найден метод 'ПолучитьСписокТестов'\n",
+        "stderr must forward child stderr exactly"
+    );
+}
+
+#[test]
+fn aot_test_command_usage_and_build_errors() {
+    let help = bslc().arg("--help").output().unwrap();
+    assert!(help.status.success());
+    let help_stdout = String::from_utf8_lossy(&help.stdout);
+    assert!(
+        help_stdout.contains("bslc aot-test <script.os> [-o <exe>] [--emit-llvm <dir>]"),
+        "help: {help_stdout}"
+    );
+    let command_help = bslc().args(["aot-test", "--help"]).output().unwrap();
+    assert!(command_help.status.success());
+    let command_help_stdout = String::from_utf8_lossy(&command_help.stdout);
+    assert!(
+        command_help_stdout.contains("usage: bslc aot-test"),
+        "help: {command_help_stdout}"
+    );
+
+    let no_args = bslc().arg("aot-test").output().unwrap();
+    assert_eq!(no_args.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&no_args.stderr);
+    assert!(stderr.contains("usage: bslc aot-test"), "stderr: {stderr}");
+
+    let unknown = bslc().args(["aot-test", "x.os", "--bogus"]).output().unwrap();
+    assert_eq!(unknown.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&unknown.stderr);
+    assert!(stderr.contains("usage: bslc aot-test"), "stderr: {stderr}");
+
+    let missing_value = bslc().args(["aot-test", "x.os", "-o"]).output().unwrap();
+    assert_eq!(missing_value.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&missing_value.stderr);
+    assert!(stderr.contains("usage: bslc aot-test"), "stderr: {stderr}");
+
+    let dir = TempDir::new("aot_test_error");
+    let broken = write_script(dir.path(), "broken.os", "Процедура Сломан(\n");
+    let output = bslc()
+        .args(["aot-test", broken.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("error:"), "stderr: {stderr}");
+    assert!(stderr.contains("Ошибки на этапе"), "stderr: {stderr}");
+    assert!(output.stdout.is_empty(), "stdout: {:?}", output.stdout);
+    assert!(!default_exe(dir.path(), "broken").exists());
+}

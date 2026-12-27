@@ -3,15 +3,18 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use bsl_abi::{AbiType, HELPERS};
+use bsl_abi::{AbiType, AOT_VM_ONLY_GLOBALS, HELPERS};
 use bsl_ir::{
     lower_module, lower_program, AirBlock, AirCallTarget, AirConst, AirFunction, AirGlobal,
     AirInstr, AirModule, AirNewType, AirOp, AirSlot, AirTerminator, AirType, SlotRef,
 };
-use bsl_llvm::{emit_program_core, find_clang, AotTarget, LlvmError, LlvmProgram};
+use bsl_llvm::{
+    emit_program_core, emit_program_core_with_script_path, emit_test_program_core, find_clang,
+    AotTarget, LlvmError, LlvmProgram,
+};
 use bsl_semantics::{
-    bind_graph, bind_module, ContextRegistry, ExportId, GlobalFunctionId, LinkedProgram,
-    ModuleExports, ModuleLoader, ParamInfo,
+    bind_graph, bind_module, ContextRegistry, ExportId, ExportInfo, ExportKind, GlobalFunctionId,
+    HirModule, LinkedProgram, ModuleExports, ModuleLoader, ParamInfo, TypeId,
 };
 use bsl_syntax::{parse_module, BinaryOp, SourceId, SourceText, Span, UnaryOp};
 
@@ -33,7 +36,54 @@ fn test_registry() -> ContextRegistry {
     register("Строка", 1, 0);
     register("ОписаниеОшибки", 0, 0);
     register("ИнформацияОбОшибке", 0, 0);
+    register("ТекущийСценарий", 0, 0);
     registry
+}
+
+fn test_exports(module: &HirModule) -> ModuleExports {
+    let mut exports = Vec::new();
+    for var in &module.vars {
+        if !var.export {
+            continue;
+        }
+        let id = ExportId(exports.len() as u32);
+        exports.push(ExportInfo {
+            id,
+            module: 0,
+            name: var.name.clone(),
+            kind: ExportKind::Var,
+            params: Vec::new(),
+            target_symbol: Some(var.symbol),
+        });
+    }
+    for method in &module.methods {
+        if !method.export {
+            continue;
+        }
+        let id = ExportId(exports.len() as u32);
+        let params = method
+            .params
+            .iter()
+            .map(|param| ParamInfo {
+                name: param.name.clone(),
+                by_value: param.by_value,
+                optional: param.default.is_some(),
+            })
+            .collect();
+        exports.push(ExportInfo {
+            id,
+            module: 0,
+            name: method.name.clone(),
+            kind: ExportKind::Method,
+            params,
+            target_symbol: Some(method.symbol),
+        });
+    }
+    ModuleExports {
+        module: 0,
+        name: "main".to_string(),
+        exports,
+    }
 }
 
 fn compile_single(source: &str) -> (LinkedProgram, Vec<AirModule>) {
@@ -50,13 +100,10 @@ fn compile_single(source: &str) -> (LinkedProgram, Vec<AirModule>) {
         "{:?}",
         lowered.module.validate()
     );
+    let exports = test_exports(&bound.module);
     let program = LinkedProgram {
         modules: vec![bound.module],
-        exports: vec![ModuleExports {
-            module: 0,
-            name: "main".to_string(),
-            exports: Vec::new(),
-        }],
+        exports: vec![exports],
         diagnostics: Vec::new(),
     };
     (program, vec![lowered.module])
@@ -1275,6 +1322,500 @@ fn safepoints_at_block_entries_helpers_and_returns() {
 }
 
 // ---------------------------------------------------------------------------
+// Script path metadata and test-mode main
+// ---------------------------------------------------------------------------
+
+#[test]
+fn emit_program_core_with_script_path_sets_metadata_before_ensure() {
+    let (program, modules) = compile_single(
+        "Перем Значение;\n\
+         Функция Ф()\n\
+             Возврат 1;\n\
+         КонецФункции",
+    );
+    let script_path = "C:\\тест\\main.os";
+    let first =
+        emit_program_core_with_script_path(&program, &modules, AotTarget::WindowsX64Msvc, script_path)
+            .expect("emit with script path");
+    let second =
+        emit_program_core_with_script_path(&program, &modules, AotTarget::WindowsX64Msvc, script_path)
+            .expect("emit with script path second");
+    assert_eq!(first, second, "script path main must be deterministic");
+
+    let main_ir = &first.main_ir;
+    assert!(main_ir.contains("declare i32 @bsl_rt_set_script_path(ptr, ptr, i32)"));
+    assert!(
+        !main_ir.contains("@bsl_run_test_module"),
+        "normal main must not declare test runner:\n{main_ir}"
+    );
+    let escaped = llvm_escape(script_path.as_bytes());
+    let literal = format!(
+        "@bsl.main.script_path = private unnamed_addr constant [{} x i8] c\"{escaped}\", align 1",
+        script_path.len()
+    );
+    assert!(main_ir.contains(&literal), "{main_ir}");
+    assert!(!main_ir.contains("\\00"), "{main_ir}");
+    let call = format!(
+        "call i32 @bsl_rt_set_script_path(ptr %rt, ptr @bsl.main.script_path, i32 {})",
+        script_path.len()
+    );
+    assert!(main_ir.contains(&call), "{main_ir}");
+
+    let register = main_ir
+        .find("call i32 @bsl_rt_register_module")
+        .expect("register call");
+    let set_path = main_ir.find(&call).expect("set path call");
+    let ensure = main_ir
+        .find("call i32 @bsl_ensure_module")
+        .expect("ensure call");
+    assert!(
+        register < set_path && set_path < ensure,
+        "script path must be set after registration and before ensure:\n{main_ir}"
+    );
+    assert!(
+        main_ir.contains("switch i32 %st.path, label %main.exit.internal [ i32 0, label %main.ensure.0 ]"),
+        "{main_ir}"
+    );
+
+    let baseline = emit_program_core(&program, &modules, AotTarget::WindowsX64Msvc).unwrap();
+    assert!(!baseline.main_ir.contains("bsl_rt_set_script_path"));
+    assert!(!baseline.main_ir.contains("bsl.main.script_path"));
+    assert_eq!(
+        baseline.modules, first.modules,
+        "module IR must not depend on script path metadata"
+    );
+    assert_eq!(baseline.symbols, first.symbols);
+}
+
+#[test]
+fn emit_program_core_with_empty_script_path_uses_null_pointer() {
+    let (program, modules) = compile_single("Перем Значение;");
+    let emitted =
+        emit_program_core_with_script_path(&program, &modules, AotTarget::WindowsX64Msvc, "")
+            .expect("emit with empty script path");
+    let main_ir = &emitted.main_ir;
+    assert!(main_ir.contains("declare i32 @bsl_rt_set_script_path(ptr, ptr, i32)"));
+    let call = "call i32 @bsl_rt_set_script_path(ptr %rt, ptr null, i32 0)";
+    assert!(main_ir.contains(call), "{main_ir}");
+    assert!(!main_ir.contains("bsl.main.script_path"), "{main_ir}");
+    let set_path = main_ir.find(call).unwrap();
+    let ensure = main_ir.find("call i32 @bsl_ensure_module").unwrap();
+    assert!(set_path < ensure, "{main_ir}");
+}
+
+#[test]
+fn emit_test_program_core_emits_export_table_and_routing() {
+    let (program, modules) = compile_single(
+        "Перем Глоб Экспорт;\n\
+         Процедура ТестА() Экспорт\n\
+         КонецПроцедуры\n\
+         Процедура Скрытая()\n\
+         КонецПроцедуры\n\
+         Функция ТестБ() Экспорт\n\
+             Возврат 1;\n\
+         КонецФункции",
+    );
+    let method_exports: Vec<_> = program
+        .module_exports(0)
+        .expect("module exports")
+        .exports
+        .iter()
+        .filter(|export| export.kind == bsl_semantics::ExportKind::Method)
+        .collect();
+    assert_eq!(
+        method_exports
+            .iter()
+            .map(|export| export.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ТестА", "ТестБ"]
+    );
+    let expected_symbols: Vec<String> = method_exports
+        .iter()
+        .map(|export| {
+            let symbol = export.target_symbol.expect("resolved export symbol");
+            let function = modules[0]
+                .functions
+                .iter()
+                .find(|function| function.symbol == Some(symbol))
+                .expect("exported method function");
+            format!("bsl_fn_m0_f{}", function.id)
+        })
+        .collect();
+    let hidden_symbol = modules[0]
+        .functions
+        .iter()
+        .find(|function| function.name == "Скрытая")
+        .map(|function| format!("bsl_fn_m0_f{}", function.id))
+        .expect("hidden method function");
+
+    let script_path = "/opt/tests/main.os";
+    let emitted =
+        emit_test_program_core(&program, &modules, AotTarget::WindowsX64Msvc, 0, script_path)
+            .expect("emit test program");
+    let repeated =
+        emit_test_program_core(&program, &modules, AotTarget::WindowsX64Msvc, 0, script_path)
+            .expect("emit test program again");
+    assert_eq!(emitted, repeated, "test main must be deterministic");
+
+    let main_ir = &emitted.main_ir;
+    assert!(
+        main_ir.contains("%bsl.NativeExport = type { ptr, i32, i32, ptr }"),
+        "{main_ir}"
+    );
+    assert!(main_ir.contains("declare i32 @bsl_rt_set_script_path(ptr, ptr, i32)"));
+    assert!(main_ir.contains("declare i32 @bsl_run_test_module(ptr, ptr, i32)"));
+    for symbol in &expected_symbols {
+        assert!(
+            main_ir.contains(&format!("declare i32 @{symbol}(ptr, ptr, i32, ptr)")),
+            "missing export function declaration for {symbol}:\n{main_ir}"
+        );
+    }
+
+    let path_literal = format!(
+        "@bsl.main.script_path = private unnamed_addr constant [{} x i8] c\"{}\", align 1",
+        script_path.len(),
+        llvm_escape(script_path.as_bytes())
+    );
+    assert!(main_ir.contains(&path_literal), "{main_ir}");
+    assert!(
+        main_ir.contains(&format!(
+            "call i32 @bsl_rt_set_script_path(ptr %rt, ptr @bsl.main.script_path, i32 {})",
+            script_path.len()
+        )),
+        "{main_ir}"
+    );
+
+    for (index, name) in ["ТестА", "ТестБ"].iter().enumerate() {
+        let literal = format!(
+            "@bsl.main.export_name.{index} = private unnamed_addr constant [{} x i8] c\"{}\", align 1",
+            name.len(),
+            llvm_escape(name.as_bytes())
+        );
+        assert!(main_ir.contains(&literal), "{main_ir}");
+    }
+    assert!(!main_ir.contains("\\00"), "{main_ir}");
+    assert!(!main_ir.contains("@bsl.main.export_name.2"), "{main_ir}");
+    assert!(
+        main_ir.contains("@bsl.main.exports = private unnamed_addr constant [2 x %bsl.NativeExport] ["),
+        "{main_ir}"
+    );
+    assert!(main_ir.contains("], align 8"), "{main_ir}");
+    for (index, (name, symbol)) in ["ТестА", "ТестБ"]
+        .iter()
+        .zip(expected_symbols.iter())
+        .enumerate()
+    {
+        let entry = format!(
+            "%bsl.NativeExport {{ ptr @bsl.main.export_name.{index}, i32 {}, i32 0, ptr @{symbol} }}",
+            name.len()
+        );
+        assert!(main_ir.contains(&entry), "missing {entry}\n{main_ir}");
+    }
+    assert!(
+        !main_ir.contains(&hidden_symbol),
+        "non-exported method leaked into main.ir:\n{main_ir}"
+    );
+    assert!(
+        main_ir.contains("call i32 @bsl_run_test_module(ptr %rt, ptr @bsl.main.exports, i32 2)"),
+        "{main_ir}"
+    );
+
+    let register = main_ir.find("main.register.0:").expect("register label");
+    let set_path = main_ir.find("main.set_path:").expect("set path label");
+    let ensure = main_ir.find("main.ensure.0:").expect("ensure label");
+    let test_run = main_ir.find("main.test.run:").expect("test run label");
+    assert!(
+        register < set_path && set_path < ensure && ensure < test_run,
+        "expected register -> set_path -> ensure -> test.run order:\n{main_ir}"
+    );
+    assert!(
+        main_ir.contains(
+            "switch i32 %st.path, label %main.exit.internal [ i32 0, label %main.ensure.0 ]"
+        ),
+        "{main_ir}"
+    );
+    assert!(
+        main_ir.contains(
+            "switch i32 %st.test, label %main.exit.internal [ i32 0, label %main.success i32 1, label %main.exit.bsl i32 2, label %main.exit.internal ]"
+        ),
+        "{main_ir}"
+    );
+    assert!(block_lines(main_ir, "main.success")
+        .contains(&"  ret i32 0"));
+    assert!(block_lines(main_ir, "main.exit.bsl")
+        .contains(&"  ret i32 1"));
+    assert!(block_lines(main_ir, "main.exit.internal")
+        .contains(&"  ret i32 2"));
+}
+
+#[test]
+fn emit_test_program_core_without_exports_passes_null_table() {
+    let (program, modules) = compile_single("Перем Значение;");
+    let emitted =
+        emit_test_program_core(&program, &modules, AotTarget::WindowsX64Msvc, 0, "")
+            .expect("emit test program without exports");
+    let main_ir = &emitted.main_ir;
+    assert!(
+        main_ir.contains("%bsl.NativeExport = type { ptr, i32, i32, ptr }"),
+        "{main_ir}"
+    );
+    assert!(
+        main_ir.contains("call i32 @bsl_rt_set_script_path(ptr %rt, ptr null, i32 0)"),
+        "{main_ir}"
+    );
+    assert!(
+        main_ir.contains("call i32 @bsl_run_test_module(ptr %rt, ptr null, i32 0)"),
+        "{main_ir}"
+    );
+    assert!(!main_ir.contains("@bsl.main.exports"), "{main_ir}");
+    assert!(!main_ir.contains("export_name"), "{main_ir}");
+    assert!(!main_ir.contains("bsl.main.script_path"), "{main_ir}");
+
+    let set_path = main_ir.find("main.set_path:").unwrap();
+    let ensure = main_ir.find("main.ensure.0:").unwrap();
+    let test_run = main_ir.find("main.test.run:").unwrap();
+    assert!(set_path < ensure && ensure < test_run, "{main_ir}");
+    assert!(
+        main_ir.contains(
+            "switch i32 %st.path, label %main.exit.internal [ i32 0, label %main.ensure.0 ]"
+        ),
+        "{main_ir}"
+    );
+}
+
+#[test]
+fn emit_test_program_core_rejects_unresolved_and_duplicate_exports() {
+    let (program, modules) = compile_single(
+        "Процедура Тест() Экспорт\n\
+         КонецПроцедуры",
+    );
+
+    let mut missing_symbol = program.clone();
+    let export = missing_symbol.exports[0]
+        .exports
+        .iter_mut()
+        .find(|export| export.name == "Тест")
+        .expect("Тест export");
+    export.target_symbol = None;
+    let error =
+        emit_test_program_core(&missing_symbol, &modules, AotTarget::WindowsX64Msvc, 0, "/x")
+            .unwrap_err();
+    assert!(
+        matches!(&error, LlvmError::InvalidProgram(message)
+            if message.contains("Тест") && message.contains("export")),
+        "{error:?}"
+    );
+
+    let mut missing_function = program.clone();
+    let export = missing_function.exports[0]
+        .exports
+        .iter_mut()
+        .find(|export| export.name == "Тест")
+        .expect("Тест export");
+    export.target_symbol = Some(9999);
+    let error =
+        emit_test_program_core(&missing_function, &modules, AotTarget::WindowsX64Msvc, 0, "/x")
+            .unwrap_err();
+    assert!(
+        matches!(&error, LlvmError::InvalidProgram(message)
+            if message.contains("Тест") && message.contains("9999")),
+        "{error:?}"
+    );
+
+    let mut duplicate = program.clone();
+    let original = duplicate.exports[0]
+        .exports
+        .iter()
+        .find(|export| export.name == "Тест")
+        .expect("Тест export")
+        .clone();
+    let mut copy = original.clone();
+    copy.id = ExportId(original.id.0 + 1);
+    copy.name = "тЕст".to_string();
+    duplicate.exports[0].exports.push(copy);
+    let error = emit_test_program_core(&duplicate, &modules, AotTarget::WindowsX64Msvc, 0, "/x")
+        .unwrap_err();
+    assert!(
+        matches!(&error, LlvmError::InvalidProgram(message)
+            if message.contains("duplicate") && message.contains("тЕст") && message.contains("Тест")),
+        "{error:?}"
+    );
+
+    let error =
+        emit_test_program_core(&program, &modules, AotTarget::WindowsX64Msvc, 1, "/x").unwrap_err();
+    assert!(
+        matches!(&error, LlvmError::InvalidProgram(message)
+            if message.contains("entry") && message.contains("1")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn emit_test_program_exports_come_from_entry_module_not_module_zero() {
+    let (program, modules) = compile_two_modules(
+        "test_exports_entry",
+        "#Использовать lib\n\
+         Процедура ТестГлавный() Экспорт\n\
+         КонецПроцедуры",
+        "Процедура ТестБиблиотеки() Экспорт\n\
+         КонецПроцедуры",
+    );
+    let entry_module = module_id_by_name(&program, "main");
+    assert_eq!(entry_module, 1, "imports load before the entry module");
+    let emitted =
+        emit_test_program_core(&program, &modules, AotTarget::WindowsX64Msvc, entry_module, "/x")
+            .expect("emit multi-module test program");
+    let main_ir = &emitted.main_ir;
+    let export = program
+        .module_exports(entry_module)
+        .unwrap()
+        .exports
+        .iter()
+        .find(|export| export.name == "ТестГлавный")
+        .expect("entry export");
+    let symbol = export.target_symbol.expect("entry export symbol");
+    let function = modules[entry_module as usize]
+        .functions
+        .iter()
+        .find(|function| function.symbol == Some(symbol))
+        .expect("entry export function");
+    let symbol_name = format!("bsl_fn_m{entry_module}_f{}", function.id);
+    assert!(
+        main_ir.contains(&format!("ptr @{symbol_name} }}")),
+        "{main_ir}"
+    );
+    assert!(main_ir.contains("[1 x %bsl.NativeExport]"), "{main_ir}");
+    let lib_export = program
+        .module_exports(0)
+        .unwrap()
+        .exports
+        .iter()
+        .find(|export| export.name == "ТестБиблиотеки")
+        .expect("lib export");
+    let lib_symbol = lib_export.target_symbol.expect("lib export symbol");
+    let lib_function = modules[0]
+        .functions
+        .iter()
+        .find(|function| function.symbol == Some(lib_symbol))
+        .expect("lib export function");
+    assert!(
+        !main_ir.contains(&format!("bsl_fn_m0_f{}", lib_function.id)),
+        "module 0 export leaked into test table:\n{main_ir}"
+    );
+    assert!(
+        main_ir.contains("call i32 @bsl_run_test_module(ptr %rt, ptr @bsl.main.exports, i32 1)"),
+        "{main_ir}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Static AOT policy
+// ---------------------------------------------------------------------------
+
+#[test]
+fn static_policy_rejects_vm_only_globals_with_diagnostic() {
+    let mut names: Vec<String> = AOT_VM_ONLY_GLOBALS
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    names.push("Eval".to_string());
+    names.push("EVAL".to_string());
+    for name in names {
+        for candidate in [name.clone(), name.to_uppercase()] {
+            let module = module_with_instr(
+                AirInstr::Call {
+                    dest: None,
+                    target: AirCallTarget::Global {
+                        id: GlobalFunctionId(0),
+                        name: candidate.clone(),
+                    },
+                    args: Vec::new(),
+                },
+                1,
+            );
+            let error = emit_handcrafted(module).expect_err("VM-only global must be rejected");
+            match error {
+                LlvmError::Unsupported(message) => {
+                    assert!(message.contains("unsupported AIR"), "{message}");
+                    assert!(
+                        message.contains(&candidate),
+                        "message {message:?} must name {candidate}"
+                    );
+                    assert!(message.contains("static AOT"), "{message}");
+                    assert!(
+                        message.contains("is unavailable in static AOT builds"),
+                        "{message}"
+                    );
+                }
+                other => panic!("expected Unsupported for global {candidate}, got {other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn static_policy_rejects_reflector_new_with_diagnostic() {
+    for name in ["Рефлектор", "Reflector", "рефлектор", "РЕФЛЕКТОР"] {
+        for type_ref in [
+            AirNewType::Resolved {
+                id: TypeId(0),
+                name: name.to_string(),
+            },
+            AirNewType::Unresolved {
+                name: name.to_string(),
+            },
+        ] {
+            let module = module_with_instr(
+                AirInstr::New {
+                    dest: 0,
+                    type_ref,
+                    args: Vec::new(),
+                },
+                1,
+            );
+            let error = emit_handcrafted(module).expect_err("Reflector New must be rejected");
+            match error {
+                LlvmError::Unsupported(message) => {
+                    assert!(message.contains("unsupported AIR"), "{message}");
+                    assert!(message.contains(name), "message {message:?} must name {name}");
+                    assert!(message.contains("static AOT"), "{message}");
+                    assert!(
+                        message.contains(&format!("type '{name}' is unavailable in static AOT builds")),
+                        "{message}"
+                    );
+                }
+                other => panic!("expected Unsupported for reflector {name}, got {other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn current_script_is_allowed_by_static_policy() {
+    let module = module_with_instr(
+        AirInstr::Call {
+            dest: None,
+            target: AirCallTarget::Global {
+                id: GlobalFunctionId(0),
+                name: "ТекущийСценарий".to_string(),
+            },
+            args: Vec::new(),
+        },
+        1,
+    );
+    let emitted = emit_handcrafted(module).expect("ТекущийСценарий global must emit");
+    let function = extract_function(&emitted.modules[0].ir, "bsl_fn_m0_f0");
+    assert!(function.contains("@bsl_call_builtin("), "{function}");
+
+    let emitted_source = emit("Перем Х;\nХ = ТекущийСценарий();");
+    assert!(
+        emitted_source.modules[0].ir.contains("@bsl_call_builtin("),
+        "{}",
+        emitted_source.modules[0].ir
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Unsupported AIR instructions and emitter errors
 // ---------------------------------------------------------------------------
 
@@ -1355,6 +1896,21 @@ fn unsupported_air_instructions_are_rejected_deterministically() {
                     message.contains(expected_name),
                     "message {message:?} for {label} should name {expected_name}"
                 );
+                assert!(
+                    message.contains("unsupported AIR"),
+                    "message {message:?} for {label} must include unsupported AIR"
+                );
+                assert!(
+                    message.contains("static AOT"),
+                    "message {message:?} for {label} must include static AOT"
+                );
+                assert!(
+                    message.contains("is unavailable in static AOT builds"),
+                    "message {message:?} for {label} must include the static AOT suffix"
+                );
+                if label == "Execute" {
+                    assert!(message.contains("Выполнить"), "{message}");
+                }
                 assert!(message.contains("main"), "{message}");
                 assert!(message.contains("Ф"), "{message}");
                 assert_eq!(

@@ -17,9 +17,11 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bsl_conformance::{compile_file_air, CompileError};
+use bsl_conformance::{compile_file_air_with_paths, CompileError};
 
-use crate::emit::{emit_program_core, AotTarget, LlvmError, LlvmProgram};
+use crate::emit::{
+    emit_program_core_with_script_path, emit_test_program_core, AotTarget, LlvmError, LlvmProgram,
+};
 use crate::toolchain::{discover_toolchain, find_runtime_staticlib, LinkerKind};
 
 /// Options controlling [`build_executable`].
@@ -169,6 +171,32 @@ impl Drop for TempDir {
     }
 }
 
+fn validate_host_target(target: AotTarget) -> Result<(), LlvmBuildError> {
+    let host = AotTarget::host();
+    if target != host {
+        return Err(LlvmBuildError::Toolchain(format!(
+            "cross-compilation is not supported in M4a: requested {:?} on host {:?}",
+            target, host
+        )));
+    }
+    Ok(())
+}
+
+fn entry_script_path(
+    module_paths: &[PathBuf],
+    entry_module: u32,
+) -> Result<String, LlvmBuildError> {
+    let path = module_paths.get(entry_module as usize).ok_or_else(|| {
+        LlvmBuildError::Compile(CompileError::Build(format!(
+            "Не найден путь модуля точки входа {entry_module}"
+        )))
+    })?;
+    Ok(path
+        .to_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| path.to_string_lossy().into_owned()))
+}
+
 /// Builds a native executable from a BSL source file.
 ///
 /// The source is compiled through the shared frontend into optimized AIR,
@@ -180,17 +208,35 @@ pub fn build_executable(
     output: &Path,
     options: BuildOptions,
 ) -> Result<BuildOutput, LlvmBuildError> {
-    let host = AotTarget::host();
-    if options.target != host {
-        return Err(LlvmBuildError::Toolchain(format!(
-            "cross-compilation is not supported in M4a: requested {:?} on host {:?}",
-            options.target, host
-        )));
-    }
-
-    let (linked, air_modules) = compile_file_air(source).map_err(LlvmBuildError::Compile)?;
+    validate_host_target(options.target)?;
+    let (linked, air_modules, module_paths, entry_module) =
+        compile_file_air_with_paths(source).map_err(LlvmBuildError::Compile)?;
+    let script_path = entry_script_path(&module_paths, entry_module)?;
     let program =
-        emit_program_core(&linked, &air_modules, options.target).map_err(LlvmBuildError::Emit)?;
+        emit_program_core_with_script_path(&linked, &air_modules, options.target, &script_path)
+            .map_err(LlvmBuildError::Emit)?;
+    build_program(&program, output, options)
+}
+
+/// Builds a native executable that runs the entry module's exported methods
+/// as a static AOT test suite.
+pub fn build_test_executable(
+    source: &Path,
+    output: &Path,
+    options: BuildOptions,
+) -> Result<BuildOutput, LlvmBuildError> {
+    validate_host_target(options.target)?;
+    let (linked, air_modules, module_paths, entry_module) =
+        compile_file_air_with_paths(source).map_err(LlvmBuildError::Compile)?;
+    let script_path = entry_script_path(&module_paths, entry_module)?;
+    let program = emit_test_program_core(
+        &linked,
+        &air_modules,
+        options.target,
+        entry_module,
+        &script_path,
+    )
+    .map_err(LlvmBuildError::Emit)?;
     build_program(&program, output, options)
 }
 
@@ -205,13 +251,7 @@ pub fn build_program(
     output: &Path,
     options: BuildOptions,
 ) -> Result<BuildOutput, LlvmBuildError> {
-    let host = AotTarget::host();
-    if options.target != host {
-        return Err(LlvmBuildError::Toolchain(format!(
-            "cross-compilation is not supported in M4a: requested {:?} on host {:?}",
-            options.target, host
-        )));
-    }
+    validate_host_target(options.target)?;
     if program.target != options.target {
         return Err(LlvmBuildError::Toolchain(format!(
             "LLVM program target {:?} does not match requested build target {:?}",

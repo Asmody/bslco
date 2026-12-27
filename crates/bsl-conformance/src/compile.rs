@@ -1,4 +1,5 @@
 use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use bsl_ir::{
@@ -44,7 +45,8 @@ impl std::error::Error for CompileError {}
 struct LinkedAirProgram {
     linked: LinkedProgram,
     modules: Vec<AirModule>,
-    module_paths: Vec<(ModuleId, PathBuf)>,
+    module_paths: Vec<PathBuf>,
+    entry_module: ModuleId,
 }
 
 /// Runs the shared frontend pipeline up to optimized AIR modules.
@@ -63,11 +65,24 @@ fn compile_file_to_air(path: &Path) -> Result<LinkedAirProgram, CompileError> {
             diagnostics: graph.diagnostics,
         });
     }
-    let module_paths = graph
+    let mut module_paths = vec![PathBuf::new(); graph.modules.len()];
+    for module in &graph.modules {
+        if let Some(slot) = module_paths.get_mut(module.id as usize) {
+            *slot = module.path.clone();
+        }
+    }
+    let canonical_entry = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let entry_module = graph
         .modules
         .iter()
-        .map(|module| (module.id, module.path.clone()))
-        .collect();
+        .find(|module| module.path == canonical_entry)
+        .map(|module| module.id)
+        .ok_or_else(|| {
+            CompileError::Build(format!(
+                "Не удалось определить модуль точки входа для '{}'",
+                path.display()
+            ))
+        })?;
 
     let registry = standard_registry();
     let linked = bind_graph(&graph, &registry);
@@ -102,6 +117,7 @@ fn compile_file_to_air(path: &Path) -> Result<LinkedAirProgram, CompileError> {
         linked,
         modules,
         module_paths,
+        entry_module,
     })
 }
 
@@ -122,8 +138,8 @@ pub fn compile_file(path: &Path) -> Result<VmProgram, CompileError> {
 
     let mut program = VmProgram::from_linked(&compiled.linked, bytecodes)
         .map_err(|error| CompileError::Build(error.message))?;
-    for (module_id, module_path) in compiled.module_paths {
-        program.set_module_path(module_id, module_path);
+    for (module_id, module_path) in compiled.module_paths.into_iter().enumerate() {
+        program.set_module_path(module_id as ModuleId, module_path);
     }
     Ok(program)
 }
@@ -134,8 +150,26 @@ pub fn compile_file(path: &Path) -> Result<VmProgram, CompileError> {
 /// Returns modules in the same order and with the same optimized AIR that
 /// [`compile_file`] encodes into bytecode.
 pub fn compile_file_air(path: &Path) -> Result<(LinkedProgram, Vec<AirModule>), CompileError> {
+    let (linked, modules, _, _) = compile_file_air_with_paths(path)?;
+    Ok((linked, modules))
+}
+
+/// Compiles a BSL source file into linked AIR plus module path metadata and
+/// the actual entry module id.
+///
+/// The loader recursively loads imports before pushing the entry module, so
+/// the entry module is not necessarily module 0. The entry id is resolved by
+/// matching the canonical entry path against the loaded graph paths.
+pub fn compile_file_air_with_paths(
+    path: &Path,
+) -> Result<(LinkedProgram, Vec<AirModule>, Vec<PathBuf>, ModuleId), CompileError> {
     let compiled = compile_file_to_air(path)?;
-    Ok((compiled.linked, compiled.modules))
+    Ok((
+        compiled.linked,
+        compiled.modules,
+        compiled.module_paths,
+        compiled.entry_module,
+    ))
 }
 
 fn map_source_error(error: SourceCompileError) -> CompileError {

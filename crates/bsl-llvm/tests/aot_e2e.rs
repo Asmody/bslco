@@ -13,11 +13,14 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
-use bsl_conformance::{compile_file, compile_file_air, standard_registry};
-use bsl_ir::{encode_module, AirCallTarget, AirInstr};
+use bsl_conformance::{
+    compile_file, compile_file_air, compile_file_air_with_paths, standard_registry,
+};
+use bsl_ir::{encode_module, AirCallTarget, AirInstr, AirTerminator};
 use bsl_llvm::{
-    build_executable, build_program as build_llvm_program, discover_toolchain, emit_program_core,
-    find_runtime_staticlib, AotTarget, BuildOptions, LinkerKind, LlvmBuildError, LlvmError,
+    build_executable, build_program as build_llvm_program, build_test_executable,
+    discover_toolchain, emit_program_core, find_runtime_staticlib, AotTarget, BuildOptions,
+    LinkerKind, LlvmBuildError, LlvmError,
 };
 use bsl_runtime::{AotRuntime, Runtime};
 use bsl_vm::{Vm, VmError, VmProgram};
@@ -192,6 +195,128 @@ fn build_program(dir: &Path, main_path: &Path, name: &str) -> PathBuf {
         exe.display()
     );
     exe
+}
+
+fn build_test_program(dir: &Path, main_path: &Path, name: &str) -> PathBuf {
+    let exe = dir.join(if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    });
+    let output = build_test_executable(
+        main_path,
+        &exe,
+        BuildOptions {
+            target: AotTarget::host(),
+            emit_llvm_dir: None,
+            optimize: true,
+        },
+    )
+    .unwrap_or_else(|error| panic!("build_test_executable failed for {name}: {error}"));
+    assert_eq!(output.executable, exe);
+    assert!(
+        exe.is_file(),
+        "test executable was not created: {}",
+        exe.display()
+    );
+    assert!(
+        output.program.main_ir.contains("@bsl_run_test_module"),
+        "test main.ll must call the runner:\n{}",
+        output.program.main_ir
+    );
+    exe
+}
+
+fn run_test_mode_case(
+    name: &str,
+    files: &[(&str, &str)],
+    main: &str,
+    expected_stdout: &str,
+    expected_exit: i32,
+    expected_stderr: &str,
+) {
+    if !require_build_support() {
+        return;
+    }
+    let dir = TempDir::new(name);
+    for (file_name, content) in files {
+        write_script(dir.path(), file_name, content);
+    }
+    let main_path = dir.path().join(main);
+    let exe = build_test_program(dir.path(), &main_path, name);
+    let mut outcomes = Vec::new();
+    for gc_stress in [false, true] {
+        let outcome = run_exe(&exe, gc_stress);
+        assert_eq!(
+            outcome.exit_code, expected_exit,
+            "AOT test exit code mismatch for {name} (gc_stress={gc_stress}, stderr: {:?})",
+            outcome.stderr
+        );
+        assert_eq!(
+            outcome.stdout, expected_stdout,
+            "AOT test stdout mismatch for {name} (gc_stress={gc_stress})"
+        );
+        assert_eq!(
+            outcome.stderr, expected_stderr,
+            "AOT test stderr mismatch for {name} (gc_stress={gc_stress})"
+        );
+        outcomes.push(outcome);
+    }
+    assert_eq!(
+        outcomes[0], outcomes[1],
+        "AOT test outcome must be deterministic under BSLC_GC_STRESS=1 for {name}"
+    );
+}
+
+fn canonical_script_fields(main_path: &Path) -> String {
+    let canonical = fs::canonicalize(main_path).expect("canonical script path");
+    let catalog = canonical
+        .parent()
+        .map(|parent| parent.display().to_string())
+        .unwrap_or_default();
+    let file_name = canonical
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    format!("{}\n{}\n{}\n", canonical.display(), catalog, file_name)
+}
+
+fn assert_current_script_differential(
+    name: &str,
+    files: &[(&str, &str)],
+    main: &str,
+    extra_output: &str,
+) {
+    if !require_build_support() {
+        return;
+    }
+    let dir = TempDir::new(name);
+    for (file_name, content) in files {
+        write_script(dir.path(), file_name, content);
+    }
+    let main_path = dir.path().join(main);
+    let expected = format!(
+        "{}{}",
+        canonical_script_fields(&main_path),
+        extra_output
+    );
+    let vm_normal = run_vm(&main_path, false);
+    let vm_stress = run_vm(&main_path, true);
+    assert_eq!(vm_normal, vm_stress, "VM must be stable under GC stress");
+    assert_eq!(vm_normal.exit_code, 0, "VM error: {}", vm_normal.error);
+    assert_eq!(vm_normal.stdout, expected, "VM ТекущийСценарий mismatch");
+
+    let exe = build_program(dir.path(), &main_path, name);
+    let normal = run_exe(&exe, false);
+    let stress = run_exe(&exe, true);
+    assert_eq!(normal.exit_code, 0, "AOT stderr: {}", normal.stderr);
+    assert_eq!(
+        normal.stdout, expected,
+        "AOT ТекущийСценарий mismatch (VM stdout: {:?}, stderr: {:?})",
+        vm_normal.stdout, normal.stderr
+    );
+    assert_eq!(normal.stderr, "");
+    assert_eq!(stress, normal, "AOT must be stable under GC stress");
 }
 
 struct DifferentialCase<'a> {
@@ -875,15 +1000,12 @@ fn e2e_imported_module_init_error() {
 }
 
 // ---------------------------------------------------------------------------
-// Internal (unsupported at runtime) status: exit 2, stdout flushed, internal
-// error preferred over an in-flight caught BSL exception.
+// Static policy: statically known VM-only builtins are rejected at emission
+// and build time using the standard registry.
 // ---------------------------------------------------------------------------
 
 #[test]
 fn e2e_internal_unsupported_exit_2_and_internal_error_precedence() {
-    if !require_build_support() {
-        return;
-    }
     let source = r#"
 Перем Х;
 
@@ -895,50 +1017,68 @@ fn e2e_internal_unsupported_exit_2_and_internal_error_precedence() {
 КонецПопытки;
 Сообщить("после");
 "#;
-    let dir = TempDir::new("internal");
+    let dir = TempDir::new("internal_policy");
     let main_path = write_script(dir.path(), "main.os", source);
-    let exe = build_program(dir.path(), &main_path, "internal");
 
-    for gc_stress in [false, true] {
-        let outcome = run_exe(&exe, gc_stress);
-        assert_eq!(
-            outcome.exit_code, 2,
-            "internal status must exit 2 (stderr: {})",
-            outcome.stderr
-        );
-        assert_eq!(
-            outcome.stdout, "начало\n",
-            "stdout before internal exit must be flushed"
-        );
-        assert!(
-            outcome.stderr.contains("Вычислить"),
-            "stderr should describe the internal unsupported builtin: {:?}",
-            outcome.stderr
-        );
-        assert!(
-            outcome.stderr.contains("не поддерживается"),
-            "stderr should explain unsupported AOT builtin: {:?}",
-            outcome.stderr
-        );
-        assert!(
-            !outcome.stderr.contains("внутренняя-ловушка"),
-            "internal exit must not print the caught BSL exception: {:?}",
-            outcome.stderr
-        );
+    let (linked, modules) =
+        compile_file_air(&main_path).expect("source must bind with the standard registry");
+    let error = emit_program_core(&linked, &modules, AotTarget::host())
+        .expect_err("Вычислить must be rejected at emission time");
+    match error {
+        LlvmError::Unsupported(message) => {
+            assert!(message.contains("unsupported AIR"), "{message}");
+            assert!(message.contains("Вычислить"), "{message}");
+            assert!(message.contains("static AOT"), "{message}");
+            assert!(
+                message.contains("is unavailable in static AOT builds"),
+                "{message}"
+            );
+        }
+        other => panic!("expected Unsupported for Вычислить, got {other:?}"),
     }
+
+    let exe = dir.path().join(if cfg!(windows) {
+        "internal_policy.exe"
+    } else {
+        "internal_policy"
+    });
+    let options = || BuildOptions {
+        target: AotTarget::host(),
+        emit_llvm_dir: None,
+        optimize: true,
+    };
+    let build_error = build_executable(&main_path, &exe, options())
+        .expect_err("build_executable must reject Вычислить at emit time");
+    assert!(
+        matches!(build_error, LlvmBuildError::Emit(LlvmError::Unsupported(_))),
+        "unexpected error: {build_error:?}"
+    );
+    let text = build_error.to_string();
+    assert!(text.contains("unsupported AIR"), "{text}");
+    assert!(text.contains("Вычислить"), "{text}");
+    assert!(text.contains("static AOT"), "{text}");
+    assert!(!exe.exists());
+
+    let execute_source = write_script(dir.path(), "execute.os", "Выполнить \"1\";\n");
+    let execute_error = build_executable(&execute_source, &exe, options())
+        .expect_err("Execute must be rejected at emit time");
+    let text = execute_error.to_string();
+    assert!(text.contains("unsupported AIR"), "{text}");
+    assert!(
+        text.contains("Execute") && text.contains("Выполнить"),
+        "diagnostic must name Execute/Выполнить: {text}"
+    );
+    assert!(text.contains("static AOT"), "{text}");
+    assert!(!exe.exists());
 }
 
 // ---------------------------------------------------------------------------
 // STATUS_INTERNAL raised from a Try body must not be caught by its handler.
-// VM does not participate (the VM supports Вычислить, while AOT treats it as
-// an unsupported VM-only builtin returning STATUS_INTERNAL).
+// The source-level static policy rejects Вычислить before codegen.
 // ---------------------------------------------------------------------------
 
 #[test]
 fn e2e_internal_from_try_body_is_not_caught() {
-    if !require_build_support() {
-        return;
-    }
     let source = r#"
 Перем Х;
 
@@ -951,23 +1091,437 @@ fn e2e_internal_from_try_body_is_not_caught() {
 КонецПопытки;
 Сообщить("после");
 "#;
-    let dir = TempDir::new("internal_try_body");
+    let dir = TempDir::new("internal_try_body_policy");
     let main_path = write_script(dir.path(), "main.os", source);
-    let exe = build_program(dir.path(), &main_path, "internal_try_body");
+    let (linked, modules) =
+        compile_file_air(&main_path).expect("source must bind with the standard registry");
+    let first = emit_program_core(&linked, &modules, AotTarget::host())
+        .expect_err("Вычислить inside Try must be rejected at emission time");
+    let second = emit_program_core(&linked, &modules, AotTarget::host())
+        .expect_err("rejection must be deterministic");
+    assert_eq!(first, second);
+    match &first {
+        LlvmError::Unsupported(message) => {
+            assert!(message.contains("unsupported AIR"), "{message}");
+            assert!(message.contains("Вычислить"), "{message}");
+            assert!(message.contains("static AOT"), "{message}");
+            assert!(
+                message.contains("is unavailable in static AOT builds"),
+                "{message}"
+            );
+        }
+        other => panic!("expected Unsupported, got {other:?}"),
+    }
+    let exe = dir.path().join(if cfg!(windows) {
+        "internal_try_body_policy.exe"
+    } else {
+        "internal_try_body_policy"
+    });
+    let build_error = build_executable(
+        &main_path,
+        &exe,
+        BuildOptions {
+            target: AotTarget::host(),
+            emit_llvm_dir: None,
+            optimize: true,
+        },
+    )
+    .expect_err("build_executable must reject Вычислить inside Try");
+    assert!(
+        matches!(build_error, LlvmBuildError::Emit(LlvmError::Unsupported(_))),
+        "unexpected error: {build_error:?}"
+    );
+    let text = build_error.to_string();
+    assert!(text.contains("unsupported AIR"), "{text}");
+    assert!(text.contains("Вычислить"), "{text}");
+    assert!(text.contains("static AOT"), "{text}");
+    assert!(!exe.exists());
+}
+
+// ---------------------------------------------------------------------------
+// Internal status coverage via mutated AIR: an Unreachable terminator inside
+// an active catch handler exits 2, flushes stdout, prefers the internal
+// diagnostic over the caught BSL exception, and cannot be caught by an
+// enclosing Try handler.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn e2e_mutated_air_unreachable_exits_internal_and_is_not_catchable() {
+    if !require_build_support() {
+        return;
+    }
+    let source = r#"
+Перем Х;
+
+Сообщить("начало");
+Попытка
+    Попытка
+        ВызватьИсключение "внутренняя-ловушка";
+    Исключение
+        Сообщить("внутренний");
+        Х = 1;
+    КонецПопытки;
+Исключение
+    Сообщить("внешний");
+КонецПопытки;
+Сообщить("после");
+"#;
+    let dir = TempDir::new("mutated_unreachable");
+    let main_path = write_script(dir.path(), "main.os", source);
+    let (linked, mut modules) =
+        compile_file_air(&main_path).expect("compile unreachable fixture");
+    let entry_function = modules[0]
+        .functions
+        .iter()
+        .find(|function| function.name == "$entry")
+        .expect("entry function");
+    let inner_catch_id = entry_function
+        .blocks
+        .iter()
+        .find_map(|block| match block.terminator {
+            AirTerminator::Raise {
+                value: Some(_),
+                unwind: Some(target),
+            } => entry_function.blocks.iter().find(|handler| {
+                handler.id == target
+                    && handler.handler
+                    && handler
+                        .ops
+                        .iter()
+                        .any(|op| matches!(op.instr, AirInstr::CatchException { .. }))
+            }),
+            _ => None,
+        })
+        .map(|handler| handler.id)
+        .expect("inner catch block targeted by raised value");
+
+    let entry_function = modules[0]
+        .functions
+        .iter_mut()
+        .find(|function| function.name == "$entry")
+        .expect("entry function");
+    let catch_block = entry_function
+        .blocks
+        .iter_mut()
+        .find(|block| block.id == inner_catch_id)
+        .expect("inner catch block");
+    assert!(matches!(
+        catch_block.ops.first().map(|op| &op.instr),
+        Some(AirInstr::CatchException { .. })
+    ));
+    catch_block.ops.truncate(1);
+    catch_block.terminator = AirTerminator::Unreachable;
+    for module in &modules {
+        module.validate().expect("mutated AIR must validate");
+    }
+
+    let emitted =
+        emit_program_core(&linked, &modules, AotTarget::host()).expect("emit mutated AIR");
+    let exe = dir.path().join(if cfg!(windows) {
+        "unreachable.exe"
+    } else {
+        "unreachable"
+    });
+    build_llvm_program(
+        &emitted,
+        &exe,
+        BuildOptions {
+            target: AotTarget::host(),
+            emit_llvm_dir: None,
+            optimize: true,
+        },
+    )
+    .expect("build mutated AIR");
+
     for gc_stress in [false, true] {
         let outcome = run_exe(&exe, gc_stress);
-        assert_eq!(outcome.exit_code, 2, "stderr: {}", outcome.stderr);
-        assert_eq!(outcome.stdout, "до\n");
-        assert!(outcome.stderr.contains("Вычислить"), "{:?}", outcome.stderr);
-        assert!(
-            outcome.stderr.contains("не поддерживается"),
-            "{:?}",
+        assert_eq!(
+            outcome.exit_code, 2,
+            "mutated Unreachable must exit 2 (stderr: {})",
             outcome.stderr
         );
-        assert!(!outcome.stderr.contains("поймано"), "{:?}", outcome.stderr);
-        assert!(!outcome.stdout.contains("внутри"));
-        assert!(!outcome.stdout.contains("после"));
+        assert_eq!(
+            outcome.stdout, "начало\n",
+            "stdout before internal exit must be flushed"
+        );
+        assert!(
+            outcome.stderr.contains("Достигнута недостижимая инструкция"),
+            "stderr should contain the internal diagnostic: {:?}",
+            outcome.stderr
+        );
+        assert!(
+            !outcome.stderr.contains("внутренняя-ловушка"),
+            "internal diagnostic must take precedence over the caught BSL exception: {:?}",
+            outcome.stderr
+        );
+        assert!(
+            !outcome.stdout.contains("внутренний")
+                && !outcome.stdout.contains("внешний")
+                && !outcome.stdout.contains("после"),
+            "handler bodies after the internal failure must not run: {:?}",
+            outcome.stdout
+        );
     }
+}
+
+// ---------------------------------------------------------------------------
+// ТекущийСценарий() and entry module/path resolution.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn compile_file_air_with_paths_resolves_entry_module_after_imports() {
+    let dir = TempDir::new("air_paths");
+    let main_path = write_script(
+        dir.path(),
+        "main.os",
+        "#Использовать lib\n\
+         Перем С;\n\
+         С = ТекущийСценарий();\n\
+         Сообщить(С.Имя);\n",
+    );
+    let lib_path = write_script(
+        dir.path(),
+        "lib.os",
+        "Перем Значение Экспорт;\n\
+         Значение = 1;\n",
+    );
+    let canonical_main = fs::canonicalize(&main_path).expect("canonical main");
+    let canonical_lib = fs::canonicalize(&lib_path).expect("canonical lib");
+    let (linked, air_modules, module_paths, entry_module) =
+        compile_file_air_with_paths(&main_path).expect("compile_file_air_with_paths");
+    assert_eq!(linked.modules.len(), 2);
+    assert_eq!(air_modules.len(), 2);
+    assert_eq!(module_paths.len(), 2);
+    assert_eq!(entry_module, 1, "imports load before the entry module");
+    assert_eq!(module_paths[entry_module as usize], canonical_main);
+    assert_eq!(module_paths[0], canonical_lib);
+    assert_ne!(module_paths[0], module_paths[1]);
+
+    let (plain_linked, plain_air) = compile_file_air(&main_path).expect("compile_file_air");
+    assert_eq!(plain_linked.modules.len(), linked.modules.len());
+    assert_eq!(plain_air.len(), air_modules.len());
+}
+
+#[test]
+fn e2e_current_script_path_matches_vm_for_standalone_and_imported_scripts() {
+    let standalone = r#"
+Перем С;
+С = ТекущийСценарий();
+Сообщить(С.Источник);
+Сообщить(С.Каталог);
+Сообщить(С.Имя);
+"#;
+    assert_current_script_differential(
+        "current_script_standalone",
+        &[("main.os", standalone)],
+        "main.os",
+        "",
+    );
+
+    let library = r#"
+Перем Значение Экспорт;
+Функция Помощь() Экспорт
+    Возврат 41;
+КонецФункции
+"#;
+    let imported = r#"
+#Использовать lib
+Перем С;
+С = ТекущийСценарий();
+Сообщить(С.Источник);
+Сообщить(С.Каталог);
+Сообщить(С.Имя);
+Сообщить(lib.Помощь());
+"#;
+    assert_current_script_differential(
+        "current_script_imported",
+        &[("lib.os", library), ("main.os", imported)],
+        "main.os",
+        "41\n",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Static AOT test mode (`build_test_executable`).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn e2e_aot_test_mode_passing_with_current_script() {
+    let script = r#"
+Перем юТест;
+
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    ВсеТесты = Новый Массив;
+    ВсеТесты.Добавить("ТестТекущийСценарий");
+    Возврат ВсеТесты;
+КонецФункции
+
+Процедура ТестТекущийСценарий() Экспорт
+    С = ТекущийСценарий();
+    юТест.ПроверитьРавенство(С.Имя, "main.os");
+КонецПроцедуры
+"#;
+    run_test_mode_case(
+        "test_mode_passing",
+        &[("main.os", script)],
+        "main.os",
+        "AOT-REPORT total=1 passed=1 failed=0 checks=1\n",
+        0,
+        "",
+    );
+}
+
+#[test]
+fn e2e_aot_test_mode_failing_assertion() {
+    let script = r#"
+Перем юТест;
+
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    ВсеТесты = Новый Массив;
+    ВсеТесты.Добавить("ТестПровал");
+    Возврат ВсеТесты;
+КонецФункции
+
+Процедура ТестПровал() Экспорт
+    юТест.ПроверитьРавенство(1, 2, "сообщение");
+КонецПроцедуры
+"#;
+    run_test_mode_case(
+        "test_mode_assertion",
+        &[("main.os", script)],
+        "main.os",
+        "AOT-FAIL ТестПровал: сообщение: ожидалось '1', получено '2'\n\
+         AOT-REPORT total=1 passed=0 failed=1 checks=1\n",
+        1,
+        "",
+    );
+}
+
+#[test]
+fn e2e_aot_test_mode_uncaught_exception_normalizes_multiline_report() {
+    let script = r#"
+Перем юТест;
+
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    ВсеТесты = Новый Массив;
+    ВсеТесты.Добавить("ТестИсключение");
+    Возврат ВсеТесты;
+КонецФункции
+
+Процедура ТестИсключение() Экспорт
+    ВызватьИсключение "строка1" + Символ(13) + Символ(10) + "строка2";
+КонецПроцедуры
+"#;
+    run_test_mode_case(
+        "test_mode_exception",
+        &[("main.os", script)],
+        "main.os",
+        "AOT-FAIL ТестИсключение: строка1\\r\\nстрока2\n\
+         AOT-REPORT total=1 passed=0 failed=1 checks=0\n",
+        1,
+        "",
+    );
+}
+
+#[test]
+fn e2e_aot_test_mode_empty_test_list() {
+    let script = r#"
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    Возврат Новый Массив;
+КонецФункции
+"#;
+    run_test_mode_case(
+        "test_mode_empty",
+        &[("main.os", script)],
+        "main.os",
+        "AOT-REPORT total=0 passed=0 failed=0 checks=0\n",
+        0,
+        "",
+    );
+}
+
+#[test]
+fn e2e_aot_test_mode_exports_come_from_entry_module_not_module_zero() {
+    let library = r#"
+Перем Значение Экспорт;
+Функция Помощь() Экспорт
+    Возврат 41;
+КонецФункции
+Процедура ТестИзБиблиотеки() Экспорт
+    ВызватьИсключение "метод библиотеки не должен запускаться";
+КонецПроцедуры
+"#;
+    let script = r#"
+#Использовать lib
+Перем юТест;
+
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    ВсеТесты = Новый Массив;
+    ВсеТесты.Добавить("ТестСПомощью");
+    Возврат ВсеТесты;
+КонецФункции
+
+Процедура ТестСПомощью() Экспорт
+    юТест.ПроверитьРавенство(lib.Помощь() + 1, 42);
+КонецПроцедуры
+"#;
+    if require_build_support() {
+        let dir = TempDir::new("test_mode_imports");
+        write_script(dir.path(), "lib.os", library);
+        let main_path = write_script(dir.path(), "main.os", script);
+        let output = build_test_executable(
+            &main_path,
+            &dir.path().join(if cfg!(windows) {
+                "test_mode_imports.exe"
+            } else {
+                "test_mode_imports"
+            }),
+            BuildOptions {
+                target: AotTarget::host(),
+                emit_llvm_dir: None,
+                optimize: true,
+            },
+        )
+        .expect("build multi-module test executable");
+        let table_lines: Vec<&str> = output
+            .program
+            .main_ir
+            .lines()
+            .filter(|line| line.contains("%bsl.NativeExport {"))
+            .collect();
+        assert_eq!(
+            table_lines.len(),
+            2,
+            "entry module should export list + test:\n{}",
+            output.program.main_ir
+        );
+        assert!(
+            table_lines
+                .iter()
+                .all(|line| line.contains("@bsl_fn_m1_")),
+            "export table must reference entry module functions:\n{}",
+            output.program.main_ir
+        );
+        assert!(
+            table_lines
+                .iter()
+                .all(|line| !line.contains("@bsl_fn_m0_")),
+            "module 0 functions leaked into export table:\n{}",
+            output.program.main_ir
+        );
+    }
+    run_test_mode_case(
+        "test_mode_imports",
+        &[("lib.os", library), ("main.os", script)],
+        "main.os",
+        "AOT-REPORT total=1 passed=1 failed=0 checks=1\n",
+        0,
+        "",
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1047,7 +1601,13 @@ fn build_executable_reports_compile_and_emit_errors() {
         matches!(emit_error, LlvmBuildError::Emit(LlvmError::Unsupported(_))),
         "unexpected error: {emit_error:?}"
     );
-    assert!(emit_error.to_string().contains("unsupported AIR"));
+    let text = emit_error.to_string();
+    assert!(text.contains("unsupported AIR"), "{text}");
+    assert!(
+        text.contains("Execute") && text.contains("Выполнить"),
+        "{text}"
+    );
+    assert!(text.contains("static AOT"), "{text}");
     assert!(!exe.exists());
 }
 

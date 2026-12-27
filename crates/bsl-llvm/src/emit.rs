@@ -13,8 +13,9 @@ use std::fmt::Write as _;
 
 use bsl_abi::helpers::{
     ENSURE_MODULE, RT_FLUSH_OUTPUT, RT_FREE, RT_NEW, RT_PRINT_EXCEPTION, RT_REGISTER_MODULE,
+    RT_SET_SCRIPT_PATH, RUN_TEST_MODULE,
 };
-use bsl_abi::{AbiType, AotBinaryOp, AotUnaryOp, HelperSpec, HELPERS};
+use bsl_abi::{AbiType, AOT_VM_ONLY_GLOBALS, AotBinaryOp, AotUnaryOp, HelperSpec, HELPERS};
 use bsl_ir::{
     AirBlock, AirCallTarget, AirConst, AirFunction, AirInstr, AirModule, AirNewType, AirOp,
     AirTerminator, BlockId, FuncId, GlobalId, SlotRef, ValueId,
@@ -118,6 +119,66 @@ pub fn emit_program_core(
     modules: &[AirModule],
     target: AotTarget,
 ) -> Result<LlvmProgram, LlvmError> {
+    let (emitted_modules, _) = emit_program_modules(program, modules, target)?;
+    let modules_meta: Vec<LlvmModule> = emitted_modules
+        .iter()
+        .map(|emitted| emitted.module.clone())
+        .collect();
+    let main_ir = emit_main_ir(target, modules, &modules_meta)?;
+    Ok(assemble_program(target, emitted_modules, main_ir))
+}
+
+/// Emits deterministic textual LLVM IR for the core AIR subset with script
+/// path metadata set before module initialization.
+pub fn emit_program_core_with_script_path(
+    program: &LinkedProgram,
+    modules: &[AirModule],
+    target: AotTarget,
+    script_path: &str,
+) -> Result<LlvmProgram, LlvmError> {
+    let (emitted_modules, _) = emit_program_modules(program, modules, target)?;
+    let modules_meta: Vec<LlvmModule> = emitted_modules
+        .iter()
+        .map(|emitted| emitted.module.clone())
+        .collect();
+    let main_ir =
+        emit_main_ir_with_mode(target, modules, &modules_meta, MainMode::WithPath(script_path))?;
+    Ok(assemble_program(target, emitted_modules, main_ir))
+}
+
+/// Emits deterministic textual LLVM IR for static AOT test mode.
+///
+/// The generated `main` sets script path metadata, initializes all modules,
+/// and invokes `bsl_run_test_module` with the export table of `entry_module`.
+pub fn emit_test_program_core(
+    program: &LinkedProgram,
+    modules: &[AirModule],
+    target: AotTarget,
+    entry_module: ModuleId,
+    script_path: &str,
+) -> Result<LlvmProgram, LlvmError> {
+    let (emitted_modules, index) = emit_program_modules(program, modules, target)?;
+    let test_exports = resolve_test_exports(program, modules, &index, entry_module)?;
+    let modules_meta: Vec<LlvmModule> = emitted_modules
+        .iter()
+        .map(|emitted| emitted.module.clone())
+        .collect();
+    let main_ir = emit_main_ir_with_mode(
+        target,
+        modules,
+        &modules_meta,
+        MainMode::Test {
+            script_path,
+            exports: &test_exports,
+        },
+    )?;
+    Ok(assemble_program(target, emitted_modules, main_ir))
+}
+
+fn validate_program_modules(
+    program: &LinkedProgram,
+    modules: &[AirModule],
+) -> Result<(), LlvmError> {
     if modules.len() != program.modules.len() {
         return Err(LlvmError::InvalidProgram(format!(
             "module count mismatch: input has {} modules, linked program has {}",
@@ -147,7 +208,15 @@ pub fn emit_program_core(
             ))
         })?;
     }
+    Ok(())
+}
 
+fn emit_program_modules(
+    program: &LinkedProgram,
+    modules: &[AirModule],
+    target: AotTarget,
+) -> Result<(Vec<EmittedModule>, ProgramIndex), LlvmError> {
+    validate_program_modules(program, modules)?;
     let index = ProgramIndex::new(program, modules);
     let mut emitted_modules = Vec::with_capacity(modules.len());
     for (module_index, module) in modules.iter().enumerate() {
@@ -155,21 +224,88 @@ pub fn emit_program_core(
         let emitted = emit_module(program, modules, &index, module_id, module, target)?;
         emitted_modules.push(emitted);
     }
-    let modules_meta: Vec<LlvmModule> = emitted_modules
-        .iter()
-        .map(|emitted| emitted.module.clone())
-        .collect();
-    let main_ir = emit_main_ir(target, modules, &modules_meta)?;
+    Ok((emitted_modules, index))
+}
+
+fn assemble_program(
+    target: AotTarget,
+    emitted_modules: Vec<EmittedModule>,
+    main_ir: String,
+) -> LlvmProgram {
+    let mut modules_meta = Vec::with_capacity(emitted_modules.len());
     let mut symbols = Vec::new();
     for emitted in emitted_modules {
+        modules_meta.push(emitted.module);
         symbols.extend(emitted.symbols);
     }
-    Ok(LlvmProgram {
+    LlvmProgram {
         target,
         modules: modules_meta,
         main_ir,
         symbols,
-    })
+    }
+}
+
+struct TestExport {
+    name: String,
+    function_symbol: String,
+}
+
+fn resolve_test_exports(
+    program: &LinkedProgram,
+    modules: &[AirModule],
+    index: &ProgramIndex,
+    entry_module: ModuleId,
+) -> Result<Vec<TestExport>, LlvmError> {
+    let module = modules.get(entry_module as usize).ok_or_else(|| {
+        LlvmError::InvalidProgram(format!(
+            "test entry module id {entry_module} is out of range ({} modules)",
+            modules.len()
+        ))
+    })?;
+    let module_exports = program.module_exports(entry_module).ok_or_else(|| {
+        LlvmError::InvalidProgram(format!(
+            "test entry module '{}' (id {entry_module}) has no export metadata",
+            module.name
+        ))
+    })?;
+    let mut methods = Vec::new();
+    let mut seen_names: HashMap<String, String> = HashMap::new();
+    for export in &module_exports.exports {
+        if export.module != entry_module || export.kind != ExportKind::Method {
+            continue;
+        }
+        let lower = export.name.to_lowercase();
+        if let Some(previous) = seen_names.insert(lower, export.name.clone()) {
+            return Err(LlvmError::InvalidProgram(format!(
+                "module '{}' (id {entry_module}) has duplicate exported method name '{}' (case-insensitive with '{}')",
+                module.name, export.name, previous
+            )));
+        }
+        methods.push(export);
+    }
+    let mut result = Vec::with_capacity(methods.len());
+    for export in methods {
+        let symbol = export.target_symbol.ok_or_else(|| {
+            LlvmError::InvalidProgram(format!(
+                "exported method '{}' in module '{}' (id {entry_module}) has no resolved target symbol",
+                export.name, module.name
+            ))
+        })?;
+        let func_id = index
+            .function_for_symbol(entry_module, symbol)
+            .ok_or_else(|| {
+                LlvmError::InvalidProgram(format!(
+                    "exported method '{}' in module '{}' (id {entry_module}) target symbol {symbol} does not resolve to a function",
+                    export.name, module.name
+                ))
+            })?;
+        result.push(TestExport {
+            name: export.name.clone(),
+            function_symbol: function_symbol(entry_module, func_id),
+        });
+    }
+    Ok(result)
 }
 
 struct EmittedModule {
@@ -422,10 +558,43 @@ fn helper_declaration(spec: &HelperSpec) -> String {
     )
 }
 
+#[derive(Clone, Copy)]
+enum MainMode<'a> {
+    Normal,
+    WithPath(&'a str),
+    Test {
+        script_path: &'a str,
+        exports: &'a [TestExport],
+    },
+}
+
+impl<'a> MainMode<'a> {
+    fn script_path(self) -> Option<&'a str> {
+        match self {
+            Self::Normal => None,
+            Self::WithPath(path) => Some(path),
+            Self::Test { script_path, .. } => Some(script_path),
+        }
+    }
+
+    fn is_test(self) -> bool {
+        matches!(self, Self::Test { .. })
+    }
+}
+
 fn emit_main_ir(
     target: AotTarget,
     modules: &[AirModule],
     emitted_modules: &[LlvmModule],
+) -> Result<String, LlvmError> {
+    emit_main_ir_with_mode(target, modules, emitted_modules, MainMode::Normal)
+}
+
+fn emit_main_ir_with_mode(
+    target: AotTarget,
+    modules: &[AirModule],
+    emitted_modules: &[LlvmModule],
+    mode: MainMode<'_>,
 ) -> Result<String, LlvmError> {
     let mut entries: Vec<(String, usize)> = Vec::with_capacity(emitted_modules.len());
     for (module_index, meta) in emitted_modules.iter().enumerate() {
@@ -455,20 +624,37 @@ fn emit_main_ir(
         entries.push((symbol, meta.global_count));
     }
 
+    let test_mode = mode.is_test();
+    let path = mode.script_path();
     let mut ir = String::new();
-    writeln!(ir, "; bsl-llvm M4a generated main").unwrap();
+    if test_mode {
+        writeln!(ir, "; bsl-llvm M4b generated test main").unwrap();
+    } else {
+        writeln!(ir, "; bsl-llvm M4a generated main").unwrap();
+    }
     writeln!(ir, "source_filename = \"main\"").unwrap();
     writeln!(ir, "target triple = \"{}\"", target.triple()).unwrap();
     writeln!(ir).unwrap();
+    if test_mode {
+        writeln!(ir, "%bsl.NativeExport = type {{ ptr, i32, i32, ptr }}").unwrap();
+        writeln!(ir).unwrap();
+    }
     writeln!(ir, "; runtime helpers (bsl-abi manifest)").unwrap();
-    for spec in [
+    let mut helper_specs: Vec<&HelperSpec> = vec![
         &RT_NEW,
         &RT_FREE,
         &RT_REGISTER_MODULE,
         &ENSURE_MODULE,
         &RT_FLUSH_OUTPUT,
         &RT_PRINT_EXCEPTION,
-    ] {
+    ];
+    if path.is_some() {
+        helper_specs.push(&RT_SET_SCRIPT_PATH);
+    }
+    if test_mode {
+        helper_specs.push(&RUN_TEST_MODULE);
+    }
+    for spec in helper_specs {
         writeln!(ir, "{}", helper_declaration(spec)).unwrap();
     }
     if !entries.is_empty() {
@@ -478,12 +664,86 @@ fn emit_main_ir(
             writeln!(ir, "declare i32 @{symbol}(ptr, ptr, i32, ptr)").unwrap();
         }
     }
+    if let MainMode::Test { exports, .. } = mode {
+        let extra_symbols: Vec<&str> = exports
+            .iter()
+            .map(|export| export.function_symbol.as_str())
+            .filter(|symbol| !entries.iter().any(|(entry, _)| entry == symbol))
+            .collect();
+        if !extra_symbols.is_empty() {
+            writeln!(ir).unwrap();
+            writeln!(ir, "; test export functions").unwrap();
+            let mut declared: Vec<&str> = Vec::new();
+            for symbol in extra_symbols {
+                if declared.contains(&symbol) {
+                    continue;
+                }
+                declared.push(symbol);
+                writeln!(ir, "declare i32 @{symbol}(ptr, ptr, i32, ptr)").unwrap();
+            }
+        }
+    }
+    if let Some(script_path) = path {
+        if !script_path.is_empty() {
+            writeln!(ir).unwrap();
+            writeln!(ir, "; script path metadata").unwrap();
+            writeln!(
+                ir,
+                "@bsl.main.script_path = private unnamed_addr constant [{} x i8] c\"{}\", align 1",
+                script_path.len(),
+                escape_ir_bytes(script_path.as_bytes())
+            )
+            .unwrap();
+        }
+    }
+    if let MainMode::Test { exports, .. } = mode {
+        if !exports.is_empty() {
+            writeln!(ir).unwrap();
+            writeln!(ir, "; test export table").unwrap();
+            for (index, export) in exports.iter().enumerate() {
+                if !export.name.is_empty() {
+                    writeln!(
+                        ir,
+                        "@bsl.main.export_name.{index} = private unnamed_addr constant [{} x i8] c\"{}\", align 1",
+                        export.name.len(),
+                        escape_ir_bytes(export.name.as_bytes())
+                    )
+                    .unwrap();
+                }
+            }
+            writeln!(
+                ir,
+                "@bsl.main.exports = private unnamed_addr constant [{} x %bsl.NativeExport] [",
+                exports.len()
+            )
+            .unwrap();
+            for (index, export) in exports.iter().enumerate() {
+                let (name_ptr, name_len) = if export.name.is_empty() {
+                    ("null".to_string(), 0)
+                } else {
+                    (format!("@bsl.main.export_name.{index}"), export.name.len())
+                };
+                let comma = if index + 1 < exports.len() { "," } else { "" };
+                writeln!(
+                    ir,
+                    "  %bsl.NativeExport {{ ptr {name_ptr}, i32 {name_len}, i32 0, ptr @{} }}{comma}",
+                    export.function_symbol
+                )
+                .unwrap();
+            }
+            writeln!(ir, "], align 8").unwrap();
+        }
+    }
     writeln!(ir).unwrap();
     writeln!(ir, "define i32 @main() {{").unwrap();
-    let after_new = if entries.is_empty() {
-        "main.success".to_string()
-    } else {
+    let after_new = if !entries.is_empty() {
         "main.register.0".to_string()
+    } else if path.is_some() {
+        "main.set_path".to_string()
+    } else if test_mode {
+        "main.test.run".to_string()
+    } else {
+        "main.success".to_string()
     };
     writeln!(ir, "entry:").unwrap();
     writeln!(ir, "  %rt = call ptr @bsl_rt_new(i32 {})", entries.len()).unwrap();
@@ -497,6 +757,10 @@ fn emit_main_ir(
     for (index, (entry, global_count)) in entries.iter().enumerate() {
         let next = if index + 1 < entries.len() {
             format!("main.register.{}", index + 1)
+        } else if path.is_some() {
+            "main.set_path".to_string()
+        } else if test_mode {
+            "main.test.run".to_string()
         } else {
             "main.ensure.0".to_string()
         };
@@ -513,9 +777,37 @@ fn emit_main_ir(
         .unwrap();
     }
 
+    if let Some(script_path) = path {
+        let (pointer, length) = if script_path.is_empty() {
+            ("null".to_string(), 0)
+        } else {
+            ("@bsl.main.script_path".to_string(), script_path.len())
+        };
+        let next = if !entries.is_empty() {
+            "main.ensure.0".to_string()
+        } else if test_mode {
+            "main.test.run".to_string()
+        } else {
+            "main.success".to_string()
+        };
+        writeln!(ir, "main.set_path:").unwrap();
+        writeln!(
+            ir,
+            "  %st.path = call i32 @bsl_rt_set_script_path(ptr %rt, ptr {pointer}, i32 {length})"
+        )
+        .unwrap();
+        writeln!(
+            ir,
+            "  switch i32 %st.path, label %main.exit.internal [ i32 0, label %{next} ]"
+        )
+        .unwrap();
+    }
+
     for index in 0..entries.len() {
         let next = if index + 1 < entries.len() {
             format!("main.ensure.{}", index + 1)
+        } else if test_mode {
+            "main.test.run".to_string()
         } else {
             "main.success".to_string()
         };
@@ -528,6 +820,25 @@ fn emit_main_ir(
         writeln!(
             ir,
             "  switch i32 %st.ensure.{index}, label %main.exit.internal [ i32 0, label %{next} i32 1, label %main.exit.bsl ]"
+        )
+        .unwrap();
+    }
+
+    if let MainMode::Test { exports, .. } = mode {
+        let (pointer, length) = if exports.is_empty() {
+            ("null".to_string(), 0)
+        } else {
+            ("@bsl.main.exports".to_string(), exports.len())
+        };
+        writeln!(ir, "main.test.run:").unwrap();
+        writeln!(
+            ir,
+            "  %st.test = call i32 @bsl_run_test_module(ptr %rt, ptr {pointer}, i32 {length})"
+        )
+        .unwrap();
+        writeln!(
+            ir,
+            "  switch i32 %st.test, label %main.exit.internal [ i32 0, label %main.success i32 1, label %main.exit.bsl i32 2, label %main.exit.internal ]"
         )
         .unwrap();
     }
@@ -622,6 +933,27 @@ fn instr_name(instr: &AirInstr) -> &'static str {
     }
 }
 
+fn unsupported_construct(instr: &AirInstr) -> String {
+    match instr {
+        AirInstr::MethodRef { name, .. } => format!("MethodRef '{name}'"),
+        AirInstr::GlobalFunctionRef { name, .. } => format!("GlobalFunctionRef '{name}'"),
+        AirInstr::ModuleRef { name, .. } => format!("ModuleRef '{name}'"),
+        AirInstr::ImportedMethodRef { name, .. } => format!("ImportedMethodRef '{name}'"),
+        AirInstr::Execute { .. } => "Execute (Выполнить)".to_string(),
+        AirInstr::AddHandler { .. } => "AddHandler (ДобавитьОбработчик)".to_string(),
+        AirInstr::RemoveHandler { .. } => "RemoveHandler (УдалитьОбработчик)".to_string(),
+        AirInstr::New { .. } => "New(Dynamic)".to_string(),
+        other => instr_name(other).to_string(),
+    }
+}
+
+fn is_reflector_type_name(name: &str) -> bool {
+    matches!(
+        name.to_lowercase().as_str(),
+        "рефлектор" | "reflector"
+    )
+}
+
 fn unsupported_instruction(
     module: &AirModule,
     function: &AirFunction,
@@ -630,8 +962,8 @@ fn unsupported_instruction(
     instr: &AirInstr,
 ) -> LlvmError {
     LlvmError::Unsupported(format!(
-        "unsupported AIR instruction {} in module '{}' function '{}' block {} op {}",
-        instr_name(instr),
+        "unsupported AIR instruction {} in module '{}' function '{}' block {} op {} is unavailable in static AOT builds",
+        unsupported_construct(instr),
         module.name,
         function.name,
         block_id,
@@ -700,13 +1032,21 @@ fn scan_module(
                     }
                     AirInstr::New { type_ref, .. } => match type_ref {
                         AirNewType::Resolved { name, .. } | AirNewType::Unresolved { name } => {
+                            if is_reflector_type_name(name) {
+                                return Err(LlvmError::Unsupported(format!(
+                                    "unsupported AIR: type '{name}' is unavailable in static AOT builds"
+                                )));
+                            }
                             strings.intern(name);
                         }
                         AirNewType::Dynamic(_) => {
-                            return Err(LlvmError::Unsupported(format!(
-                                "unsupported AIR instruction New(Dynamic) in module '{}' function '{}' block {} op {}",
-                                module.name, function.name, block.id, op_index
-                            )));
+                            return Err(unsupported_instruction(
+                                module,
+                                function,
+                                block.id,
+                                op_index,
+                                &op.instr,
+                            ));
                         }
                     },
                     AirInstr::Call { target, .. } => match target {
@@ -731,6 +1071,11 @@ fn scan_module(
                             }
                         }
                         AirCallTarget::Global { name, .. } => {
+                            if AOT_VM_ONLY_GLOBALS.contains(&name.to_lowercase().as_str()) {
+                                return Err(LlvmError::Unsupported(format!(
+                                    "unsupported AIR: global function '{name}' is unavailable in static AOT builds"
+                                )));
+                            }
                             strings.intern(name);
                         }
                         AirCallTarget::Dynamic(_) => {}
