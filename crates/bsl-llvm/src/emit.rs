@@ -403,6 +403,7 @@ fn abi_llvm_type(ty: AbiType) -> &'static str {
         | AbiType::PtrConstU8
         | AbiType::PtrMutI32
         | AbiType::PtrConstFrameDesc
+        | AbiType::PtrConstNativeExport
         | AbiType::NativeEntry => "ptr",
     }
 }

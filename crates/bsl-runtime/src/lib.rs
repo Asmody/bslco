@@ -1,4 +1,5 @@
 pub mod aot;
+pub mod aot_test;
 pub mod bitwise;
 pub mod collections;
 pub mod decimal;
@@ -19,6 +20,7 @@ pub mod value;
 pub use aot::{
     bsl_rt_internal_error, bsl_rt_output_capture, AotFrame, AotRuntime, ModuleState,
 };
+pub use aot_test::bsl_run_test_module;
 pub use decimal::Decimal;
 pub use error::RuntimeError;
 pub use heap::{CallableValue, Heap, HeapObject, HostId, IteratorState, RefTarget};

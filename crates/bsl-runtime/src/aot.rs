@@ -33,15 +33,19 @@
 //! `bsl_global_get/set` intentionally do not call `bsl_ensure_module`: they are
 //! used inside the owning module and after main's module ensures; imported
 //! variable access is expected to call `bsl_ensure_module` first.
-//! VM-only global builtins (see [`VM_ONLY_BUILTINS`]) and unsupported dynamic
-//! callables return [`STATUS_INTERNAL`] with a deterministic `internal_error`
-//! instead of entering BSL exception handling.
+//! VM-only global builtins (see [`AOT_VM_ONLY_GLOBALS`]) and unsupported
+//! dynamic callables return [`STATUS_INTERNAL`] with a deterministic
+//! `internal_error` instead of entering BSL exception handling.
+//! `ТекущийСценарий` is supported natively from script path metadata, and
+//! `bsl_new` rejects reflector construction under the static-only policy.
 
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
 
 pub use bsl_abi::{
-    FrameDesc, NativeEntry, Rt, Status, STATUS_BSL, STATUS_INTERNAL, STATUS_OK, Value, ValueTag,
+    FrameDesc, NativeEntry, Rt, Status, AOT_VM_ONLY_GLOBALS, STATUS_BSL, STATUS_INTERNAL,
+    STATUS_OK, Value, ValueTag,
 };
 
 use crate::error::RuntimeError;
@@ -75,6 +79,8 @@ pub struct AotRuntime {
     pub module_globals: Vec<Vec<Value>>,
     pub module_entries: Vec<Option<NativeEntry>>,
     pub frames: Vec<AotFrame>,
+    pub script_path: Option<PathBuf>,
+    pub(crate) test_roots: Vec<Value>,
     pub current_exception: Option<Value>,
     pub internal_error: Option<String>,
     pub output: String,
@@ -114,6 +120,8 @@ impl AotRuntime {
             module_globals: vec![Vec::new(); module_count],
             module_entries: vec![None; module_count],
             frames: Vec::new(),
+            script_path: None,
+            test_roots: Vec::new(),
             current_exception: None,
             internal_error: None,
             output: String::new(),
@@ -134,6 +142,16 @@ impl AotRuntime {
     pub fn set_gc_stress(&mut self, enabled: bool) {
         self.gc_stress = enabled;
         self.runtime.heap.set_gc_stress(enabled);
+    }
+
+    /// Stores the script path metadata used by `ТекущийСценарий()`.
+    pub fn set_script_path(&mut self, path: PathBuf) {
+        self.script_path = Some(path);
+    }
+
+    /// Returns the stored script path metadata, if any.
+    pub fn script_path(&self) -> Option<&Path> {
+        self.script_path.as_deref()
     }
 
     pub fn collections(&self) -> u64 {
@@ -170,6 +188,14 @@ impl AotRuntime {
         if !captured.is_empty() {
             self.output.push_str(&captured);
         }
+    }
+
+    /// Appends text to the captured output after syncing output written
+    /// directly to the shared [`Runtime`] buffer, preserving ordering with
+    /// `Сообщить`.
+    pub fn append_output(&mut self, text: &str) {
+        self.sync_runtime_output();
+        self.output.push_str(text);
     }
 
     /// Returns the captured output, syncing from [`Runtime`] first.
@@ -262,6 +288,7 @@ impl AotRuntime {
         if let Some(value) = self.current_exception {
             roots.push(value);
         }
+        roots.extend_from_slice(&self.test_roots);
         roots.extend(self.runtime.named_global_roots());
         roots.extend(self.runtime.host_roots());
         roots
@@ -460,22 +487,8 @@ fn is_script_instance(runtime: &Runtime, value: Value) -> bool {
     matches!(runtime.heap.get(id), Ok(HeapObject::ScriptInstance { .. }))
 }
 
-/// VM-only global builtins that have no AOT implementation in M4a. Calling any
-/// of these through [`bsl_call_builtin`] or a dynamic builtin callable returns
-/// [`STATUS_INTERNAL`] and records a deterministic `internal_error`.
-pub const VM_ONLY_BUILTINS: &[&str] = &[
-    "eval",
-    "выполнить",
-    "вычислить",
-    "загрузитьсценарий",
-    "загрузитьсценарийизстроки",
-    "подключитьсценарий",
-    "рефлектор",
-    "текущийсценарий",
-];
-
 fn is_vm_only_builtin(lower_name: &str) -> bool {
-    VM_ONLY_BUILTINS.contains(&lower_name)
+    AOT_VM_ONLY_GLOBALS.contains(&lower_name)
 }
 
 fn dispatch_builtin(aot: &mut AotRuntime, name: &str, args: &[Value]) -> Result<Value, Status> {
@@ -488,6 +501,9 @@ fn dispatch_builtin(aot: &mut AotRuntime, name: &str, args: &[Value]) -> Result<
         "информацияобошибке" => {
             let description = aot.current_exception_description().unwrap_or_default();
             Ok(aot.runtime.alloc_error_info(&description))
+        }
+        "текущийсценарий" => {
+            Ok(aot.runtime.alloc_current_script(aot.script_path.as_deref()))
         }
         "подробноепредставлениеошибки" => {
             if args.len() != 1 {
@@ -608,6 +624,26 @@ pub extern "C" fn bsl_rt_flush_output(rt: *mut Rt) {
         }
         aot.output.clear();
     });
+}
+
+/// Stores script path metadata used by `ТекущийСценарий()`.
+///
+/// A null pointer with zero length stores an empty path. A null pointer with a
+/// non-zero length or invalid UTF-8 records an internal error and returns
+/// [`STATUS_INTERNAL`].
+#[no_mangle]
+pub extern "C" fn bsl_rt_set_script_path(
+    rt: *mut Rt,
+    path_ptr: *const u8,
+    path_len: u32,
+) -> Status {
+    with_rt_status(rt, |aot| match read_utf8(path_ptr, path_len) {
+        Ok(path) => {
+            aot.set_script_path(PathBuf::from(path));
+            STATUS_OK
+        }
+        Err(message) => aot.fail_internal(message),
+    })
 }
 
 /// Writes the process-exit error description to stderr.
@@ -1196,6 +1232,11 @@ pub extern "C" fn bsl_new(
             Ok(name) => name,
             Err(message) => return aot.fail_internal(message),
         };
+        if matches!(type_name.to_lowercase().as_str(), "рефлектор" | "reflector") {
+            return aot.fail_internal(
+                "Создание объекта типа 'Рефлектор' не поддерживается в AOT-режиме",
+            );
+        }
         let args = match read_values(args_ptr, argc) {
             Ok(args) => args,
             Err(message) => return aot.fail_internal(message),

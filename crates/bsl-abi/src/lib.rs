@@ -221,6 +221,33 @@ pub struct Rt {
 pub type NativeEntry =
     extern "C" fn(*mut Rt, *const Value, u32, *mut Value) -> Status;
 
+/// One exported module method in a native export table.
+///
+/// `name_ptr`/`name_len` point at UTF-8 bytes without a terminating NUL.
+/// `reserved` is zero; `function` is the compiled module entry point.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeExport {
+    pub name_ptr: *const u8,
+    pub name_len: u32,
+    pub reserved: u32,
+    pub function: NativeEntry,
+}
+
+/// Global builtins that remain unsupported by static AOT code.
+///
+/// Names are lowercase for case-insensitive lookup. `текущийсценарий` is not
+/// listed because it is implemented natively from script path metadata.
+pub const AOT_VM_ONLY_GLOBALS: &[&str] = &[
+    "eval",
+    "выполнить",
+    "вычислить",
+    "загрузитьсценарий",
+    "загрузитьсценарийизстроки",
+    "подключитьсценарий",
+    "рефлектор",
+];
+
 /// AOT unary-operation discriminator; discriminants match
 /// `bsl_syntax::UnaryOp` declaration order.
 #[repr(u32)]
@@ -272,6 +299,8 @@ pub enum AbiType {
     PtrMutI32,
     /// `*const FrameDesc`.
     PtrConstFrameDesc,
+    /// `*const NativeExport` table pointer.
+    PtrConstNativeExport,
     /// Pointer to an `extern "C"` module entry function.
     NativeEntry,
 }
@@ -364,6 +393,31 @@ pub mod helpers {
         name: "bsl_rt_print_exception",
         params: &[HelperParam::new("rt", AbiType::PtrMutRt)],
         ret: AbiType::Void,
+    };
+
+    /// `bsl_rt_set_script_path(rt, path_ptr, path_len) -> Status`.
+    /// Stores UTF-8 script path metadata for `ТекущийСценарий()`.
+    pub const RT_SET_SCRIPT_PATH: HelperSpec = HelperSpec {
+        name: "bsl_rt_set_script_path",
+        params: &[
+            HelperParam::new("rt", AbiType::PtrMutRt),
+            HelperParam::new("path_ptr", AbiType::PtrConstU8),
+            HelperParam::new("path_len", AbiType::U32),
+        ],
+        ret: AbiType::Status,
+    };
+
+    /// `bsl_run_test_module(rt, exports_ptr, exports_len) -> Status`.
+    /// Runs `ПолучитьСписокТестов` and every exported test method, emitting
+    /// `AOT-FAIL`/`AOT-REPORT` lines.
+    pub const RUN_TEST_MODULE: HelperSpec = HelperSpec {
+        name: "bsl_run_test_module",
+        params: &[
+            HelperParam::new("rt", AbiType::PtrMutRt),
+            HelperParam::new("exports_ptr", AbiType::PtrConstNativeExport),
+            HelperParam::new("exports_len", AbiType::U32),
+        ],
+        ret: AbiType::Status,
     };
 
     /// `bsl_frame_push(rt, slots, desc)`.
@@ -845,6 +899,8 @@ pub mod helpers {
         ENSURE_MODULE,
         RT_FLUSH_OUTPUT,
         RT_PRINT_EXCEPTION,
+        RT_SET_SCRIPT_PATH,
+        RUN_TEST_MODULE,
         FRAME_PUSH,
         FRAME_POP,
         SAFEPOINT,
@@ -909,6 +965,7 @@ mod tests {
             AbiType::PtrConstU8 => "*const u8",
             AbiType::PtrMutI32 => "*mut i32",
             AbiType::PtrConstFrameDesc => "*const FrameDesc",
+            AbiType::PtrConstNativeExport => "*const NativeExport",
             AbiType::NativeEntry => "NativeEntry",
         }
     }
@@ -1051,6 +1108,37 @@ mod tests {
     }
 
     #[test]
+    fn native_export_layout_is_pinned() {
+        assert_eq!(size_of::<NativeExport>(), 24);
+        assert_eq!(align_of::<NativeExport>(), 8);
+        assert_eq!(offset_of!(NativeExport, name_ptr), 0);
+        assert_eq!(offset_of!(NativeExport, name_len), 8);
+        assert_eq!(offset_of!(NativeExport, reserved), 12);
+        assert_eq!(offset_of!(NativeExport, function), 16);
+        assert_eq!(size_of::<NativeEntry>(), size_of::<*const u8>());
+    }
+
+    #[test]
+    fn aot_vm_only_globals_policy_is_lowercase_unique_and_excludes_current_script() {
+        let expected = [
+            "eval",
+            "выполнить",
+            "вычислить",
+            "загрузитьсценарий",
+            "загрузитьсценарийизстроки",
+            "подключитьсценарий",
+            "рефлектор",
+        ];
+        assert_eq!(AOT_VM_ONLY_GLOBALS, expected);
+        assert!(!AOT_VM_ONLY_GLOBALS.contains(&"текущийсценарий"));
+        let mut seen = std::collections::BTreeSet::new();
+        for name in AOT_VM_ONLY_GLOBALS {
+            assert_eq!(*name, name.to_lowercase(), "not lowercase: {name}");
+            assert!(seen.insert(*name), "duplicate global {name}");
+        }
+    }
+
+    #[test]
     fn frame_desc_layout_is_pinned() {
         assert_eq!(size_of::<FrameDesc>(), 8);
         assert_eq!(align_of::<FrameDesc>(), 4);
@@ -1103,6 +1191,8 @@ mod tests {
             "bsl_ensure_module(*mut Rt rt, u32 module_id) -> Status",
             "bsl_rt_flush_output(*mut Rt rt) -> void",
             "bsl_rt_print_exception(*mut Rt rt) -> void",
+            "bsl_rt_set_script_path(*mut Rt rt, *const u8 path_ptr, u32 path_len) -> Status",
+            "bsl_run_test_module(*mut Rt rt, *const NativeExport exports_ptr, u32 exports_len) -> Status",
             "bsl_frame_push(*mut Rt rt, *mut Value slots, *const FrameDesc desc) -> void",
             "bsl_frame_pop(*mut Rt rt) -> void",
             "bsl_safepoint(*mut Rt rt) -> void",
@@ -1148,7 +1238,7 @@ mod tests {
 
     #[test]
     fn helper_manifest_entries_are_well_formed_and_retrievable() {
-        assert_eq!(HELPERS.len(), 44);
+        assert_eq!(HELPERS.len(), 46);
         let mut seen = std::collections::BTreeSet::new();
         for spec in HELPERS {
             assert!(spec.name.starts_with("bsl_"), "{}", spec.name);

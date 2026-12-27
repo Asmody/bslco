@@ -212,6 +212,7 @@ fn abi_llvm_type(ty: AbiType) -> &'static str {
         | AbiType::PtrConstU8
         | AbiType::PtrMutI32
         | AbiType::PtrConstFrameDesc
+        | AbiType::PtrConstNativeExport
         | AbiType::NativeEntry => "ptr",
     }
 }
@@ -355,7 +356,7 @@ fn helper_declarations_match_abi_manifest() {
         .collect();
     let expected_refs: Vec<&str> = expected.iter().map(String::as_str).collect();
     assert_eq!(actual, expected_refs);
-    assert_eq!(actual.len(), 44);
+    assert_eq!(actual.len(), 46);
     assert!(ir.contains("%bsl.Value = type { i8, [7 x i8], i64 }"));
     assert!(ir.contains("%bsl.FrameDesc = type { i32, i32 }"));
     assert!(!ir.contains("ptr addrspace"));

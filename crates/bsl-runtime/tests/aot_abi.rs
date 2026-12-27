@@ -1423,6 +1423,32 @@ fn global_property_and_builtin_helpers() {
     assert_eq!(bsl_catch_exception(rt, &mut caught), STATUS_OK);
     bsl_end_try(rt);
 
+    // ТекущийСценарий is natively supported and reports script metadata.
+    let script_path = "каталог/сценарий.os";
+    assert_eq!(
+        bsl_rt_set_script_path(rt, script_path.as_ptr(), script_path.len() as u32),
+        STATUS_OK
+    );
+    let mut script = Value::undefined();
+    assert_eq!(
+        call_builtin(rt, "ТекущийСценарий", &[], &mut script),
+        STATUS_OK
+    );
+    assert_eq!(script.tag(), ValueTag::Obj);
+    for (member, expected) in [
+        ("Источник", "каталог/сценарий.os"),
+        ("Каталог", "каталог"),
+        ("Имя", "сценарий.os"),
+    ] {
+        let mut value = Value::undefined();
+        assert_eq!(
+            bsl_member_get(rt, &script, member.as_ptr(), member.len() as u32, &mut value),
+            STATUS_OK,
+            "{member}"
+        );
+        assert_eq!(text(rt, value), expected, "{member}");
+    }
+
     // VM-only builtins return STATUS_INTERNAL with a deterministic message.
     for name in [
         "Вычислить",
@@ -1431,7 +1457,6 @@ fn global_property_and_builtin_helpers() {
         "ПодключитьСценарий",
         "ЗагрузитьСценарий",
         "ЗагрузитьСценарийИзСтроки",
-        "ТекущийСценарий",
         "Рефлектор",
     ] {
         aot(rt).internal_error = None;
@@ -1696,6 +1721,10 @@ fn null_required_pointers_map_to_internal_and_void_helpers_noop() {
         STATUS_INTERNAL
     );
     assert_eq!(
+        bsl_rt_set_script_path(std::ptr::null_mut(), b"x".as_ptr(), 1),
+        STATUS_INTERNAL
+    );
+    assert_eq!(
         bsl_ref_get(std::ptr::null_mut(), &value, &mut out),
         STATUS_INTERNAL
     );
@@ -1952,6 +1981,29 @@ fn fail_internal_helper_sets_message_and_returns_internal_status() {
         .as_deref()
         .unwrap_or("")
         .contains("UTF-8"));
+    free_rt(rt);
+}
+
+#[test]
+fn bsl_new_rejects_reflector_without_allocating_object() {
+    let rt = new_rt(0);
+    let live_before = aot(rt).runtime.heap.live_count();
+    let mut out = Value::int(123);
+    for name in ["Рефлектор", "рефлектор", "Reflector", "REFLECTOR"] {
+        aot(rt).internal_error = None;
+        assert_eq!(
+            bsl_new(rt, name.as_ptr(), name.len() as u32, std::ptr::null(), 0, &mut out),
+            STATUS_INTERNAL,
+            "{name}"
+        );
+        assert_eq!(
+            aot(rt).internal_error.as_deref(),
+            Some("Создание объекта типа 'Рефлектор' не поддерживается в AOT-режиме")
+        );
+        assert_eq!(aot(rt).current_exception, None);
+        assert_eq!(out, Value::int(123));
+    }
+    assert_eq!(aot(rt).runtime.heap.live_count(), live_before);
     free_rt(rt);
 }
 

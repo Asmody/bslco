@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -117,6 +118,32 @@ impl Runtime {
     pub fn alloc_structure_with(&mut self, fields: Vec<(String, Value)>) -> Value {
         let id = self.heap.alloc(HeapObject::Structure(fields));
         Value::obj(id)
+    }
+
+    /// Builds the `ТекущийСценарий()` metadata structure for a module path.
+    ///
+    /// Missing paths and missing path components produce empty strings.
+    pub fn alloc_current_script(&mut self, path: Option<&Path>) -> Value {
+        let (source, catalog, file_name) = match path {
+            Some(path) => (
+                path.to_string_lossy().to_string(),
+                path.parent()
+                    .map(|parent| parent.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                path.file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+            ),
+            None => (String::new(), String::new(), String::new()),
+        };
+        let source_value = self.alloc_string(&source);
+        let catalog_value = self.alloc_string(&catalog);
+        let name_value = self.alloc_string(&file_name);
+        self.alloc_structure_with(vec![
+            ("Источник".to_string(), source_value),
+            ("Каталог".to_string(), catalog_value),
+            ("Имя".to_string(), name_value),
+        ])
     }
 
     pub fn alloc_script_instance(

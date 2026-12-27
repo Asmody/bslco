@@ -2335,26 +2335,11 @@ impl Vm {
             .get(frame_index)
             .map(|frame| frame.module)
             .ok_or_else(|| StepError::Internal("Кадр вызова не найден".to_string()))?;
-        let (source, catalog, file_name) = match self.program.module_path(module) {
-            Some(path) => (
-                path.to_string_lossy().to_string(),
-                path.parent()
-                    .map(|parent| parent.to_string_lossy().to_string())
-                    .unwrap_or_default(),
-                path.file_name()
-                    .map(|name| name.to_string_lossy().to_string())
-                    .unwrap_or_default(),
-            ),
-            None => (String::new(), String::new(), String::new()),
-        };
-        let source_value = self.runtime.alloc_string(&source);
-        let catalog_value = self.runtime.alloc_string(&catalog);
-        let name_value = self.runtime.alloc_string(&file_name);
-        Ok(self.runtime.alloc_structure_with(vec![
-            ("Источник".to_string(), source_value),
-            ("Каталог".to_string(), catalog_value),
-            ("Имя".to_string(), name_value),
-        ]))
+        let module_path = self
+            .program
+            .module_path(module)
+            .map(|path| path.to_path_buf());
+        Ok(self.runtime.alloc_current_script(module_path.as_deref()))
     }
 
     fn resolve_dynamic_path(&self, frame_index: usize, raw: &str) -> PathBuf {
