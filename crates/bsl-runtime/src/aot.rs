@@ -520,6 +520,16 @@ fn dispatch_builtin(aot: &mut AotRuntime, name: &str, args: &[Value]) -> Result<
             }
             Ok(aot.runtime.alloc_current_script(aot.script_path.as_deref()))
         }
+        "стартовыйсценарий" | "entryscript" => {
+            if !args.is_empty() {
+                let message = format!(
+                    "Неверное количество аргументов '{name}': передано {}, ожидается 0",
+                    args.len()
+                );
+                return Err(aot.fail_bsl_message(message));
+            }
+            Ok(aot.runtime.alloc_current_script(aot.script_path.as_deref()))
+        }
         "подробноепредставлениеошибки" | "краткоепредставлениеошибки" => {
             if args.len() != 1 {
                 let message = format!(

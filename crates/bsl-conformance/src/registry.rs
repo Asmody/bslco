@@ -41,6 +41,22 @@ pub fn standard_registry() -> ContextRegistry {
         ("КоллекцияГруппРегулярногоВыражения", &[][..]),
         ("ГруппаРегулярногоВыражения", &[][..]),
         ("ИнформацияОбОшибке", &[][..]),
+        (
+            "HTTPСоединение",
+            &[
+                "HttpСоединение",
+                "HTTPConnection",
+                "HttpConnection",
+            ][..],
+        ),
+        (
+            "HTTPЗапрос",
+            &["HttpЗапрос", "HTTPRequest", "HttpRequest"][..],
+        ),
+        (
+            "HTTPОтвет",
+            &["HttpОтвет", "HTTPResponse", "HttpResponse"][..],
+        ),
     ] {
         registry.register_type(name, aliases, true);
     }
@@ -62,6 +78,7 @@ pub fn standard_registry() -> ContextRegistry {
         registry.register_global_property(name, &[]);
     }
     registry.register_global_property("Символы", &["Chars"]);
+    registry.register_global_property("ФоновыеЗадания", &["BackgroundJobs"]);
 
     let mut register = |name: &str, aliases: &[&str], required: usize, optional: usize| {
         let mut params = Vec::with_capacity(required + optional);
@@ -84,6 +101,7 @@ pub fn standard_registry() -> ContextRegistry {
     register("ЗагрузитьСценарий", &[], 1, 0);
     register("ПодключитьСценарий", &[], 2, 0);
     register("ТекущийСценарий", &[], 0, 0);
+    register("СтартовыйСценарий", &["EntryScript"], 0, 0);
     register("ПодробноеПредставлениеОшибки", &[], 1, 0);
     register("КраткоеПредставлениеОшибки", &[], 1, 0);
     register("ОбъединитьПути", &[], 2, 2);
@@ -146,10 +164,26 @@ pub fn standard_registry() -> ContextRegistry {
     register("ЭтоКаталог", &[], 1, 0);
     register("ПустаяСтрока", &[], 1, 0);
     register("ПолучитьИмяВременногоФайла", &[], 0, 1);
-    register("УдалитьФайлы", &[], 1, 0);
+    register("УдалитьФайлы", &["DeleteFiles"], 1, 1);
     register("КаталогВременныхФайлов", &[], 0, 0);
     register("СоздатьКаталог", &[], 1, 0);
-    register("НайтиФайлы", &[], 2, 0);
+    register("НайтиФайлы", &["FindFiles"], 1, 2);
+    register("ПолучитьМаскуВсеФайлы", &["GetAllFilesMask"], 0, 0);
+    register("КопироватьФайл", &["CopyFile"], 2, 0);
+    register("ПереместитьФайл", &["MoveFile"], 2, 0);
+    register("ПолучитьПеременнуюСреды", &["GetEnvironmentVariable"], 1, 0);
+    register(
+        "ПолучитьДвоичныеДанныеИзСтроки",
+        &["GetBinaryDataFromString"],
+        1,
+        2,
+    );
+    register(
+        "ПолучитьСтрокуИзДвоичныхДанных",
+        &["GetStringFromBinaryData"],
+        1,
+        1,
+    );
     register("Символ", &["Char"], 1, 0);
     register("Прав", &["Right"], 2, 0);
     register("ЗначениеЗаполнено", &[], 1, 0);

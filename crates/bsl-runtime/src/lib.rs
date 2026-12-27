@@ -10,6 +10,7 @@ pub mod error_info;
 pub mod filesystem;
 pub mod format;
 pub mod heap;
+pub mod http;
 pub mod json;
 pub mod math;
 pub mod ops;

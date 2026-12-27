@@ -74,6 +74,7 @@ pub struct Vm {
     /// Values that must survive a safepoint while they only live in Rust
     /// locals (for example `call_export` arguments during module init).
     transient_roots: Vec<Value>,
+    start_script_path: Option<PathBuf>,
     instructions_executed: u64,
 }
 
@@ -89,6 +90,7 @@ impl Vm {
         let module_count = program.modules.len();
         let module_states = vec![ModuleState::Uninitialized; module_count];
         let default_instances = vec![None; module_count];
+        let start_script_path = program.start_script_path.clone();
         Vm {
             program,
             runtime,
@@ -100,8 +102,16 @@ impl Vm {
             class_registry: HashMap::new(),
             default_instances,
             transient_roots: Vec::new(),
+            start_script_path,
             instructions_executed: 0,
         }
+    }
+
+    /// Overrides the start script path metadata returned by
+    /// `СтартовыйСценарий()`. Passing `None` falls back to the current module
+    /// path.
+    pub fn set_start_script_path(&mut self, path: Option<PathBuf>) {
+        self.start_script_path = path;
     }
 
     pub fn set_registry(&mut self, registry: ContextRegistry) {
@@ -1946,6 +1956,9 @@ impl Vm {
             "загрузитьсценарий" => self.call_load_script(frame_index, name, args),
             "загрузитьсценарийизстроки" => self.call_load_script_source(name, args),
             "текущийсценарий" => self.call_current_script(frame_index, name, args),
+            "стартовыйсценарий" | "entryscript" => {
+                self.call_start_script(frame_index, name, args)
+            }
             "объединитьпути" => self.call_join_paths(name, args),
             "подробноепредставлениеошибки" | "краткоепредставлениеошибки" => {
                 self.expect_arg_count(name, args, 1)?;
@@ -2363,6 +2376,29 @@ impl Vm {
             .module_path(module)
             .map(|path| path.to_path_buf());
         Ok(self.runtime.alloc_current_script(module_path.as_deref()))
+    }
+
+    fn call_start_script(
+        &mut self,
+        frame_index: usize,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, StepError> {
+        self.expect_arg_count(name, args, 0)?;
+        let path = match &self.start_script_path {
+            Some(path) => Some(path.clone()),
+            None => {
+                let module = self
+                    .frames
+                    .get(frame_index)
+                    .map(|frame| frame.module)
+                    .ok_or_else(|| StepError::Internal("Кадр вызова не найден".to_string()))?;
+                self.program
+                    .module_path(module)
+                    .map(|path| path.to_path_buf())
+            }
+        };
+        Ok(self.runtime.alloc_current_script(path.as_deref()))
     }
 
     fn resolve_dynamic_path(&self, frame_index: usize, raw: &str) -> PathBuf {

@@ -132,6 +132,10 @@ fn compile_file_to_air(path: &Path) -> Result<LinkedAirProgram, CompileError> {
 /// validation and `VmProgram` construction.
 pub fn compile_file(path: &Path) -> Result<VmProgram, CompileError> {
     let compiled = compile_file_to_air(path)?;
+    let start_script_path = compiled
+        .module_paths
+        .get(compiled.entry_module as usize)
+        .cloned();
     let mut bytecodes = Vec::with_capacity(compiled.modules.len());
     for module in &compiled.modules {
         let bytecode = encode_module(module)
@@ -144,6 +148,7 @@ pub fn compile_file(path: &Path) -> Result<VmProgram, CompileError> {
 
     let mut program = VmProgram::from_linked(&compiled.linked, bytecodes)
         .map_err(|error| CompileError::Build(error.message))?;
+    program.start_script_path = start_script_path;
     for (module_id, module_path) in compiled.module_paths.into_iter().enumerate() {
         program.set_module_path(module_id as ModuleId, module_path);
     }

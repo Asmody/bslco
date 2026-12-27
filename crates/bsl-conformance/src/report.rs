@@ -112,6 +112,12 @@ fn run_test_file_inner(path: &Path, gc_stress: bool) -> Result<TestReport, RunEr
         })?;
     }
     let program = compile_file(&canonical_path).map_err(RunError::Compile)?;
+    let start_script_path = canonical_path
+        .parent()
+        .map(|parent| parent.join("testrunner.os"))
+        .filter(|runner| runner.is_file())
+        .map(|runner| fs::canonicalize(&runner).unwrap_or(runner))
+        .unwrap_or_else(|| canonical_path.clone());
 
     let mut runtime = Runtime::new();
     if gc_stress {
@@ -129,6 +135,7 @@ fn run_test_file_inner(path: &Path, gc_stress: bool) -> Result<TestReport, RunEr
     let mut vm = Vm::new(program, runtime);
     vm.set_registry(crate::registry::standard_registry());
     vm.set_search_paths(vec![crate::compile::stdlib_path()]);
+    vm.set_start_script_path(Some(start_script_path));
 
     let names_value = vm
         .call_export(&module_name, "ПолучитьСписокТестов", vec![host_value])

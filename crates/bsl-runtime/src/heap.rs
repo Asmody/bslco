@@ -229,6 +229,33 @@ pub struct RegexGroupState {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct HttpConnectionState {
+    pub address: String,
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    pub user: Option<String>,
+    pub password: Option<String>,
+    pub proxy: Option<String>,
+    pub timeout_seconds: Option<u64>,
+    pub allow_redirects: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HttpRequestState {
+    pub path: String,
+    pub body: Option<Vec<u8>>,
+    pub headers: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HttpResponseState {
+    pub status: i64,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ValueTreeState {
     pub columns: Vec<Value>,
     pub rows: Vec<Value>,
@@ -330,6 +357,9 @@ pub enum HeapObject {
     RegexMatch(RegexMatchState),
     RegexGroupCollection(RegexGroupCollectionState),
     RegexGroup(RegexGroupState),
+    HttpConnection(HttpConnectionState),
+    HttpRequest(HttpRequestState),
+    HttpResponse(HttpResponseState),
 }
 
 struct Slot {
@@ -675,6 +705,9 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::RegexMatch(_)
         | HeapObject::RegexGroupCollection(_)
         | HeapObject::RegexGroup(_)
+        | HeapObject::HttpConnection(_)
+        | HeapObject::HttpRequest(_)
+        | HeapObject::HttpResponse(_)
         | HeapObject::ScriptInstance { fields: None, .. } => {}
     }
 }

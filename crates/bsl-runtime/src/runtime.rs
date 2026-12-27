@@ -346,6 +346,9 @@ impl Runtime {
         let allowed_length =
             self.alloc_enum_type("ДопустимаяДлина", &["Переменная", "Фиксированная"]);
         self.set_named_global("ДопустимаяДлина", allowed_length);
+        let background_jobs = self.alloc_structure();
+        self.set_named_global("ФоновыеЗадания", background_jobs);
+        self.set_named_global("BackgroundJobs", background_jobs);
         let string_encoding_mode = self.alloc_enum_type(
             "СпособКодированияСтроки",
             &["КодировкаURL", "URLВКодировкеURL"],
@@ -766,6 +769,33 @@ impl Runtime {
                     Err(RuntimeError::UnknownMember(name.to_string()))
                 }
             }
+            ObjectKind::HttpConnection => {
+                if let Some(value) = crate::http::connection_member_get(self, object_id, name)? {
+                    Ok(value)
+                } else if crate::http::is_connection_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::HttpRequest => {
+                if let Some(value) = crate::http::request_member_get(self, object_id, name)? {
+                    Ok(value)
+                } else if crate::http::is_request_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::HttpResponse => {
+                if let Some(value) = crate::http::response_member_get(self, object_id, name)? {
+                    Ok(value)
+                } else if crate::http::is_response_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
             ObjectKind::Host(host_id) => {
                 let found = {
                     let Runtime { heap, hosts, .. } = self;
@@ -857,6 +887,13 @@ impl Runtime {
             | ObjectKind::RegexMatch
             | ObjectKind::RegexGroupCollection
             | ObjectKind::RegexGroup => Err(RuntimeError::UnknownMember(name.to_string())),
+            ObjectKind::HttpConnection => {
+                crate::http::connection_member_set(self, object_id, name, value)
+            }
+            ObjectKind::HttpRequest => {
+                crate::http::request_member_set(self, object_id, name, value)
+            }
+            ObjectKind::HttpResponse => Err(RuntimeError::UnknownMember(name.to_string())),
             ObjectKind::Host(host_id) => {
                 let Runtime { heap, hosts, .. } = self;
                 let host = hosts.get_mut(host_id as usize).ok_or_else(|| {
@@ -964,6 +1001,9 @@ impl Runtime {
                     ObjectKind::RegexPattern
                     | ObjectKind::RegexMatch
                     | ObjectKind::RegexGroup
+                    | ObjectKind::HttpConnection
+                    | ObjectKind::HttpRequest
+                    | ObjectKind::HttpResponse
                     | ObjectKind::ValueTree
                     | ObjectKind::TreeColumn
                     | ObjectKind::TableColumn
@@ -1055,6 +1095,9 @@ impl Runtime {
                     ObjectKind::RegexPattern
                     | ObjectKind::RegexMatch
                     | ObjectKind::RegexGroup
+                    | ObjectKind::HttpConnection
+                    | ObjectKind::HttpRequest
+                    | ObjectKind::HttpResponse
                     | ObjectKind::ValueTree
                     | ObjectKind::TreeColumns
                     | ObjectKind::TreeColumn
@@ -1194,6 +1237,15 @@ impl Runtime {
                 crate::regex::call_group_collection_method(self, object_id, name, args)
             }
             ObjectKind::RegexGroup => Err(RuntimeError::UnknownMethod(name.to_string())),
+            ObjectKind::HttpConnection => {
+                crate::http::call_connection_method(self, object_id, name, args)
+            }
+            ObjectKind::HttpRequest => {
+                crate::http::call_request_method(self, object_id, name, args)
+            }
+            ObjectKind::HttpResponse => {
+                crate::http::call_response_method(self, object_id, name, args)
+            }
             ObjectKind::Host(host_id) => {
                 let deref_args = self.deref_args(args)?;
                 let (result, spawned) = {
@@ -1564,7 +1616,7 @@ impl Runtime {
                 }
             }
             "получитьимявременногофайла" => self.builtin_temp_file_name(name, &args),
-            "удалитьфайлы" => self.builtin_delete_files(name, &args),
+            "удалитьфайлы" | "deletefiles" => self.builtin_delete_files(name, &args),
             "каталогвременныхфайлов" => {
                 if !args.is_empty() {
                     return Err(RuntimeError::TypeMismatch {
@@ -1575,7 +1627,21 @@ impl Runtime {
                 Ok(self.alloc_string(&filesystem::temp_directory()))
             }
             "создатькаталог" => self.builtin_create_directory(name, &args),
-            "найтифайлы" => self.builtin_find_files(name, &args),
+            "найтифайлы" | "findfiles" => self.builtin_find_files(name, &args),
+            "получитьмаскувсефайлы" | "getallfilesmask" => {
+                if !args.is_empty() {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "0 аргументов",
+                        actual: args.len().to_string(),
+                    });
+                }
+                Ok(self.alloc_string(filesystem::all_files_mask()))
+            }
+            "копироватьфайл" | "copyfile" => self.builtin_copy_file(name, &args),
+            "переместитьфайл" | "movefile" => self.builtin_move_file(name, &args),
+            "получитьпеременнуюсреды" | "getenvironmentvariable" => {
+                self.builtin_environment_variable(name, &args)
+            }
             "значениезаполнено" => {
                 let arg = single_builtin_arg(name, &args)?;
                 Ok(Value::bool(self.value_is_filled(arg)?))
@@ -1637,22 +1703,122 @@ impl Runtime {
         if args.is_empty() {
             return Err(RuntimeError::InsufficientArguments(name.to_string()));
         }
-        if args.len() > 1 {
+        if args.len() > 2 {
             return Err(RuntimeError::TypeMismatch {
-                expected: "1 аргумент",
+                expected: "от 1 до 2 аргументов",
                 actual: args.len().to_string(),
             });
         }
-        let arg = args[0];
+        let path_arg = args[0];
+        if path_arg.tag() != ValueTag::Str {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Строка",
+                actual: ops::type_name(&self.heap, path_arg),
+            });
+        }
+        let text = ops::decode_string(&self.heap, path_arg)?;
+        if args.len() == 2 {
+            let mask_arg = args[1];
+            let mask = match mask_arg.tag() {
+                ValueTag::Str => ops::decode_string(&self.heap, mask_arg)?,
+                ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => {
+                    filesystem::all_files_mask().to_string()
+                }
+                _ => {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "Строка",
+                        actual: ops::type_name(&self.heap, mask_arg),
+                    })
+                }
+            };
+            filesystem::delete_files_matching(&text, &mask)?;
+        } else {
+            filesystem::delete_path(&text)?;
+        }
+        Ok(Value::undefined())
+    }
+
+    fn builtin_copy_file(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if args.len() < 2 {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 2 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "2 аргумента",
+                actual: args.len().to_string(),
+            });
+        }
+        for arg in args {
+            if arg.tag() != ValueTag::Str {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "Строка",
+                    actual: ops::type_name(&self.heap, *arg),
+                });
+            }
+        }
+        let source = ops::decode_string(&self.heap, args[0])?;
+        let destination = ops::decode_string(&self.heap, args[1])?;
+        if crate::http::is_http_url(&source) {
+            crate::http::copy_url_to_file(&source, &destination, None)?;
+        } else {
+            filesystem::copy_file(&source, &destination)?;
+        }
+        Ok(Value::undefined())
+    }
+
+    fn builtin_move_file(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if args.len() < 2 {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 2 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "2 аргумента",
+                actual: args.len().to_string(),
+            });
+        }
+        for arg in args {
+            if arg.tag() != ValueTag::Str {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "Строка",
+                    actual: ops::type_name(&self.heap, *arg),
+                });
+            }
+        }
+        let source = ops::decode_string(&self.heap, args[0])?;
+        let destination = ops::decode_string(&self.heap, args[1])?;
+        if crate::http::is_http_url(&source) {
+            crate::http::move_url_to_file(&source, &destination, None)?;
+        } else {
+            filesystem::move_file(&source, &destination)?;
+        }
+        Ok(Value::undefined())
+    }
+
+    fn builtin_environment_variable(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        let arg = single_builtin_arg(name, args)?;
         if arg.tag() != ValueTag::Str {
             return Err(RuntimeError::TypeMismatch {
                 expected: "Строка",
                 actual: ops::type_name(&self.heap, arg),
             });
         }
-        let text = ops::decode_string(&self.heap, arg)?;
-        filesystem::delete_path(&text)?;
-        Ok(Value::undefined())
+        let variable = ops::decode_string(&self.heap, arg)?;
+        match std::env::var_os(&variable) {
+            Some(value) => Ok(self.alloc_string(&value.to_string_lossy())),
+            None => Ok(Value::undefined()),
+        }
     }
 
     fn builtin_create_directory(
@@ -1686,26 +1852,42 @@ impl Runtime {
         name: &str,
         args: &[Value],
     ) -> Result<Value, RuntimeError> {
-        if args.len() < 2 {
+        if args.is_empty() {
             return Err(RuntimeError::InsufficientArguments(name.to_string()));
         }
-        if args.len() > 2 {
+        if args.len() > 3 {
             return Err(RuntimeError::TypeMismatch {
-                expected: "2 аргумента",
+                expected: "от 1 до 3 аргументов",
                 actual: args.len().to_string(),
             });
         }
-        for arg in args {
-            if arg.tag() != ValueTag::Str {
+        let path_arg = args[0];
+        if path_arg.tag() != ValueTag::Str {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Строка",
+                actual: ops::type_name(&self.heap, path_arg),
+            });
+        }
+        let path = ops::decode_string(&self.heap, path_arg)?;
+        let mask = match args.get(1).copied() {
+            None => None,
+            Some(value) if matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null) => None,
+            Some(value) if value.tag() == ValueTag::Str => {
+                Some(ops::decode_string(&self.heap, value)?)
+            }
+            Some(value) => {
                 return Err(RuntimeError::TypeMismatch {
                     expected: "Строка",
-                    actual: ops::type_name(&self.heap, *arg),
-                });
+                    actual: ops::type_name(&self.heap, value),
+                })
             }
-        }
-        let directory = ops::decode_string(&self.heap, args[0])?;
-        let mask = ops::decode_string(&self.heap, args[1])?;
-        let paths = filesystem::search_files(&directory, &mask)?;
+        };
+        let recursive = match args.get(2).copied() {
+            None => false,
+            Some(value) if matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null) => false,
+            Some(value) => ops::to_bool(&self.heap, value)?,
+        };
+        let paths = filesystem::find_files(&path, mask.as_deref(), recursive)?;
         let mut items = Vec::with_capacity(paths.len());
         for path in paths {
             let id = self.heap.alloc(HeapObject::File(FileState { source: path }));
@@ -2669,6 +2851,9 @@ impl Runtime {
                         | ObjectKind::RegexMatch
                         | ObjectKind::RegexGroupCollection
                         | ObjectKind::RegexGroup
+                        | ObjectKind::HttpConnection
+                        | ObjectKind::HttpRequest
+                        | ObjectKind::HttpResponse
                         | ObjectKind::ErrorInfo => self.member_get(object, &name),
                         ObjectKind::Array
                         | ObjectKind::FixedArray
@@ -2752,6 +2937,9 @@ impl Runtime {
                         ObjectKind::RegexPattern
                         | ObjectKind::RegexMatch
                         | ObjectKind::RegexGroup
+                        | ObjectKind::HttpConnection
+                        | ObjectKind::HttpRequest
+                        | ObjectKind::HttpResponse
                         | ObjectKind::ValueTree
                         | ObjectKind::TreeColumn
                         | ObjectKind::ValueListItem
@@ -2892,6 +3080,10 @@ impl Runtime {
             "системнаяинформация" | "systeminfo" => self.new_system_info_object(&args),
             "информацияобошибке" | "errorinfo" => self.new_error_info_object(&args),
             "регулярноевыражение" | "regex" => crate::regex::new_pattern_object(self, &args),
+            "httpсоединение" | "httpconnection" => {
+                crate::http::new_connection_object(self, &args)
+            }
+            "httpзапрос" | "httprequest" => crate::http::new_request_object(self, &args),
             _ => Err(RuntimeError::UnknownType(type_name.to_string())),
         }
     }
@@ -3279,6 +3471,9 @@ impl Runtime {
                     | HeapObject::RegexPattern(_)
                     | HeapObject::RegexMatch(_)
                     | HeapObject::RegexGroup(_)
+                    | HeapObject::HttpConnection(_)
+                    | HeapObject::HttpRequest(_)
+                    | HeapObject::HttpResponse(_)
                     | HeapObject::ErrorInfo(_)
                     | HeapObject::ScriptInstance { .. } => {
                         return Err(RuntimeError::Unsupported(format!(
@@ -4033,6 +4228,9 @@ enum ObjectKind {
     RegexMatch,
     RegexGroupCollection,
     RegexGroup,
+    HttpConnection,
+    HttpRequest,
+    HttpResponse,
     ErrorInfo,
     Host(HostId),
     Other,
@@ -4080,6 +4278,9 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::RegexMatch(_) => ObjectKind::RegexMatch,
         HeapObject::RegexGroupCollection(_) => ObjectKind::RegexGroupCollection,
         HeapObject::RegexGroup(_) => ObjectKind::RegexGroup,
+        HeapObject::HttpConnection(_) => ObjectKind::HttpConnection,
+        HeapObject::HttpRequest(_) => ObjectKind::HttpRequest,
+        HeapObject::HttpResponse(_) => ObjectKind::HttpResponse,
         HeapObject::ErrorInfo(_) => ObjectKind::ErrorInfo,
         HeapObject::Host { id, .. } => ObjectKind::Host(*id),
         HeapObject::Decimal(_)

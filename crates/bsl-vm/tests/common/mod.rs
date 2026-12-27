@@ -28,6 +28,9 @@ pub fn test_registry() -> ContextRegistry {
     registry.register_type("ДвоичныеДанные", &["BinaryData"], true);
     registry.register_type("ЗаписьДанных", &["DataWriter"], true);
     registry.register_type("ИнформацияОбОшибке", &[], true);
+    registry.register_type("HTTPСоединение", &["HttpСоединение", "HTTPConnection"], true);
+    registry.register_type("HTTPЗапрос", &["HttpЗапрос", "HTTPRequest"], true);
+    registry.register_type("HTTPОтвет", &["HttpОтвет", "HTTPResponse"], true);
     for name in [
         "КраткоеПредставлениеОшибки",
         "ТипЗнч",
@@ -140,21 +143,75 @@ pub fn test_registry() -> ContextRegistry {
     registry.register_global_property("ПростоПеречисление", &[]);
     registry.register_global_property("КодировкаТекста", &[]);
     registry.register_global_property("ПозицияВПотоке", &[]);
+    registry.register_global_property("ИспользованиеByteOrderMark", &[]);
+    registry.register_global_property("ФоновыеЗадания", &["BackgroundJobs"]);
     registry.register_global_function(
         "ПолучитьИмяВременногоФайла",
         &[],
         vec![ParamInfo::optional("Расширение").by_value()],
         true,
     );
-    for name in ["УдалитьФайлы", "ПодключитьВнешнююКомпоненту"] {
-        registry.register_global_function(
-            name,
-            &[],
-            vec![ParamInfo::required("Аргумент").by_value()],
-            true,
-        );
-    }
+    registry.register_global_function(
+        "УдалитьФайлы",
+        &["DeleteFiles"],
+        vec![
+            ParamInfo::required("Путь").by_value(),
+            ParamInfo::optional("Маска").by_value(),
+        ],
+        true,
+    );
+    registry.register_global_function(
+        "ПодключитьВнешнююКомпоненту",
+        &[],
+        vec![ParamInfo::required("Аргумент").by_value()],
+        true,
+    );
     registry.register_global_function("КаталогВременныхФайлов", &[], Vec::new(), true);
+    registry.register_global_function("ПолучитьМаскуВсеФайлы", &[], Vec::new(), true);
+    registry.register_global_function("СтартовыйСценарий", &[], Vec::new(), true);
+    registry.register_global_function(
+        "КопироватьФайл",
+        &[],
+        vec![
+            ParamInfo::required("Источник").by_value(),
+            ParamInfo::required("Приемник").by_value(),
+        ],
+        true,
+    );
+    registry.register_global_function(
+        "ПереместитьФайл",
+        &[],
+        vec![
+            ParamInfo::required("Источник").by_value(),
+            ParamInfo::required("Приемник").by_value(),
+        ],
+        true,
+    );
+    registry.register_global_function(
+        "ПолучитьПеременнуюСреды",
+        &[],
+        vec![ParamInfo::required("Имя").by_value()],
+        true,
+    );
+    registry.register_global_function(
+        "ПолучитьДвоичныеДанныеИзСтроки",
+        &[],
+        vec![
+            ParamInfo::required("Строка").by_value(),
+            ParamInfo::optional("Кодировка").by_value(),
+            ParamInfo::optional("BOM").by_value(),
+        ],
+        true,
+    );
+    registry.register_global_function(
+        "ПолучитьСтрокуИзДвоичныхДанных",
+        &[],
+        vec![
+            ParamInfo::required("Данные").by_value(),
+            ParamInfo::optional("Кодировка").by_value(),
+        ],
+        true,
+    );
     for name in ["СоздатьКаталог", "Символ", "ЗначениеЗаполнено", "Приостановить"] {
         registry.register_global_function(
             name,
@@ -163,17 +220,25 @@ pub fn test_registry() -> ContextRegistry {
             true,
         );
     }
-    for name in ["НайтиФайлы", "Прав"] {
-        registry.register_global_function(
-            name,
-            &[],
-            vec![
-                ParamInfo::required("Аргумент1").by_value(),
-                ParamInfo::required("Аргумент2").by_value(),
-            ],
-            true,
-        );
-    }
+    registry.register_global_function(
+        "НайтиФайлы",
+        &["FindFiles"],
+        vec![
+            ParamInfo::required("Путь").by_value(),
+            ParamInfo::optional("Маска").by_value(),
+            ParamInfo::optional("Рекурсивно").by_value(),
+        ],
+        true,
+    );
+    registry.register_global_function(
+        "Прав",
+        &["Right"],
+        vec![
+            ParamInfo::required("Аргумент1").by_value(),
+            ParamInfo::required("Аргумент2").by_value(),
+        ],
+        true,
+    );
     for name in ["ТекущийКаталог", "КаталогПрограммы", "ПолучитьРазделительПути"] {
         registry.register_global_function(name, &[], Vec::new(), true);
     }

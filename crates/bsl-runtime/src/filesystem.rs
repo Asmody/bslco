@@ -517,7 +517,7 @@ pub(crate) fn delete_path(raw: &str) -> Result<(), RuntimeError> {
 }
 
 fn wildcard_match(text: &str, pattern: &str) -> bool {
-    if pattern.is_empty() {
+    if pattern.is_empty() || pattern == "*.*" {
         return true;
     }
     let text: Vec<char> = text.to_lowercase().chars().collect();
@@ -546,7 +546,46 @@ fn wildcard_match(text: &str, pattern: &str) -> bool {
     current[text.len()]
 }
 
-pub(crate) fn search_files(directory: &str, mask: &str) -> Result<Vec<String>, RuntimeError> {
+fn sort_paths(matches: &mut [String]) {
+    matches.sort_by(|left, right| {
+        left.to_lowercase()
+            .cmp(&right.to_lowercase())
+            .then_with(|| left.cmp(right))
+    });
+}
+
+fn collect_search_entries(
+    entries: fs::ReadDir,
+    mask: &str,
+    recursive: bool,
+    matches: &mut Vec<String>,
+) {
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        let path = entry.path();
+        let file_type = entry.file_type().ok();
+        let is_dir = file_type.as_ref().is_some_and(|kind| kind.is_dir());
+        let is_file = file_type.as_ref().is_some_and(|kind| kind.is_file())
+            || entry.metadata().map(|metadata| metadata.is_file()).unwrap_or(false);
+        if is_file && wildcard_match(&file_name, mask) {
+            matches.push(sanitize_path(&path.to_string_lossy()));
+        }
+        if recursive && is_dir {
+            if let Ok(child_entries) = fs::read_dir(&path) {
+                collect_search_entries(child_entries, mask, recursive, matches);
+            }
+        }
+    }
+}
+
+pub(crate) fn search_files(
+    directory: &str,
+    mask: &str,
+    recursive: bool,
+) -> Result<Vec<String>, RuntimeError> {
     let directory = sanitize_path(directory);
     let mask = sanitize_path(mask);
     if directory.is_empty() {
@@ -554,7 +593,14 @@ pub(crate) fn search_files(directory: &str, mask: &str) -> Result<Vec<String>, R
     }
     let entries = match fs::read_dir(os_path(&directory)) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(Vec::new())
+        }
         Err(error) => {
             return Err(RuntimeError::Bsl(format!(
                 "Ошибка чтения каталога '{directory}': {error}"
@@ -562,22 +608,170 @@ pub(crate) fn search_files(directory: &str, mask: &str) -> Result<Vec<String>, R
         }
     };
     let mut matches = Vec::new();
-    for entry in entries {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let file_name = entry.file_name().to_string_lossy().to_string();
-        if wildcard_match(&file_name, &mask) {
-            let full_path = sanitize_path(&entry.path().to_string_lossy());
-            matches.push(full_path);
+    collect_search_entries(entries, &mask, recursive, &mut matches);
+    sort_paths(&mut matches);
+    Ok(matches)
+}
+
+/// Returns the platform all-files mask (`*.*` on Windows, `*` elsewhere).
+pub(crate) fn all_files_mask() -> &'static str {
+    if cfg!(windows) {
+        "*.*"
+    } else {
+        "*"
+    }
+}
+
+/// Implements `НайтиФайлы`. A single existing file argument returns that exact
+/// sanitized input path without canonicalization; directories are searched for
+/// files matching `mask` (all-files mask when omitted), optionally recursively.
+pub(crate) fn find_files(
+    path: &str,
+    mask: Option<&str>,
+    recursive: bool,
+) -> Result<Vec<String>, RuntimeError> {
+    let sanitized = sanitize_path(path);
+    if sanitized.is_empty() {
+        return Ok(Vec::new());
+    }
+    let metadata = match fs::metadata(os_path(&sanitized)) {
+        Ok(metadata) => metadata,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(Vec::new())
+        }
+        Err(_) => return Ok(Vec::new()),
+    };
+    if metadata.is_file() {
+        return Ok(if mask.is_none() {
+            vec![sanitized]
+        } else {
+            Vec::new()
+        });
+    }
+    if !metadata.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mask_text = mask
+        .map(sanitize_path)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| all_files_mask().to_string());
+    search_files(&sanitized, &mask_text, recursive)
+}
+
+/// Deletes files matching `mask` directly inside an existing directory.
+/// Missing or non-directory paths are silent no-ops.
+pub(crate) fn delete_files_matching(
+    directory: &str,
+    mask: &str,
+) -> Result<(), RuntimeError> {
+    let directory = sanitize_path(directory);
+    if directory.is_empty() || !is_directory_path(&directory) {
+        return Ok(());
+    }
+    let mask = sanitize_path(mask);
+    let matches = search_files(&directory, &mask, false)?;
+    for path in matches {
+        delete_path(&path)?;
+    }
+    Ok(())
+}
+
+/// Copies a local file, creating or overwriting the destination.
+pub(crate) fn copy_file(source_raw: &str, destination_raw: &str) -> Result<(), RuntimeError> {
+    let source = sanitize_path(source_raw);
+    let destination = sanitize_path(destination_raw);
+    if source.is_empty() {
+        return Err(RuntimeError::Bsl(format!("Файл не найден: '{source}'")));
+    }
+    if destination.is_empty() {
+        return Err(RuntimeError::Bsl(
+            "Не указан файл-приемник".to_string(),
+        ));
+    }
+    let metadata = fs::metadata(os_path(&source))
+        .map_err(|error| RuntimeError::Bsl(format!("Файл не найден '{source}': {error}")))?;
+    if !metadata.is_file() {
+        return Err(RuntimeError::Bsl(format!(
+            "Источник не является файлом: '{source}'"
+        )));
+    }
+    let bytes = fs::read(os_path(&source))
+        .map_err(|error| RuntimeError::Bsl(format!("Ошибка чтения файла '{source}': {error}")))?;
+    write_binary_file(&destination, &bytes)
+}
+
+fn same_file_path(source: &str, destination: &str) -> bool {
+    if normalize_lock_key(source) == normalize_lock_key(destination) {
+        return true;
+    }
+    match (
+        fs::canonicalize(os_path(source)),
+        fs::canonicalize(os_path(destination)),
+    ) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+/// Moves a local file, overwriting an existing destination file and falling
+/// back to copy+delete when rename is not possible (for example across
+/// filesystems).
+pub(crate) fn move_file(source_raw: &str, destination_raw: &str) -> Result<(), RuntimeError> {
+    let source = sanitize_path(source_raw);
+    let destination = sanitize_path(destination_raw);
+    if source.is_empty() {
+        return Err(RuntimeError::Bsl(format!("Файл не найден: '{source}'")));
+    }
+    if destination.is_empty() {
+        return Err(RuntimeError::Bsl(
+            "Не указан файл-приемник".to_string(),
+        ));
+    }
+    let metadata = fs::metadata(os_path(&source))
+        .map_err(|error| RuntimeError::Bsl(format!("Файл не найден '{source}': {error}")))?;
+    if !metadata.is_file() {
+        return Err(RuntimeError::Bsl(format!(
+            "Источник не является файлом: '{source}'"
+        )));
+    }
+    if same_file_path(&source, &destination) {
+        return Ok(());
+    }
+    let destination_path = os_path(&destination);
+    match fs::symlink_metadata(&destination_path) {
+        Ok(existing) if existing.is_dir() => {
+            return Err(RuntimeError::Bsl(format!(
+                "Приемник является каталогом: '{destination}'"
+            )))
+        }
+        Ok(_) => {
+            let _ = fs::remove_file(&destination_path);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(RuntimeError::Bsl(format!(
+                "Ошибка проверки файла-приемника '{destination}': {error}"
+            )))
         }
     }
-    matches.sort_by(|left, right| {
-        left.to_lowercase()
-            .cmp(&right.to_lowercase())
-            .then_with(|| left.cmp(right))
-    });
-    Ok(matches)
+    match fs::rename(os_path(&source), &destination_path) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            let bytes = fs::read(os_path(&source)).map_err(|error| {
+                RuntimeError::Bsl(format!("Ошибка чтения файла '{source}': {error}"))
+            })?;
+            write_binary_file(&destination, &bytes)?;
+            fs::remove_file(os_path(&source)).map_err(|error| {
+                RuntimeError::Bsl(format!("Ошибка удаления файла '{source}': {error}"))
+            })?;
+            Ok(())
+        }
+    }
 }
 
 pub(crate) fn join_paths(parts: &[String]) -> String {

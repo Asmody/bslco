@@ -39,6 +39,8 @@ pub struct VmProgram {
     /// Source file path for each module, indexed by `ModuleId`; `None` for
     /// modules without a backing file (for example source-string scripts).
     pub module_paths: Vec<Option<PathBuf>>,
+    /// Entry/start scenario path metadata used by `СтартовыйСценарий()`.
+    pub start_script_path: Option<PathBuf>,
 }
 
 impl VmProgram {
@@ -153,6 +155,7 @@ impl VmProgram {
         Ok(VmProgram {
             modules,
             module_paths,
+            start_script_path: None,
         })
     }
 

@@ -205,6 +205,9 @@ pub(crate) fn canonical_type_name(name: &str) -> String {
         "regexgroup" | "группарегулярноговыражения" => {
             "ГруппаРегулярногоВыражения".to_string()
         }
+        "httpсоединение" | "httpconnection" => "HTTPСоединение".to_string(),
+        "httpзапрос" | "httprequest" => "HTTPЗапрос".to_string(),
+        "httpответ" | "httpresponse" => "HTTPОтвет".to_string(),
         "errorinfo" | "информацияобошибке" => "ИнформацияОбОшибке".to_string(),
         _ => name.to_string(),
     }
@@ -382,6 +385,9 @@ pub fn type_name(heap: &Heap, value: Value) -> String {
                     "КоллекцияГруппРегулярногоВыражения".to_string()
                 }
                 Ok(HeapObject::RegexGroup(_)) => "ГруппаРегулярногоВыражения".to_string(),
+                Ok(HeapObject::HttpConnection(_)) => "HTTPСоединение".to_string(),
+                Ok(HeapObject::HttpRequest(_)) => "HTTPЗапрос".to_string(),
+                Ok(HeapObject::HttpResponse(_)) => "HTTPОтвет".to_string(),
                 Ok(HeapObject::ErrorInfo(_)) => "ИнформацияОбОшибке".to_string(),
                 Ok(HeapObject::Decimal(_))
                 | Ok(HeapObject::String(_))
@@ -485,6 +491,9 @@ fn value_to_string_at(
                     Ok("КоллекцияГруппРегулярногоВыражения".to_string())
                 }
                 HeapObject::RegexGroup(_) => Ok("ГруппаРегулярногоВыражения".to_string()),
+                HeapObject::HttpConnection(_) => Ok("HTTPСоединение".to_string()),
+                HeapObject::HttpRequest(_) => Ok("HTTPЗапрос".to_string()),
+                HeapObject::HttpResponse(_) => Ok("HTTPОтвет".to_string()),
                 HeapObject::ErrorInfo(state) => {
                     Ok(crate::decode_utf16(&state.description))
                 }

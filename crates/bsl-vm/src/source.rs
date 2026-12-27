@@ -34,6 +34,7 @@ impl CompiledSource {
         VmProgram {
             modules: self.modules,
             module_paths: self.module_paths,
+            start_script_path: None,
         }
     }
 }

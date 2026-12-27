@@ -665,6 +665,9 @@ fn canonical_type_label(name: &str) -> String {
         "regexgroup" | "группарегулярноговыражения" => {
             "ГруппаРегулярногоВыражения".to_string()
         }
+        "httpсоединение" | "httpconnection" => "HTTPСоединение".to_string(),
+        "httpзапрос" | "httprequest" => "HTTPЗапрос".to_string(),
+        "httpответ" | "httpresponse" => "HTTPОтвет".to_string(),
         _ => name.to_string(),
     }
 }

@@ -2,6 +2,7 @@ use crate::error::RuntimeError;
 use crate::filesystem;
 use crate::heap::{
     BinaryDataState, DataWriterState, HeapObject, MemoryStreamInner, MemoryStreamState,
+    TextEncoding,
 };
 use crate::ops;
 use crate::runtime::Runtime;
@@ -52,6 +53,12 @@ pub(crate) fn call_builtin(
     match name.to_lowercase().as_str() {
         "base64строка" | "base64string" => Some(base64_string_builtin(runtime, args)),
         "base64значение" | "base64value" => Some(base64_value_builtin(runtime, args)),
+        "получитьдвоичныеданныеизстроки" | "getbinarydatafromstring" => {
+            Some(binary_data_from_string_builtin(runtime, name, args))
+        }
+        "получитьстрокуиздвоичныхданных" | "getstringfrombinarydata" => {
+            Some(string_from_binary_data_builtin(runtime, name, args))
+        }
         _ => None,
     }
 }
@@ -228,6 +235,121 @@ fn encoding_from_value(runtime: &Runtime, value: Value) -> Result<String, Runtim
             actual: ops::type_name(&runtime.heap, value),
         }),
     }
+}
+
+pub(crate) fn optional_text_encoding(
+    runtime: &Runtime,
+    value: Option<Value>,
+) -> Result<Option<TextEncoding>, RuntimeError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if matches!(
+        value.tag(),
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+    ) {
+        return Ok(None);
+    }
+    let name = encoding_from_value(runtime, value)?;
+    match name.as_str() {
+        "UTF-8" => Ok(Some(TextEncoding::Utf8)),
+        "UTF8NoBOM" => Ok(Some(TextEncoding::Utf8NoBom)),
+        "ANSI" | "windows-1251" => Ok(Some(TextEncoding::Ansi)),
+        other => Err(RuntimeError::Bsl(format!(
+            "Недопустимая кодировка текста: {other}"
+        ))),
+    }
+}
+
+pub(crate) fn parse_bom_flag(
+    runtime: &Runtime,
+    value: Option<Value>,
+) -> Result<bool, RuntimeError> {
+    let Some(value) = value else {
+        return Ok(false);
+    };
+    match value.tag() {
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => Ok(false),
+        ValueTag::Bool => Ok(value.as_bool().unwrap_or(false)),
+        ValueTag::Obj => {
+            if let Some(id) = value.as_obj() {
+                if let Ok(HeapObject::EnumValue {
+                    enum_name,
+                    value_name,
+                }) = runtime.heap.get(id)
+                {
+                    if enum_name.eq_ignore_ascii_case("ИспользованиеByteOrderMark") {
+                        return match value_name.to_lowercase().as_str() {
+                            "использовать" | "use" => Ok(true),
+                            "неиспользовать" | "donotuse" | "do not use" | "none" => Ok(false),
+                            _ => Err(RuntimeError::TypeMismatch {
+                                expected: "ИспользованиеByteOrderMark",
+                                actual: value_name.clone(),
+                            }),
+                        };
+                    }
+                }
+            }
+            Err(RuntimeError::TypeMismatch {
+                expected: "Булево или ИспользованиеByteOrderMark",
+                actual: ops::type_name(&runtime.heap, value),
+            })
+        }
+        _ => Err(RuntimeError::TypeMismatch {
+            expected: "Булево или ИспользованиеByteOrderMark",
+            actual: ops::type_name(&runtime.heap, value),
+        }),
+    }
+}
+
+pub(crate) fn string_to_binary_bytes(
+    text: &str,
+    encoding: Option<TextEncoding>,
+    add_bom: bool,
+) -> Vec<u8> {
+    match encoding {
+        None => text.as_bytes().to_vec(),
+        Some(TextEncoding::Utf8) => {
+            let mut bytes = Vec::new();
+            if add_bom {
+                bytes.extend_from_slice(&filesystem::UTF8_BOM);
+            }
+            bytes.extend_from_slice(text.as_bytes());
+            bytes
+        }
+        Some(TextEncoding::Utf8NoBom) => text.as_bytes().to_vec(),
+        Some(TextEncoding::Ansi) => filesystem::encode_text(text, TextEncoding::Ansi),
+    }
+}
+
+pub(crate) fn binary_bytes_to_string(bytes: &[u8], encoding: Option<TextEncoding>) -> String {
+    filesystem::decode_text(bytes, encoding)
+}
+
+fn binary_data_from_string_builtin(
+    runtime: &mut Runtime,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    expect_arg_range(name, args, 1, 3)?;
+    let text = string_value(runtime, args[0])?;
+    let encoding = optional_text_encoding(runtime, args.get(1).copied())?;
+    let add_bom = parse_bom_flag(runtime, args.get(2).copied())?;
+    let data = string_to_binary_bytes(&text, encoding, add_bom);
+    let id = runtime.heap.alloc(HeapObject::BinaryData(BinaryDataState { data }));
+    Ok(Value::obj(id))
+}
+
+fn string_from_binary_data_builtin(
+    runtime: &mut Runtime,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    expect_arg_range(name, args, 1, 2)?;
+    let data = binary_data_from_value(runtime, args[0])?;
+    let encoding = optional_text_encoding(runtime, args.get(1).copied())?;
+    let text = binary_bytes_to_string(&data, encoding);
+    Ok(runtime.alloc_string(&text))
 }
 
 fn memory_stream_from_value(

@@ -1512,6 +1512,60 @@ fn current_script_builtin_enforces_zero_arity() {
 }
 
 #[test]
+fn start_script_builtin_reports_entry_path_and_enforces_zero_arity() {
+    let rt = new_rt(0);
+    let path = "каталог/старт.os";
+    assert_eq!(
+        bsl_rt_set_script_path(rt, path.as_ptr(), path.len() as u32),
+        STATUS_OK
+    );
+    for name in ["СтартовыйСценарий", "EntryScript"] {
+        let mut script = Value::undefined();
+        assert_eq!(call_builtin(rt, name, &[], &mut script), STATUS_OK, "{name}");
+        assert_eq!(script.tag(), ValueTag::Obj, "{name}");
+        for (member, expected) in [
+            ("Источник", "каталог/старт.os"),
+            ("Каталог", "каталог"),
+            ("Имя", "старт.os"),
+        ] {
+            let mut value = Value::undefined();
+            assert_eq!(
+                bsl_member_get(
+                    rt,
+                    &script,
+                    member.as_ptr(),
+                    member.len() as u32,
+                    &mut value,
+                ),
+                STATUS_OK,
+                "{name}.{member}"
+            );
+            assert_eq!(text(rt, value), expected, "{name}.{member}");
+        }
+    }
+
+    let args = [Value::int(1)];
+    let name = "СтартовыйСценарий";
+    let mut out = Value::int(7);
+    assert_eq!(
+        bsl_call_builtin(
+            rt,
+            name.as_ptr(),
+            name.len() as u32,
+            args.as_ptr(),
+            args.len() as u32,
+            &mut out,
+        ),
+        STATUS_BSL
+    );
+    assert_eq!(
+        aot(rt).current_exception_description().as_deref(),
+        Some("Неверное количество аргументов 'СтартовыйСценарий': передано 1, ожидается 0")
+    );
+    free_rt(rt);
+}
+
+#[test]
 fn call_dynamic_handles_bound_methods_builtins_and_unsupported_callables() {
     let rt = new_rt(0);
     let mut out = Value::undefined();
