@@ -406,6 +406,30 @@ fn row_cell_by_column_handle(
     default_cell(runtime, type_desc)
 }
 
+/// Snapshot of a table row's column names and cell values in column order.
+pub(crate) fn table_row_fields(
+    runtime: &Runtime,
+    row_id: ObjId,
+) -> Result<Vec<(String, Value)>, RuntimeError> {
+    let (owner, cells) = match runtime.heap.get(row_id)? {
+        HeapObject::TableRow(state) => (state.owner, state.cells.clone()),
+        _ => {
+            return Err(RuntimeError::InvalidOperand(
+                "Ожидалась строка таблицы значений".to_string(),
+            ))
+        }
+    };
+    let columns = column_handles(&runtime.heap, owner)?;
+    let mut fields = Vec::with_capacity(columns.len());
+    for handle in columns {
+        let column_id = handle.as_obj().ok_or(RuntimeError::InvalidHandle)?;
+        let name = column_state(&runtime.heap, column_id)?.name.clone();
+        let value = cells.get(&column_id).copied().unwrap_or(Value::undefined());
+        fields.push((name, value));
+    }
+    Ok(fields)
+}
+
 pub(crate) fn table_row_get_property(
     runtime: &mut Runtime,
     id: ObjId,

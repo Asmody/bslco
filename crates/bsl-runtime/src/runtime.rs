@@ -301,17 +301,7 @@ impl Runtime {
         ]));
         let direction = Value::obj(direction_id);
         self.set_named_global("НаправлениеПоиска", direction);
-        let sort_direction_id = self.heap.alloc(HeapObject::Structure(vec![
-            (
-                "Возр".to_string(),
-                Value::int(collections::SORT_DIRECTION_ASCENDING),
-            ),
-            (
-                "Убыв".to_string(),
-                Value::int(collections::SORT_DIRECTION_DESCENDING),
-            ),
-        ]));
-        let sort_direction = Value::obj(sort_direction_id);
+        let sort_direction = self.alloc_enum_type("НаправлениеСортировки", &["Возр", "Убыв"]);
         self.set_named_global("НаправлениеСортировки", sort_direction);
         let date_parts_id = self.heap.alloc(HeapObject::Structure(vec![
             ("Дата".to_string(), Value::int(collections::DATE_PART_DATE)),
@@ -339,6 +329,17 @@ impl Runtime {
         self.set_named_global("Chars", symbols);
         let allowed_sign = self.alloc_enum_type("ДопустимыйЗнак", &["Любой", "Неотрицательный"]);
         self.set_named_global("допустимыйзнак", allowed_sign);
+        let allowed_length =
+            self.alloc_enum_type("ДопустимаяДлина", &["Переменная", "Фиксированная"]);
+        self.set_named_global("ДопустимаяДлина", allowed_length);
+        let string_encoding_mode = self.alloc_enum_type(
+            "СпособКодированияСтроки",
+            &["КодировкаURL", "URLВКодировкеURL"],
+        );
+        self.set_named_global("СпособКодированияСтроки", string_encoding_mode);
+        let byte_order_mark =
+            self.alloc_enum_type("ИспользованиеByteOrderMark", &["Использовать", "НеИспользовать"]);
+        self.set_named_global("ИспользованиеByteOrderMark", byte_order_mark);
         let simple_enum =
             self.alloc_enum_type("ПростоПеречисление", &["Элемент1", "Элемент2"]);
         self.set_named_global("простоперечисление", simple_enum);
@@ -1282,13 +1283,19 @@ impl Runtime {
                 if args.len() < 2 {
                     return Err(RuntimeError::InsufficientArguments(name.to_string()));
                 }
-                if args.len() > 2 {
+                if args.len() > 4 {
                     return Err(RuntimeError::TypeMismatch {
-                        expected: "2 аргумента",
+                        expected: "от 2 до 4 аргументов",
                         actual: args.len().to_string(),
                     });
                 }
-                collections::fill_properties(&mut self.heap, args[0], args[1])?;
+                collections::fill_properties(
+                    self,
+                    args[0],
+                    args[1],
+                    args.get(2).copied(),
+                    args.get(3).copied(),
+                )?;
                 Ok(Value::undefined())
             }
             "объединитьпути" => {
@@ -1422,7 +1429,10 @@ impl Runtime {
             "минута" => self.builtin_date_component(name, &args, 4),
             "секунда" => self.builtin_date_component(name, &args, 5),
             "цел" => self.builtin_ceil(name, &args),
-            "xmlстрока" => self.builtin_xml_string(name, &args),
+            "xmlстрока" => crate::xml::xml_string_builtin(self, name, &args),
+            "xmlзначение" => crate::xml::xml_value_builtin(self, name, &args),
+            "кодироватьстроку" => self.builtin_url_encode(name, &args),
+            "раскодироватьстроку" => self.builtin_url_decode(name, &args),
             "дата" | "date" => self.builtin_date(name, &args),
             "текущийкаталог" => {
                 if !args.is_empty() {
@@ -1834,28 +1844,94 @@ impl Runtime {
         }
     }
 
-    fn builtin_xml_string(
+    fn parse_url_encoding_mode(
+        &self,
+        value: Value,
+    ) -> Result<crate::encoding::UrlEncodingMode, RuntimeError> {
+        let id = match value.tag() {
+            ValueTag::Obj => value.as_obj().ok_or(RuntimeError::InvalidHandle)?,
+            _ => {
+                return Err(RuntimeError::Bsl(format!(
+                    "Ожидалось значение перечисления СпособКодированияСтроки, получен {}",
+                    ops::type_name(&self.heap, value)
+                )))
+            }
+        };
+        match self.heap.get(id)? {
+            HeapObject::EnumValue {
+                enum_name,
+                value_name,
+            } if enum_name.to_lowercase() == "способкодированиястроки" => {
+                match value_name.to_lowercase().as_str() {
+                    "кодировкаurl" => Ok(crate::encoding::UrlEncodingMode::Standard),
+                    "urlвкодировкеurl" => Ok(crate::encoding::UrlEncodingMode::InUrl),
+                    _ => Err(RuntimeError::Bsl(format!(
+                        "Недопустимое значение перечисления СпособКодированияСтроки: {value_name}"
+                    ))),
+                }
+            }
+            _ => Err(RuntimeError::Bsl(format!(
+                "Ожидалось значение перечисления СпособКодированияСтроки, получен {}",
+                ops::type_name(&self.heap, value)
+            ))),
+        }
+    }
+
+    fn builtin_url_encode(
         &mut self,
         name: &str,
         args: &[Value],
     ) -> Result<Value, RuntimeError> {
-        let arg = single_builtin_arg(name, args)?;
-        let text = match arg.tag() {
-            ValueTag::Date => {
-                let ticks = arg.as_date_ticks().ok_or(RuntimeError::InvalidHandle)?;
-                crate::datetime::format_iso_naive(ticks)
+        if args.len() < 2 {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 2 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "2 аргумента",
+                actual: args.len().to_string(),
+            });
+        }
+        if args[0].tag() != ValueTag::Str {
+            return Err(RuntimeError::Bsl(format!(
+                "Первый аргумент КодироватьСтроку должен быть строкой, получен {}",
+                ops::type_name(&self.heap, args[0])
+            )));
+        }
+        let mode = self.parse_url_encoding_mode(args[1])?;
+        let source = ops::decode_string(&self.heap, args[0])?;
+        let encoded = crate::encoding::url_encode(&source, mode);
+        Ok(self.alloc_string(&encoded))
+    }
+
+    fn builtin_url_decode(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if args.len() < 2 {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 2 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "2 аргумента",
+                actual: args.len().to_string(),
+            });
+        }
+        let _mode = self.parse_url_encoding_mode(args[1])?;
+        let decoded = match args[0].tag() {
+            ValueTag::Str => {
+                let source = ops::decode_string(&self.heap, args[0])?;
+                crate::encoding::url_decode(&source)
             }
-            ValueTag::EmptyDate => {
-                crate::datetime::format_iso_naive(crate::datetime::year_one_ticks())
-            }
+            ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => String::new(),
             _ => {
-                return Err(RuntimeError::TypeMismatch {
-                    expected: "Дата",
-                    actual: ops::type_name(&self.heap, arg),
-                })
+                return Err(RuntimeError::Bsl(format!(
+                    "Первый аргумент РаскодироватьСтроку должен быть строкой, получен {}",
+                    ops::type_name(&self.heap, args[0])
+                )))
             }
         };
-        Ok(self.alloc_string(&text))
+        Ok(self.alloc_string(&decoded))
     }
 
     fn builtin_path_kind(

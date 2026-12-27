@@ -163,3 +163,61 @@ pub fn format_uuid(bytes: &[u8; 16]) -> String {
     }
     output
 }
+
+/// URL percent-encoding mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UrlEncodingMode {
+    /// `КодировкаURL`: only ASCII alphanumerics and `-_.~` stay literal.
+    Standard,
+    /// `URLВКодировкеURL`: additionally keeps `!'()*%` literal.
+    InUrl,
+}
+
+fn is_url_unreserved(byte: u8, mode: UrlEncodingMode) -> bool {
+    if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+        return true;
+    }
+    matches!(mode, UrlEncodingMode::InUrl)
+        && matches!(byte, b'!' | b'\'' | b'(' | b')' | b'*' | b'%')
+}
+
+/// Percent-encodes a UTF-8 string using uppercase hex digits.
+pub fn url_encode(text: &str, mode: UrlEncodingMode) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut output = String::with_capacity(text.len());
+    for &byte in text.as_bytes() {
+        if is_url_unreserved(byte, mode) {
+            output.push(byte as char);
+        } else {
+            output.push('%');
+            output.push(HEX[(byte >> 4) as usize] as char);
+            output.push(HEX[(byte & 0x0F) as usize] as char);
+        }
+    }
+    output
+}
+
+/// Decodes `%XX` triplets (case-insensitive) from a UTF-8 string.
+///
+/// Malformed or incomplete percent sequences are passed through literally.
+/// Decoded bytes are interpreted as UTF-8, replacing invalid sequences with
+/// U+FFFD instead of failing.
+pub fn url_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        if bytes[pos] == b'%' && pos + 2 < bytes.len() {
+            if let (Some(high), Some(low)) =
+                (hex_value(bytes[pos + 1]), hex_value(bytes[pos + 2]))
+            {
+                output.push((high << 4) | low);
+                pos += 3;
+                continue;
+            }
+        }
+        output.push(bytes[pos]);
+        pos += 1;
+    }
+    String::from_utf8_lossy(&output).into_owned()
+}

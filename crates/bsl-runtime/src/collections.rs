@@ -665,52 +665,197 @@ pub(crate) fn call_fixed_map_method(
     }
 }
 
-/// Copies fields from a `Структура` or `ФиксированнаяСтруктура` source into
-/// a mutable `Структура` receiver, matching keys case-insensitively.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FillReceiverKind {
+    Structure,
+    TableRow,
+}
+
+fn fill_type_error(heap: &Heap, expected: &'static str, value: Value) -> RuntimeError {
+    RuntimeError::TypeMismatch {
+        expected,
+        actual: crate::ops::type_name(heap, value),
+    }
+}
+
+fn fill_names_equal(left: &str, right: &str) -> bool {
+    left.to_lowercase() == right.to_lowercase()
+}
+
+fn parse_fill_name_list(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn parse_optional_fill_list(
+    runtime: &Runtime,
+    value: Option<Value>,
+) -> Result<Option<Vec<String>>, RuntimeError> {
+    match value {
+        None => Ok(None),
+        Some(value)
+            if matches!(
+                value.tag(),
+                ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+            ) =>
+        {
+            Ok(None)
+        }
+        Some(value) if value.tag() == ValueTag::Str => {
+            let text = decode_string(&runtime.heap, value)?;
+            Ok(Some(parse_fill_name_list(&text)))
+        }
+        Some(value) => Err(RuntimeError::TypeMismatch {
+            expected: "Строка",
+            actual: value_type_name(&runtime.heap, value),
+        }),
+    }
+}
+
+fn missing_fill_property(name: &str) -> RuntimeError {
+    RuntimeError::Bsl(format!("Свойство не найдено: {name}"))
+}
+
+fn assign_filled_property(
+    runtime: &mut Runtime,
+    receiver_id: ObjId,
+    kind: FillReceiverKind,
+    name: &str,
+    value: Value,
+) -> Result<(), RuntimeError> {
+    match kind {
+        FillReceiverKind::Structure => {
+            structure_set_field(&mut runtime.heap, receiver_id, name, value)
+        }
+        FillReceiverKind::TableRow => {
+            crate::table::table_row_member_set(runtime, receiver_id, name, value)
+        }
+    }
+}
+
+/// Copies matching fields from a `Структура`, `ФиксированнаяСтруктура` or
+/// `СтрокаТаблицыЗначений` source into a mutable `Структура` or
+/// `СтрокаТаблицыЗначений` receiver.
+///
+/// An explicit property list copies only named properties and ignores the
+/// exclusion list; otherwise the source/receiver intersection is copied
+/// excluding the named properties. Missing explicit properties raise an error,
+/// and source `Структура` keys are always validated.
 pub(crate) fn fill_properties(
-    heap: &mut Heap,
+    runtime: &mut Runtime,
     receiver: Value,
     source: Value,
+    property_list: Option<Value>,
+    exclusion_list: Option<Value>,
 ) -> Result<(), RuntimeError> {
     let receiver_id = match receiver.tag() {
         ValueTag::Obj => receiver.as_obj().ok_or(RuntimeError::InvalidHandle)?,
         _ => {
-            return Err(RuntimeError::TypeMismatch {
-                expected: "Структура",
-                actual: crate::ops::type_name(heap, receiver),
-            })
+            return Err(fill_type_error(
+                &runtime.heap,
+                "Структура или СтрокаТаблицыЗначений",
+                receiver,
+            ))
         }
     };
-    if !matches!(heap.get(receiver_id)?, HeapObject::Structure(_)) {
-        return Err(RuntimeError::TypeMismatch {
-            expected: "Структура",
-            actual: crate::ops::type_name(heap, receiver),
-        });
-    }
-    let source_fields = match source.tag() {
+    let receiver_kind = match runtime.heap.get(receiver_id)? {
+        HeapObject::Structure(_) => FillReceiverKind::Structure,
+        HeapObject::TableRow(_) => FillReceiverKind::TableRow,
+        _ => {
+            return Err(fill_type_error(
+                &runtime.heap,
+                "Структура или СтрокаТаблицыЗначений",
+                receiver,
+            ))
+        }
+    };
+
+    let source_fields: Vec<(String, Value)> = match source.tag() {
         ValueTag::Obj => {
             let source_id = source.as_obj().ok_or(RuntimeError::InvalidHandle)?;
-            match heap.get(source_id)? {
+            match runtime.heap.get(source_id)? {
                 HeapObject::Structure(fields) | HeapObject::FixedStructure(fields) => {
+                    for (key, _) in fields {
+                        validate_structure_key(key)?;
+                    }
                     fields.clone()
                 }
+                HeapObject::TableRow(_) => crate::table::table_row_fields(runtime, source_id)?,
                 _ => {
-                    return Err(RuntimeError::TypeMismatch {
-                        expected: "Структура или ФиксированнаяСтруктура",
-                        actual: crate::ops::type_name(heap, source),
-                    })
+                    return Err(fill_type_error(
+                        &runtime.heap,
+                        "Структура, ФиксированнаяСтруктура или СтрокаТаблицыЗначений",
+                        source,
+                    ))
                 }
             }
         }
         _ => {
-            return Err(RuntimeError::TypeMismatch {
-                expected: "Структура или ФиксированнаяСтруктура",
-                actual: crate::ops::type_name(heap, source),
-            })
+            return Err(fill_type_error(
+                &runtime.heap,
+                "Структура, ФиксированнаяСтруктура или СтрокаТаблицыЗначений",
+                source,
+            ))
         }
     };
-    for (key, value) in source_fields {
-        structure_set_field(heap, receiver_id, &key, value)?;
+
+    let receiver_names: Vec<String> = match receiver_kind {
+        FillReceiverKind::Structure => match runtime.heap.get(receiver_id)? {
+            HeapObject::Structure(fields) => {
+                fields.iter().map(|(name, _)| name.clone()).collect()
+            }
+            _ => return Err(RuntimeError::InvalidHandle),
+        },
+        FillReceiverKind::TableRow => crate::table::table_row_fields(runtime, receiver_id)?
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect(),
+    };
+
+    let requested = parse_optional_fill_list(runtime, property_list)?;
+    let exclusions = parse_optional_fill_list(runtime, exclusion_list)?;
+
+    if let Some(requested) = requested {
+        for requested_name in requested {
+            let receiver_name = receiver_names
+                .iter()
+                .find(|name| fill_names_equal(name, &requested_name))
+                .cloned()
+                .ok_or_else(|| missing_fill_property(&requested_name))?;
+            let value = source_fields
+                .iter()
+                .find(|(name, _)| fill_names_equal(name, &requested_name))
+                .map(|(_, value)| *value)
+                .ok_or_else(|| missing_fill_property(&requested_name))?;
+            assign_filled_property(runtime, receiver_id, receiver_kind, &receiver_name, value)?;
+        }
+        return Ok(());
+    }
+
+    let exclusions = exclusions.unwrap_or_default();
+    for (source_name, value) in source_fields {
+        if exclusions
+            .iter()
+            .any(|excluded| fill_names_equal(excluded, &source_name))
+        {
+            continue;
+        }
+        let Some(receiver_name) = receiver_names
+            .iter()
+            .find(|name| fill_names_equal(name, &source_name))
+        else {
+            continue;
+        };
+        assign_filled_property(
+            runtime,
+            receiver_id,
+            receiver_kind,
+            receiver_name,
+            value,
+        )?;
     }
     Ok(())
 }
@@ -1105,6 +1250,22 @@ fn parse_sort_direction(heap: &Heap, value: Value) -> Result<bool, RuntimeError>
             }
         }
         ValueTag::Undefined | ValueTag::Omitted => Ok(false),
+        ValueTag::Obj => {
+            let id = value.as_obj().ok_or_else(invalid_argument_type_error)?;
+            match heap.get(id)? {
+                HeapObject::EnumValue {
+                    enum_name,
+                    value_name,
+                } if enum_name.to_lowercase() == "направлениесортировки" => {
+                    match value_name.to_lowercase().as_str() {
+                        "возр" => Ok(false),
+                        "убыв" => Ok(true),
+                        _ => Err(invalid_argument_value_error(0)),
+                    }
+                }
+                _ => Err(invalid_argument_type_error()),
+            }
+        }
         _ => Err(invalid_argument_type_error()),
     }
 }

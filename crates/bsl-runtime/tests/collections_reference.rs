@@ -1347,9 +1347,15 @@ fn fill_properties_copies_structure_and_fixed_structure_fields() {
         builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, source).unwrap(),
         Value::undefined()
     );
-    assert_eq!(count(&mut rt, receiver), 3);
+    assert_eq!(count(&mut rt, receiver), 2);
     assert_eq!(rt.member_get(receiver, "Тест1").unwrap(), Value::int(2));
-    assert_eq!(rt.member_get(receiver, "Новое").unwrap(), Value::int(3));
+    assert!(
+        matches!(
+            rt.member_get(receiver, "Новое"),
+            Err(RuntimeError::UnknownMember(_))
+        ),
+        "source-only property must not be added to receiver"
+    );
     assert_eq!(
         rt.member_get(receiver, "ТолькоПриёмник").unwrap(),
         Value::int(9)
@@ -1366,23 +1372,26 @@ fn fill_properties_copies_structure_and_fixed_structure_fields() {
     )
     .unwrap();
     builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver_fixed, fixed_source).unwrap();
-    assert_eq!(count(&mut rt, receiver_fixed), 3);
+    assert_eq!(count(&mut rt, receiver_fixed), 1);
     assert_eq!(
         txt!(rt, rt.member_get(receiver_fixed, "тест1").unwrap()),
         "тест"
     );
-    assert_eq!(
-        rt.member_get(receiver_fixed, "тест2").unwrap(),
-        Value::bool(true)
+    assert!(
+        matches!(
+            rt.member_get(receiver_fixed, "тест2"),
+            Err(RuntimeError::UnknownMember(_))
+        ),
+        "source-only property тест2 must not be added"
     );
-    assert!(call!(rt, receiver_fixed, "Свойство", s(&mut rt, "тест3"))
+    assert!(!call!(rt, receiver_fixed, "Свойство", s(&mut rt, "тест3"))
         .unwrap()
         .as_bool()
         .unwrap());
-    assert_eq!(
-        rt.member_get(receiver_fixed, "тест3").unwrap(),
-        Value::undefined()
-    );
+    assert!(matches!(
+        rt.member_get(receiver_fixed, "тест3"),
+        Err(RuntimeError::UnknownMember(_))
+    ));
 
     // Builtin dereferences refs; case-insensitive builtin name.
     let receiver2 = new_obj!(rt, "Структура", ).unwrap();
@@ -1395,8 +1404,11 @@ fn fill_properties_copies_structure_and_fixed_structure_fields() {
         source_ref
     )
     .unwrap();
-    assert_eq!(count(&mut rt, receiver2), 2);
-    assert_eq!(rt.member_get(receiver2, "Тест1").unwrap(), Value::int(2));
+    assert_eq!(count(&mut rt, receiver2), 0);
+    assert!(matches!(
+        rt.member_get(receiver2, "Тест1"),
+        Err(RuntimeError::UnknownMember(_))
+    ));
 
     // Non-structure receiver/source are rejected.
     let array = rt.alloc_array(vec![]);

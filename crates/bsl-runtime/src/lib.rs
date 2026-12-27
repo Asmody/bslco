@@ -20,6 +20,7 @@ pub mod test_host;
 pub mod text_document;
 pub mod tree;
 pub mod value;
+pub mod xml;
 
 pub use aot::{
     bsl_rt_internal_error, bsl_rt_output_capture, AotFrame, AotRuntime, ModuleState,
