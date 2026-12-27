@@ -178,6 +178,7 @@ fn collect_exports(
                 name: p.name.name.clone(),
                 by_value: p.by_value,
                 optional: p.default.is_some(),
+                variadic: false,
             })
             .collect();
         let kind = match method.kind {

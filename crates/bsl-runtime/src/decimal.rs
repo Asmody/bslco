@@ -1,7 +1,7 @@
 use crate::error::RuntimeError;
 use std::cmp::Ordering;
 
-const MAX_SCALE: u8 = 28;
+pub(crate) const MAX_SCALE: u8 = 28;
 const DIV_SCALE: u8 = 12;
 
 /// Minimal fixed-point decimal: `mantissa / 10^scale`, always stored in

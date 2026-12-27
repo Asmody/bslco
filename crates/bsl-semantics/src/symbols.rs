@@ -15,19 +15,36 @@ pub struct ParamInfo {
     pub name: String,
     pub by_value: bool,
     pub optional: bool,
+    pub variadic: bool,
 }
 
 impl ParamInfo {
     pub fn required(name: &str) -> Self {
-        Self { name: name.to_string(), by_value: false, optional: false }
+        Self {
+            name: name.to_string(),
+            by_value: false,
+            optional: false,
+            variadic: false,
+        }
     }
 
     pub fn optional(name: &str) -> Self {
-        Self { name: name.to_string(), by_value: false, optional: true }
+        Self {
+            name: name.to_string(),
+            by_value: false,
+            optional: true,
+            variadic: false,
+        }
     }
 
     pub fn by_value(mut self) -> Self {
         self.by_value = true;
+        self
+    }
+
+    /// Marks a trailing parameter as accepting any number of extra arguments.
+    pub fn variadic(mut self) -> Self {
+        self.variadic = true;
         self
     }
 }

@@ -1196,6 +1196,9 @@ impl Runtime {
         if let Some(result) = crate::strings::call_builtin(self, name, &args) {
             return result;
         }
+        if let Some(result) = crate::math::call_builtin(self, name, &args) {
+            return result;
+        }
         if let Some(result) = crate::json::call_builtin(self, name, &args) {
             return result;
         }
@@ -1357,7 +1360,7 @@ impl Runtime {
                     Some(value) => ops::index_to_i64(&self.heap, value)?,
                 };
                 if position < 1 || position as usize > units.len() {
-                    return Ok(Value::int(0));
+                    return Ok(Value::int(-1));
                 }
                 let index = position as usize - 1;
                 let unit = units[index];

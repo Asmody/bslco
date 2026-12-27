@@ -18,6 +18,9 @@ pub(crate) fn call_builtin(
         "стршаблон" => template(rt, args, name),
         "стрсоединить" => join(rt, args, name),
         "стрнайти" | "найти" => find(rt, args, name),
+        "стрчисловхождений" | "stroccurrencecount" => count_occurrences(rt, args, name),
+        "стрчислострок" | "strlinecount" => line_count(rt, args, name),
+        "стрполучитьстроку" | "strgetline" => get_line(rt, args, name),
         "сред" => substring(rt, args, name),
         "лев" | "left" => left(rt, args, name),
         "прав" | "right" => right(rt, args, name),
@@ -60,6 +63,24 @@ fn integer_arg(heap: &Heap, value: Value, label: &str) -> Result<i64, RuntimeErr
     }
 }
 
+fn numeric_integer_arg(heap: &Heap, value: Value, label: &str) -> Result<i64, RuntimeError> {
+    match value.tag() {
+        ValueTag::Int => Ok(value.as_int().unwrap_or(0)),
+        ValueTag::Decimal => {
+            ops::index_to_i64(heap, value).map_err(|_| {
+                RuntimeError::Bsl(format!(
+                    "{INVALID_PARAMETER}: {label} должно быть целым числом, получено {}",
+                    ops::type_name(heap, value)
+                ))
+            })
+        }
+        _ => Err(RuntimeError::Bsl(format!(
+            "{INVALID_PARAMETER}: {label} должно быть целым числом, получено {}",
+            ops::type_name(heap, value)
+        ))),
+    }
+}
+
 /// Reads a string argument as UTF-16 units. Missing values (`Undefined`,
 /// `Omitted` and `Null`) are treated as the empty string.
 fn units_or_empty(heap: &Heap, value: Value) -> Result<Vec<u16>, RuntimeError> {
@@ -84,7 +105,7 @@ fn optional_integer(
         Some(value) if matches!(value.tag(), ValueTag::Omitted | ValueTag::Undefined) => {
             Ok(default)
         }
-        Some(value) => integer_arg(heap, *value, label),
+        Some(value) => numeric_integer_arg(heap, *value, label),
     }
 }
 
@@ -317,10 +338,28 @@ fn join(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeEr
     Ok(rt.alloc_string_utf16(output))
 }
 
+/// Search arguments accept strings and omitted values; numeric values are
+/// coerced to their canonical string representation (numbers are valid
+/// substring/search arguments in the reference implementation).
+fn search_units(heap: &Heap, value: Value) -> Result<Vec<u16>, RuntimeError> {
+    match value.tag() {
+        ValueTag::Str => Ok(ops::string_units(heap, value)?.to_vec()),
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => Ok(Vec::new()),
+        ValueTag::Int | ValueTag::Decimal => {
+            let text = ops::value_to_string(heap, value)?;
+            Ok(crate::encode_utf16(&text))
+        }
+        _ => Err(RuntimeError::TypeMismatch {
+            expected: "Строка",
+            actual: ops::type_name(heap, value),
+        }),
+    }
+}
+
 fn find(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
     expect_args(name, args, 2, 5)?;
-    let haystack = units_or_empty(&rt.heap, args[0])?;
-    let needle = units_or_empty(&rt.heap, args[1])?;
+    let haystack = search_units(&rt.heap, args[0])?;
+    let needle = search_units(&rt.heap, args[1])?;
     let direction = optional_integer(&rt.heap, args.get(2), "направление поиска", 0)?;
     if direction != 0 && direction != 1 {
         return Err(RuntimeError::Bsl(format!(
@@ -405,6 +444,77 @@ fn find(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeEr
     Ok(Value::int(0))
 }
 
+fn count_occurrences(
+    rt: &mut Runtime,
+    args: &[Value],
+    name: &str,
+) -> Result<Value, RuntimeError> {
+    expect_args(name, args, 2, 2)?;
+    let source = units_or_empty(&rt.heap, args[0])?;
+    let needle = units_or_empty(&rt.heap, args[1])?;
+    if needle.is_empty() || needle.len() > source.len() {
+        return Ok(Value::int(0));
+    }
+    let mut count = 0i64;
+    let mut index = 0usize;
+    while index + needle.len() <= source.len() {
+        if source[index..index + needle.len()] == needle[..] {
+            count += 1;
+            index += needle.len();
+        } else {
+            index += 1;
+        }
+    }
+    Ok(Value::int(count))
+}
+
+fn line_ranges(units: &[u16]) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut start = 0usize;
+    let mut index = 0usize;
+    while index < units.len() {
+        let unit = units[index];
+        if unit == 0x0D {
+            ranges.push((start, index));
+            index += 1;
+            if index < units.len() && units[index] == 0x0A {
+                index += 1;
+            }
+            start = index;
+        } else if unit == 0x0A {
+            ranges.push((start, index));
+            index += 1;
+            start = index;
+        } else {
+            index += 1;
+        }
+    }
+    ranges.push((start, units.len()));
+    ranges
+}
+
+fn line_count(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
+    expect_args(name, args, 1, 1)?;
+    let units = units_or_empty(&rt.heap, args[0])?;
+    Ok(Value::int(line_ranges(&units).len() as i64))
+}
+
+fn get_line(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
+    expect_args(name, args, 2, 2)?;
+    let units = units_or_empty(&rt.heap, args[0])?;
+    let line_number = numeric_integer_arg(&rt.heap, args[1], "номер строки")?;
+    if line_number < 1 {
+        return Ok(rt.alloc_string_utf16(Vec::new()));
+    }
+    let index = usize::try_from(line_number - 1).unwrap_or(usize::MAX);
+    let ranges = line_ranges(&units);
+    let text = ranges
+        .get(index)
+        .map(|&(start, end)| units[start..end].to_vec())
+        .unwrap_or_default();
+    Ok(rt.alloc_string_utf16(text))
+}
+
 fn substring(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
     expect_args(name, args, 3, 3)?;
     let source = units_or_empty(&rt.heap, args[0])?;
@@ -463,13 +573,19 @@ fn symbol(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, Runtime
     expect_args(name, args, 1, 1)?;
     let code = match args[0].tag() {
         ValueTag::Int => args[0].as_int().unwrap_or(0),
-        ValueTag::Decimal => ops::decimal_from_value(&rt.heap, args[0])?
-            .to_i64_exact()
-            .ok_or_else(|| {
-                RuntimeError::Bsl(format!(
+        ValueTag::Decimal => {
+            let decimal = ops::decimal_from_value(&rt.heap, args[0])?;
+            if decimal.scale() != 0 {
+                return Err(RuntimeError::Bsl(format!(
                     "{INVALID_PARAMETER}: код символа должен быть целым числом"
-                ))
-            })?,
+                )));
+            }
+            let mantissa = decimal.mantissa();
+            if !(0..=0xFFFF_i128).contains(&mantissa) {
+                return Ok(rt.alloc_string_utf16(Vec::new()));
+            }
+            mantissa as i64
+        }
         _ => {
             return Err(RuntimeError::TypeMismatch {
                 expected: "Число",
@@ -477,22 +593,10 @@ fn symbol(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, Runtime
             })
         }
     };
-    if code < 0 || code > 0x10FFFF {
-        return Err(RuntimeError::Bsl(format!(
-            "{INVALID_PARAMETER}: недопустимый код символа {code}"
-        )));
+    if code < 0 || code > 0xFFFF {
+        return Ok(rt.alloc_string_utf16(Vec::new()));
     }
-    let units = if code <= 0xFFFF {
-        vec![code as u16]
-    } else {
-        let character = char::from_u32(code as u32).ok_or_else(|| {
-            RuntimeError::Bsl(format!(
-                "{INVALID_PARAMETER}: недопустимый код символа {code}"
-            ))
-        })?;
-        character.encode_utf16(&mut [0u16; 2]).to_vec()
-    };
-    Ok(rt.alloc_string_utf16(units))
+    Ok(rt.alloc_string_utf16(vec![code as u16]))
 }
 
 fn replace_all(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {

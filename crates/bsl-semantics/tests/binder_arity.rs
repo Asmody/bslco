@@ -1,4 +1,6 @@
-use bsl_semantics::{bind_module, BindResult, ContextRegistry, HirCallTarget, HirExpr, HirStmt};
+use bsl_semantics::{
+    bind_module, BindResult, ContextRegistry, HirCallTarget, HirExpr, HirStmt, ParamInfo,
+};
 use bsl_syntax::{parse_module, SourceId, SourceText};
 
 fn bind(src: &str) -> BindResult {
@@ -119,4 +121,32 @@ fn all_optional_params_allow_empty_and_omitted_calls() {
         HirStmt::Expr { expr: HirExpr::Call { args, .. }, .. } => assert!(args.is_empty()),
         other => panic!("unexpected stmt: {other:?}"),
     }
+}
+
+#[test]
+fn variadic_global_function_accepts_extra_arguments() {
+    let mut registry = ContextRegistry::new();
+    registry.register_global_function(
+        "Мин",
+        &[],
+        vec![ParamInfo::required("Значение").by_value().variadic()],
+        true,
+    );
+
+    let text = SourceText::new(SourceId(0), "t.os", "Процедура Тест()\n    Мин(3, 1, 2, 5, 4);\nКонецПроцедуры");
+    let parsed = parse_module(&text);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let ok = bind_module(&parsed.module, &registry);
+    assert!(ok.diagnostics.is_empty(), "{:?}", ok.diagnostics);
+
+    let text = SourceText::new(SourceId(0), "t.os", "Процедура Тест()\n    Мин();\nКонецПроцедуры");
+    let parsed = parse_module(&text);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let bad = bind_module(&parsed.module, &registry);
+    assert_eq!(
+        error_codes(&bad),
+        vec!["sem.wrong_arg_count"],
+        "{:?}",
+        bad.diagnostics
+    );
 }

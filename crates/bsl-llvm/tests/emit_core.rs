@@ -68,6 +68,7 @@ fn test_exports(module: &HirModule) -> ModuleExports {
                 name: param.name.clone(),
                 by_value: param.by_value,
                 optional: param.default.is_some(),
+                variadic: false,
             })
             .collect();
         exports.push(ExportInfo {

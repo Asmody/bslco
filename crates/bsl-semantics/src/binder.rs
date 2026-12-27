@@ -175,6 +175,7 @@ impl<'a> Binder<'a> {
                     name: param.name.name.clone(),
                     by_value: param.by_value,
                     optional,
+                    variadic: false,
                 });
             }
 
@@ -673,14 +674,20 @@ impl<'a> Binder<'a> {
             .rposition(|p| !p.optional)
             .map(|i| i + 1)
             .unwrap_or(0);
-        let max = params.len();
+        let variadic = params.last().map(|p| p.variadic).unwrap_or(false);
+        let max = if variadic { usize::MAX } else { params.len() };
         if argc < min || argc > max {
+            let expected = if variadic {
+                format!("не менее {min}")
+            } else {
+                format!("от {min} до {max}")
+            };
             self.diag(
                 span,
                 "sem.wrong_arg_count",
                 format!(
-                    "Неверное число аргументов вызова '{}': передано {}, ожидается от {} до {}",
-                    name, argc, min, max
+                    "Неверное число аргументов вызова '{}': передано {}, ожидается {}",
+                    name, argc, expected
                 ),
             );
         }

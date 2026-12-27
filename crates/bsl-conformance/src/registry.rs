@@ -158,5 +158,33 @@ pub fn standard_registry() -> ContextRegistry {
     register("Base64Строка", &["Base64String"], 1, 0);
     register("Base64Значение", &["Base64Value"], 1, 0);
 
+    register("СтрЧислоВхождений", &["StrOccurrenceCount"], 2, 0);
+    register("СтрЧислоСтрок", &["StrLineCount"], 1, 0);
+    register("СтрПолучитьСтроку", &["StrGetLine"], 2, 0);
+
+    register("Окр", &["Round"], 1, 2);
+    register("Log", &[], 1, 0);
+    register("Log10", &[], 1, 0);
+    register("Sin", &[], 1, 0);
+    register("Cos", &[], 1, 0);
+    register("Tan", &[], 1, 0);
+    register("ASin", &[], 1, 0);
+    register("ACos", &[], 1, 0);
+    register("ATan", &[], 1, 0);
+    register("Exp", &[], 1, 0);
+    register("Pow", &[], 2, 0);
+    registry.register_global_function(
+        "Мин",
+        &["Min"],
+        vec![ParamInfo::required("Аргумент1").by_value().variadic()],
+        true,
+    );
+    registry.register_global_function(
+        "Макс",
+        &["Max"],
+        vec![ParamInfo::required("Аргумент1").by_value().variadic()],
+        true,
+    );
+
     registry
 }

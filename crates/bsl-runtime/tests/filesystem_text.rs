@@ -304,7 +304,10 @@ fn symbol_right_and_value_filled_builtins() {
     assert_eq!(text_of(&rt, nul), "\0");
     let letter = rt.call_builtin("Символ", &[Value::int(65)]).unwrap();
     assert_eq!(text_of(&rt, letter), "A");
-    assert!(rt.call_builtin("Символ", &[Value::int(-1)]).is_err());
+    let empty = rt.call_builtin("Символ", &[Value::int(-1)]).unwrap();
+    assert_eq!(text_of(&rt, empty), "");
+    let out_of_bmp = rt.call_builtin("Символ", &[Value::int(65859)]).unwrap();
+    assert_eq!(text_of(&rt, out_of_bmp), "");
     assert!(rt.call_builtin("Символ", &[]).is_err());
 
     let privet = s(&mut rt, "Привет");
