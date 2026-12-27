@@ -29,7 +29,8 @@ struct DateParts {
 }
 
 impl DateParts {
-    fn from_seconds(seconds: i64) -> DateParts {
+    fn from_ticks(ticks: i64) -> DateParts {
+        let seconds = ticks.div_euclid(crate::datetime::TICKS_PER_SECOND);
         let days = seconds.div_euclid(86_400);
         let seconds_of_day = seconds.rem_euclid(86_400);
         let (year, month, day) = ops::civil_from_days(days);
@@ -519,7 +520,7 @@ fn date_parts(value: Value) -> Option<DateParts> {
     match value.tag() {
         ValueTag::EmptyDate => None,
         ValueTag::Date => {
-            let parts = DateParts::from_seconds(value.as_date()?);
+            let parts = DateParts::from_ticks(value.as_date_ticks()?);
             if parts.is_empty_date() {
                 None
             } else {

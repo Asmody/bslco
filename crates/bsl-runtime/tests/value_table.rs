@@ -664,6 +664,42 @@ fn find_and_find_rows_strict_typed() {
 }
 
 #[test]
+fn sort_distinguishes_fractional_dates_by_ticks() {
+    let mut rt = Runtime::new();
+    let table = new_table(&mut rt);
+    add_column(&mut rt, table, "Д");
+    let base_args = [
+        Value::int(2026),
+        Value::int(2),
+        Value::int(1),
+        Value::int(15),
+        Value::int(30),
+        Value::int(45),
+    ];
+    let base = rt.call_builtin("Дата", &base_args).unwrap();
+    let delta = rt.alloc_decimal(Decimal::parse("0.001").unwrap());
+    let fractional = rt.binary(BinOp::Add, base, delta).unwrap();
+    let delta2 = rt.alloc_decimal(Decimal::parse("0.002").unwrap());
+    let after = rt.binary(BinOp::Add, base, delta2).unwrap();
+
+    for value in [after, fractional, base] {
+        let row = add_row(&mut rt, table);
+        set_cell(&mut rt, row, "Д", value);
+    }
+    call_s(&mut rt, table, "Сортировать", "Д");
+    let mut sorted = Vec::new();
+    for index in 0..3 {
+        let row = row_at(&mut rt, table, index);
+        sorted.push(cell(&mut rt, row, "Д"));
+    }
+    assert!(values_equal(&rt.heap, sorted[0], base).unwrap());
+    assert!(values_equal(&rt.heap, sorted[1], fractional).unwrap());
+    assert!(values_equal(&rt.heap, sorted[2], after).unwrap());
+    assert!(!values_equal(&rt.heap, sorted[0], sorted[1]).unwrap());
+    assert!(!values_equal(&rt.heap, sorted[1], sorted[2]).unwrap());
+}
+
+#[test]
 fn sort_by_columns_directions_and_mixed_types() {
     let mut rt = Runtime::new();
     let table = new_table(&mut rt);

@@ -325,6 +325,8 @@ impl Runtime {
         let stream_position =
             self.alloc_enum_type("ПозицияВПотоке", &["Начало", "Конец", "Текущая"]);
         self.set_named_global("ПозицияВПотоке", stream_position);
+        let date_format = self.alloc_enum_type("ФорматДатыJSON", &["ISO"]);
+        self.set_named_global("ФорматДатыJSON", date_format);
     }
 
     pub fn host_roots(&self) -> Vec<Value> {
@@ -429,6 +431,13 @@ impl Runtime {
             }
             ObjectKind::JsonReader => {
                 if crate::json::is_reader_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::JsonWriter => {
+                if crate::json::is_writer_method(name) {
                     Ok(self.make_bound_method(object, name))
                 } else {
                     Err(RuntimeError::UnknownMember(name.to_string()))
@@ -758,6 +767,7 @@ impl Runtime {
             | ObjectKind::Map
             | ObjectKind::FixedMap
             | ObjectKind::JsonReader
+            | ObjectKind::JsonWriter
             | ObjectKind::Other => Err(RuntimeError::TypeMismatch {
                 expected: "Структура",
                 actual: ops::type_name(&self.heap, object),
@@ -844,6 +854,7 @@ impl Runtime {
                     | ObjectKind::DataWriter
                     | ObjectKind::File
                     | ObjectKind::JsonReader
+                    | ObjectKind::JsonWriter
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
                         Err(RuntimeError::TypeMismatch {
@@ -929,6 +940,7 @@ impl Runtime {
                     | ObjectKind::DataWriter
                     | ObjectKind::File
                     | ObjectKind::JsonReader
+                    | ObjectKind::JsonWriter
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
                         Err(RuntimeError::TypeMismatch {
@@ -977,6 +989,9 @@ impl Runtime {
             }
             ObjectKind::JsonReader => {
                 crate::json::call_reader_method(self, object_id, name, args)
+            }
+            ObjectKind::JsonWriter => {
+                crate::json::call_writer_method(self, object_id, name, args)
             }
             ObjectKind::ValueList => {
                 collections::call_value_list_method(self, object_id, name, args)
@@ -1265,12 +1280,27 @@ impl Runtime {
                         actual: args.len().to_string(),
                     });
                 }
-                let seconds = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|duration| duration.as_secs() as i64)
-                    .unwrap_or(0);
-                Ok(Value::date(seconds))
+                Ok(Value::date_ticks(crate::datetime::now_local_seconds_ticks()))
             }
+            "текущаяуниверсальнаядата" => {
+                if !args.is_empty() {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "0 аргументов",
+                        actual: args.len().to_string(),
+                    });
+                }
+                Ok(Value::date_ticks(crate::datetime::now_utc_seconds_ticks()))
+            }
+            "местноевремя" => self.builtin_timezone_conversion(name, &args, true),
+            "универсальноевремя" => self.builtin_timezone_conversion(name, &args, false),
+            "год" => self.builtin_date_component(name, &args, 0),
+            "месяц" => self.builtin_date_component(name, &args, 1),
+            "день" => self.builtin_date_component(name, &args, 2),
+            "час" => self.builtin_date_component(name, &args, 3),
+            "минута" => self.builtin_date_component(name, &args, 4),
+            "секунда" => self.builtin_date_component(name, &args, 5),
+            "цел" => self.builtin_ceil(name, &args),
+            "xmlстрока" => self.builtin_xml_string(name, &args),
             "дата" | "date" => self.builtin_date(name, &args),
             "текущийкаталог" => {
                 if !args.is_empty() {
@@ -1570,6 +1600,142 @@ impl Runtime {
         }
     }
 
+    fn builtin_timezone_conversion(
+        &self,
+        name: &str,
+        args: &[Value],
+        to_local: bool,
+    ) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 1 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "1 аргумент",
+                actual: args.len().to_string(),
+            });
+        }
+        match args[0].tag() {
+            ValueTag::Date => {
+                let ticks = args[0].as_date_ticks().ok_or(RuntimeError::InvalidHandle)?;
+                let converted = if to_local {
+                    crate::datetime::local_from_utc_ticks(ticks)
+                } else {
+                    crate::datetime::utc_from_local_ticks(ticks)
+                };
+                Ok(Value::date_ticks(converted))
+            }
+            ValueTag::EmptyDate => Ok(Value::empty_date()),
+            _ => Err(RuntimeError::TypeMismatch {
+                expected: "Дата",
+                actual: ops::type_name(&self.heap, args[0]),
+            }),
+        }
+    }
+
+    fn builtin_date_component(
+        &self,
+        name: &str,
+        args: &[Value],
+        component: usize,
+    ) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 1 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "1 аргумент",
+                actual: args.len().to_string(),
+            });
+        }
+        let parts = match args[0].tag() {
+            ValueTag::Date => {
+                let ticks = args[0].as_date_ticks().ok_or(RuntimeError::InvalidHandle)?;
+                crate::datetime::ticks_to_parts(ticks)
+            }
+            ValueTag::EmptyDate => crate::datetime::DateTimeParts {
+                year: 1,
+                month: 1,
+                day: 1,
+                hour: 0,
+                minute: 0,
+                second: 0,
+            },
+            _ => {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "Дата",
+                    actual: ops::type_name(&self.heap, args[0]),
+                })
+            }
+        };
+        let value = match component {
+            0 => parts.year,
+            1 => parts.month,
+            2 => parts.day,
+            3 => parts.hour,
+            4 => parts.minute,
+            _ => parts.second,
+        };
+        Ok(Value::int(value))
+    }
+
+    fn builtin_ceil(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 1 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "1 аргумент",
+                actual: args.len().to_string(),
+            });
+        }
+        match args[0].tag() {
+            ValueTag::Int => Ok(args[0]),
+            ValueTag::Decimal => {
+                let decimal = ops::decimal_from_value(&self.heap, args[0])?;
+                let scale = u32::from(decimal.scale());
+                let truncated = if scale == 0 {
+                    decimal.mantissa()
+                } else {
+                    decimal.mantissa() / 10i128.pow(scale)
+                };
+                if let Ok(value) = i64::try_from(truncated) {
+                    Ok(Value::int(value))
+                } else {
+                    Ok(self.alloc_decimal(Decimal::from_parts(truncated, 0)?))
+                }
+            }
+            _ => Err(RuntimeError::TypeMismatch {
+                expected: "Число",
+                actual: ops::type_name(&self.heap, args[0]),
+            }),
+        }
+    }
+
+    fn builtin_xml_string(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        let arg = single_builtin_arg(name, args)?;
+        let text = match arg.tag() {
+            ValueTag::Date => {
+                let ticks = arg.as_date_ticks().ok_or(RuntimeError::InvalidHandle)?;
+                crate::datetime::format_iso_naive(ticks)
+            }
+            ValueTag::EmptyDate => {
+                crate::datetime::format_iso_naive(crate::datetime::year_one_ticks())
+            }
+            _ => {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "Дата",
+                    actual: ops::type_name(&self.heap, arg),
+                })
+            }
+        };
+        Ok(self.alloc_string(&text))
+    }
+
     fn builtin_path_kind(
         &mut self,
         name: &str,
@@ -1614,7 +1780,11 @@ impl Runtime {
                 let text = ops::decode_string(&self.heap, value)?;
                 Ok(!text.trim().is_empty())
             }
-            ValueTag::Date | ValueTag::Ref => Ok(true),
+            ValueTag::Date => {
+                let ticks = value.as_date_ticks().ok_or(RuntimeError::InvalidHandle)?;
+                Ok(!crate::datetime::is_year_one_date_ticks(ticks))
+            }
+            ValueTag::Ref => Ok(true),
             ValueTag::Obj => {
                 let id = value.as_obj().ok_or(RuntimeError::InvalidHandle)?;
                 match self.heap.get(id)? {
@@ -2275,6 +2445,7 @@ impl Runtime {
                         | ObjectKind::Map
                         | ObjectKind::FixedMap
                         | ObjectKind::JsonReader
+                        | ObjectKind::JsonWriter
                         | ObjectKind::Other => {
                             Err(RuntimeError::UnknownMember(name.clone()))
                         }
@@ -2360,6 +2531,7 @@ impl Runtime {
                         | ObjectKind::DataWriter
                         | ObjectKind::File
                         | ObjectKind::JsonReader
+                        | ObjectKind::JsonWriter
                         | ObjectKind::Host(_)
                         | ObjectKind::Other => {
                             Err(RuntimeError::TypeMismatch {
@@ -2438,6 +2610,7 @@ impl Runtime {
             "фиксированноесоответствие" | "fixedmap" => self.new_fixed_map_object(&args),
             "уникальныйидентификатор" | "uuid" => Ok(self.new_uuid()),
             "чтениеjson" | "jsonreader" => Ok(crate::json::new_reader(self)),
+            "записьjson" | "jsonwriter" => crate::json::new_writer(self, &args),
             "списокзначений" | "valuelist" => {
                 collections::new_value_list_object(self, &args)
             }
@@ -2754,6 +2927,7 @@ impl Runtime {
                     | HeapObject::Script { .. }
                     | HeapObject::Uuid { .. }
                     | HeapObject::JsonReader { .. }
+                    | HeapObject::JsonWriter { .. }
                     | HeapObject::ValueListItem(_)
                     | HeapObject::TypeDescription(_)
                     | HeapObject::NumberQualifiers(_)
@@ -3473,13 +3647,13 @@ fn call_file_method(
         }
         "получитьвремясоздания" | "getcreationtime" => {
             match filesystem::created_time(&source) {
-                Some(seconds) => Ok(Value::date(seconds)),
+                Some(ticks) => Ok(Value::date_ticks(ticks)),
                 None => Ok(Value::undefined()),
             }
         }
         "получитьвремяизменения" | "getlastwritetime" => {
             match filesystem::modified_time(&source) {
-                Some(seconds) => Ok(Value::date(seconds)),
+                Some(ticks) => Ok(Value::date_ticks(ticks)),
                 None => Ok(Value::undefined()),
             }
         }
@@ -3496,6 +3670,7 @@ enum ObjectKind {
     Map,
     FixedMap,
     JsonReader,
+    JsonWriter,
     ValueList,
     ValueListItem,
     ValueTable,
@@ -3535,6 +3710,7 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::Map(_) => ObjectKind::Map,
         HeapObject::FixedMap(_) => ObjectKind::FixedMap,
         HeapObject::JsonReader { .. } => ObjectKind::JsonReader,
+        HeapObject::JsonWriter { .. } => ObjectKind::JsonWriter,
         HeapObject::ValueList(_) => ObjectKind::ValueList,
         HeapObject::ValueListItem(_) => ObjectKind::ValueListItem,
         HeapObject::ValueTable(_) => ObjectKind::ValueTable,

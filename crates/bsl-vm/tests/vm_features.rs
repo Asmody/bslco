@@ -727,6 +727,11 @@ fn date_literals_decode_lexer_accepted_forms() {
         let value = run_export(&files, "main", function, vec![]).unwrap();
         assert_eq!(value.tag(), ValueTag::Date, "{function}");
         assert_eq!(value.as_date(), Some(expected), "{function}");
+        assert_eq!(
+            value.as_date_ticks(),
+            Some(expected * bsl_runtime::datetime::TICKS_PER_SECOND),
+            "{function} stores tick payload"
+        );
     }
 
     for function in ["ДатаПустая", "ДатаПустаяКороткая"] {

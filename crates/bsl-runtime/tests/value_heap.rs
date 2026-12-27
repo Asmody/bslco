@@ -45,6 +45,18 @@ fn value_is_16_bytes_and_round_trips_all_tags() {
     assert_eq!(Value::date(1234567890).tag(), ValueTag::Date);
     assert_eq!(Value::date(1234567890).as_date(), Some(1234567890));
     assert_eq!(Value::date(-5).as_date(), Some(-5));
+    let ticks_per_second = bsl_runtime::datetime::TICKS_PER_SECOND;
+    assert_eq!(
+        Value::date(1234567890).as_date_ticks(),
+        Some(1234567890 * ticks_per_second)
+    );
+    let fractional = Value::date_ticks(1234567890 * ticks_per_second + 4321);
+    assert_eq!(fractional.as_date(), Some(1234567890));
+    assert_eq!(
+        fractional.as_date_ticks(),
+        Some(1234567890 * ticks_per_second + 4321)
+    );
+    assert_eq!(Value::empty_date().as_date_ticks(), None);
 
     let empty_date = Value::empty_date();
     assert_eq!(empty_date.tag(), ValueTag::EmptyDate);

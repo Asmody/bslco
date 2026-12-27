@@ -857,7 +857,7 @@ fn index_key(heap: &Heap, value: Value) -> Option<IndexKey> {
         }
         ValueTag::Int => Some(IndexKey::Int(value.as_int().unwrap_or(0))),
         ValueTag::Bool => Some(IndexKey::Bool(value.as_bool().unwrap_or(false))),
-        ValueTag::Date => Some(IndexKey::Date(value.as_date().unwrap_or(0))),
+        ValueTag::Date => Some(IndexKey::Date(value.as_date_ticks().unwrap_or(0))),
         _ => None,
     }
 }
@@ -1987,7 +1987,7 @@ pub(crate) fn table_sort_key(runtime: &Runtime, value: Value) -> SortKey {
             decimal_from_value(&runtime.heap, value).unwrap_or(Decimal::from_i64(0)),
         ),
         ValueTag::EmptyDate => SortKey::EmptyDate,
-        ValueTag::Date => SortKey::Date(value.as_date().unwrap_or(0)),
+        ValueTag::Date => SortKey::Date(value.as_date_ticks().unwrap_or(0)),
         ValueTag::Str => SortKey::Str(decode_string(&runtime.heap, value).unwrap_or_default()),
         ValueTag::Obj => {
             let is_type = value

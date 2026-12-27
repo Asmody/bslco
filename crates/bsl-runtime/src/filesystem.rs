@@ -239,19 +239,28 @@ fn system_time_to_seconds(time: std::time::SystemTime) -> Option<i64> {
     }
 }
 
+fn utc_seconds_to_local_ticks(seconds: i64) -> i64 {
+    let ticks = seconds.saturating_mul(crate::datetime::TICKS_PER_SECOND);
+    crate::datetime::local_from_utc_ticks(ticks)
+}
+
+/// Returns the file modification time as naive-local ticks so it aligns with
+/// `ТекущаяДата` and `МестноеВремя` conversions.
 pub(crate) fn modified_time(raw: &str) -> Option<i64> {
     let metadata = metadata_for(raw)?;
     let time = metadata.modified().ok()?;
-    system_time_to_seconds(time)
+    Some(utc_seconds_to_local_ticks(system_time_to_seconds(time)?))
 }
 
+/// Returns the file creation time as naive-local ticks so it aligns with
+/// `ТекущаяДата` and `МестноеВремя` conversions.
 pub(crate) fn created_time(raw: &str) -> Option<i64> {
     let metadata = metadata_for(raw)?;
     let time = metadata
         .created()
         .or_else(|_| metadata.modified())
         .ok()?;
-    system_time_to_seconds(time)
+    Some(utc_seconds_to_local_ticks(system_time_to_seconds(time)?))
 }
 
 pub(crate) const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];

@@ -2,6 +2,7 @@ pub mod aot;
 pub mod aot_test;
 pub mod bitwise;
 pub mod collections;
+pub mod datetime;
 pub mod decimal;
 pub mod error;
 pub mod filesystem;

@@ -2069,30 +2069,34 @@ fn coerce_date_value(
     value: Value,
     qualifiers: &DateQualifiersData,
 ) -> Result<Value, RuntimeError> {
-    let seconds = match value.tag() {
+    const TICKS_PER_SECOND: i64 = crate::datetime::TICKS_PER_SECOND;
+    const TICKS_PER_DAY: i64 = 86_400 * TICKS_PER_SECOND;
+    let ticks = match value.tag() {
         ValueTag::EmptyDate => return Ok(Value::empty_date()),
-        ValueTag::Date => value.as_date().ok_or(RuntimeError::InvalidHandle)?,
+        ValueTag::Date => value.as_date_ticks().ok_or(RuntimeError::InvalidHandle)?,
         ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => {
             return Ok(Value::empty_date())
         }
         ValueTag::Str => {
             let text = decode_string(&runtime.heap, value)?;
             match parse_date_text(&text) {
-                Some(seconds) => seconds,
+                Some(seconds) => seconds.saturating_mul(TICKS_PER_SECOND),
                 None => return Ok(Value::empty_date()),
             }
         }
         _ => return Ok(Value::empty_date()),
     };
     let adjusted = match qualifiers.mode {
-        DATE_PART_DATE => seconds.div_euclid(86_400) * 86_400,
+        DATE_PART_DATE => ticks.div_euclid(TICKS_PER_DAY) * TICKS_PER_DAY,
         DATE_PART_TIME => {
-            let time_of_day = seconds.rem_euclid(86_400);
-            days_from_civil(1, 1, 1) * 86_400 + time_of_day
+            let time_of_day = ticks.rem_euclid(TICKS_PER_DAY);
+            days_from_civil(1, 1, 1)
+                .saturating_mul(TICKS_PER_DAY)
+                .saturating_add(time_of_day)
         }
-        _ => seconds,
+        _ => ticks,
     };
-    Ok(Value::date(adjusted))
+    Ok(Value::date_ticks(adjusted))
 }
 
 fn coerce_to_target_type(
@@ -2325,12 +2329,12 @@ pub(crate) fn compare_sort_values(heap: &Heap, left: Value, right: Value) -> Ord
         4 => {
             let left_key = match left.tag() {
                 ValueTag::EmptyDate => (0u8, 0i64),
-                ValueTag::Date => (1u8, left.as_date().unwrap_or(0)),
+                ValueTag::Date => (1u8, left.as_date_ticks().unwrap_or(0)),
                 _ => (1, 0),
             };
             let right_key = match right.tag() {
                 ValueTag::EmptyDate => (0u8, 0i64),
-                ValueTag::Date => (1u8, right.as_date().unwrap_or(0)),
+                ValueTag::Date => (1u8, right.as_date_ticks().unwrap_or(0)),
                 _ => (1, 0),
             };
             left_key.cmp(&right_key)

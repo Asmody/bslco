@@ -720,7 +720,27 @@ fn file_object_time_metadata_updates_and_path_kind_globals() {
         .call_method(file, "ПолучитьВремяИзменения", &[])
         .expect("ПолучитьВремяИзменения");
     assert_eq!(modified.tag(), ValueTag::Date);
-    assert_eq!(modified.as_date(), Some(946_684_800));
+    let utc_date = rt
+        .call_builtin(
+            "Дата",
+            &[
+                Value::int(2000),
+                Value::int(1),
+                Value::int(1),
+                Value::int(0),
+                Value::int(0),
+                Value::int(0),
+            ],
+        )
+        .expect("Дата(2000,1,1)");
+    let expected_modified = rt
+        .call_builtin("МестноеВремя", &[utc_date])
+        .expect("МестноеВремя");
+    assert_eq!(
+        modified, expected_modified,
+        "metadata timestamps must match local-naive МестноеВремя conversion"
+    );
+    assert_eq!(modified.as_date(), expected_modified.as_date());
     let created = rt
         .call_method(file, "ПолучитьВремяСоздания", &[])
         .expect("ПолучитьВремяСоздания");
@@ -739,7 +759,7 @@ fn file_object_time_metadata_updates_and_path_kind_globals() {
         .call_method(file, "ПолучитьВремяИзменения", &[])
         .expect("ПолучитьВремяИзменения after write");
     assert!(
-        modified_after.as_date().unwrap() > 946_684_800,
+        modified_after.as_date().unwrap() > expected_modified.as_date().unwrap(),
         "modification time must update after write/open"
     );
     assert_eq!(

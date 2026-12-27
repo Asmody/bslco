@@ -74,8 +74,20 @@ pub enum ValueTag {
     Omitted = 10,
 }
 
+/// Date-time resolution shared by BSL date values: one tick is 0.0001 s, so a
+/// whole second is [`DATE_TICKS_PER_SECOND`] ticks.
+pub const DATE_TICKS_PER_SECOND: i64 = 10_000;
+
 /// ABI-shaped tagged value: exactly 16 bytes (`tag: u8`, padding, `payload: u64`).
 /// Heap references are stored only as [`ObjId`] handles.
+///
+/// `Date` payloads store signed epoch ticks at 0.0001-second resolution (see
+/// [`DATE_TICKS_PER_SECOND`]) rather than whole seconds. [`Value::date`]
+/// accepts whole seconds and clamps them to the representable whole-second
+/// range before converting to ticks so extreme inputs never overflow;
+/// [`Value::date_ticks`] stores an exact tick payload. [`Value::as_date`]
+/// returns the whole seconds via `ticks.div_euclid(DATE_TICKS_PER_SECOND)`,
+/// while [`Value::as_date_ticks`] exposes the exact tick payload.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Value {
@@ -111,8 +123,34 @@ impl Value {
         Self { tag: ValueTag::Str, payload: id.to_handle() }
     }
 
+    /// Creates a `Date` value from whole epoch seconds.
+    ///
+    /// Seconds are clamped to the representable whole-second tick range
+    /// (`i64::MIN / DATE_TICKS_PER_SECOND ..= i64::MAX / DATE_TICKS_PER_SECOND`)
+    /// before multiplying by [`DATE_TICKS_PER_SECOND`]; the bounds use
+    /// const-safe integer division so the multiplication itself cannot overflow.
     pub const fn date(seconds: i64) -> Self {
-        Self { tag: ValueTag::Date, payload: seconds as u64 }
+        let min_seconds = i64::MIN / DATE_TICKS_PER_SECOND;
+        let max_seconds = i64::MAX / DATE_TICKS_PER_SECOND;
+        let clamped = if seconds < min_seconds {
+            min_seconds
+        } else if seconds > max_seconds {
+            max_seconds
+        } else {
+            seconds
+        };
+        Self {
+            tag: ValueTag::Date,
+            payload: (clamped * DATE_TICKS_PER_SECOND) as u64,
+        }
+    }
+
+    /// Creates a `Date` value from an exact signed tick payload.
+    pub const fn date_ticks(ticks: i64) -> Self {
+        Self {
+            tag: ValueTag::Date,
+            payload: ticks as u64,
+        }
     }
 
     pub const fn empty_date() -> Self {
@@ -156,7 +194,17 @@ impl Value {
         }
     }
 
+    /// Returns whole seconds for a `Date` value, truncating fractional ticks
+    /// with Euclidean division so pre-epoch timestamps floor consistently.
     pub const fn as_date(self) -> Option<i64> {
+        match self.tag {
+            ValueTag::Date => Some((self.payload as i64).div_euclid(DATE_TICKS_PER_SECOND)),
+            _ => None,
+        }
+    }
+
+    /// Returns the exact tick payload of a `Date` value.
+    pub const fn as_date_ticks(self) -> Option<i64> {
         match self.tag {
             ValueTag::Date => Some(self.payload as i64),
             _ => None,
@@ -1057,8 +1105,16 @@ mod tests {
 
         for seconds in [0, 1, -5, i64::MIN, i64::MAX] {
             let value = Value::date(seconds);
+            let clamped = seconds.clamp(
+                i64::MIN / DATE_TICKS_PER_SECOND,
+                i64::MAX / DATE_TICKS_PER_SECOND,
+            );
             assert_eq!(value.tag(), ValueTag::Date);
-            assert_eq!(value.as_date(), Some(seconds));
+            assert_eq!(value.as_date(), Some(clamped));
+            assert_eq!(
+                value.as_date_ticks(),
+                Some(clamped * DATE_TICKS_PER_SECOND)
+            );
             assert_eq!(value.as_int(), None);
             assert_eq!(value.heap_obj(), None);
         }
@@ -1093,6 +1149,46 @@ mod tests {
         assert_eq!(copy, Value::obj(id));
         assert_ne!(Value::obj(id), Value::int(id.index as i64));
         assert_ne!(Value::int(1), Value::int(2));
+    }
+
+    #[test]
+    fn date_ticks_round_trip_and_clamp_without_overflow() {
+        assert_eq!(DATE_TICKS_PER_SECOND, 10_000);
+
+        let max_seconds = i64::MAX / DATE_TICKS_PER_SECOND;
+        let min_seconds = i64::MIN / DATE_TICKS_PER_SECOND;
+        assert_eq!(
+            Value::date(i64::MAX).as_date_ticks(),
+            Some(max_seconds * DATE_TICKS_PER_SECOND)
+        );
+        assert_eq!(
+            Value::date(i64::MIN).as_date_ticks(),
+            Some(min_seconds * DATE_TICKS_PER_SECOND)
+        );
+        assert_eq!(Value::date(max_seconds + 1).as_date(), Some(max_seconds));
+        assert_eq!(Value::date(min_seconds - 1).as_date(), Some(min_seconds));
+
+        for ticks in [
+            0,
+            1,
+            -1,
+            9_999,
+            -9_999,
+            10_000,
+            -10_000,
+            12_345,
+            -12_345,
+            i64::MIN,
+            i64::MAX,
+        ] {
+            let value = Value::date_ticks(ticks);
+            assert_eq!(value.tag(), ValueTag::Date);
+            assert_eq!(value.as_date_ticks(), Some(ticks));
+            assert_eq!(value.as_date(), Some(ticks.div_euclid(DATE_TICKS_PER_SECOND)));
+            assert_eq!(value.heap_obj(), None);
+        }
+        assert_eq!(Value::empty_date().as_date_ticks(), None);
+        assert_eq!(Value::int(1).as_date_ticks(), None);
     }
 
     #[test]

@@ -158,6 +158,30 @@ impl HostObject for UnitTestHost {
                     ));
                 }
             }
+            "проверитьвхождение" => {
+                let value = require_arg(name, args, 0)?;
+                let needle = require_arg(name, args, 1)?;
+                let found = contains(heap, value, needle)?;
+                self.bump_checks();
+                if !found {
+                    let comment = match args.get(2).copied() {
+                        Some(argument) => {
+                            value_to_string(heap, argument).unwrap_or_default()
+                        }
+                        None => String::new(),
+                    };
+                    let label = if comment.is_empty() {
+                        "Проверка вхождения".to_string()
+                    } else {
+                        comment
+                    };
+                    let value_text = value_to_string(heap, value)?;
+                    let needle_text = value_to_string(heap, needle)?;
+                    self.push_failure(format!(
+                        "{label}: ожидалось вхождение '{needle_text}' в '{value_text}'"
+                    ));
+                }
+            }
             "тестпройден" => {}
             "тестпровален" => {
                 let message = require_arg(name, args, 0)?;
@@ -615,6 +639,7 @@ fn canonical_type_label(name: &str) -> String {
             "УникальныйИдентификатор".to_string()
         }
         "jsonreader" | "чтениеjson" => "ЧтениеJSON".to_string(),
+        "jsonwriter" | "записьjson" => "ЗаписьJSON".to_string(),
         "textwriter" | "записьтекста" => "ЗаписьТекста".to_string(),
         "textreader" | "чтениетекста" => "ЧтениеТекста".to_string(),
         "memorystream" | "потоквпамяти" => "ПотокВПамяти".to_string(),
@@ -701,7 +726,7 @@ fn decimal_value(heap: &Heap, value: Value) -> Result<Option<Decimal>, RuntimeEr
 
 fn numeric_cmp(heap: &Heap, left: Value, right: Value) -> Result<Option<Ordering>, RuntimeError> {
     if left.tag() == ValueTag::Date && right.tag() == ValueTag::Date {
-        return Ok(match (left.as_date(), right.as_date()) {
+        return Ok(match (left.as_date_ticks(), right.as_date_ticks()) {
             (Some(left), Some(right)) => Some(left.cmp(&right)),
             _ => None,
         });

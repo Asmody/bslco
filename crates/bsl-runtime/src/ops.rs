@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 
+use crate::datetime;
 use crate::decimal::Decimal;
 use crate::error::RuntimeError;
 use crate::heap::{Heap, HeapObject};
@@ -150,6 +151,7 @@ pub(crate) fn canonical_type_name(name: &str) -> String {
         "script" | "сценарий" => "Сценарий".to_string(),
         "uuid" | "уникальныйидентификатор" => "УникальныйИдентификатор".to_string(),
         "jsonreader" | "чтениеjson" => "ЧтениеJSON".to_string(),
+        "jsonwriter" | "записьjson" => "ЗаписьJSON".to_string(),
         "valuelist" | "списокзначений" => "СписокЗначений".to_string(),
         "valuelistelement" | "valuelistitem" | "listitem" | "элементсписказначений" => {
             "ЭлементСпискаЗначений".to_string()
@@ -323,6 +325,7 @@ pub fn type_name(heap: &Heap, value: Value) -> String {
                 Ok(HeapObject::Script { .. }) => "Сценарий".to_string(),
                 Ok(HeapObject::Uuid { .. }) => "УникальныйИдентификатор".to_string(),
                 Ok(HeapObject::JsonReader { .. }) => "ЧтениеJSON".to_string(),
+                Ok(HeapObject::JsonWriter { .. }) => "ЗаписьJSON".to_string(),
                 Ok(HeapObject::ScriptInstance { type_name, .. }) => type_name.clone(),
                 Ok(HeapObject::ValueList(_)) => "СписокЗначений".to_string(),
                 Ok(HeapObject::ValueListItem(_)) => "ЭлементСпискаЗначений".to_string(),
@@ -390,8 +393,8 @@ fn value_to_string_at(
         ValueTag::Decimal => Ok(decimal_from_value(heap, value)?.to_string()),
         ValueTag::Str => decode_string(heap, value),
         ValueTag::Date => {
-            let seconds = value.as_date().ok_or(RuntimeError::InvalidHandle)?;
-            Ok(format_date(seconds))
+            let ticks = value.as_date_ticks().ok_or(RuntimeError::InvalidHandle)?;
+            Ok(datetime::format_naive_display(ticks))
         }
         ValueTag::EmptyDate => Ok(String::new()),
         ValueTag::Obj => {
@@ -410,6 +413,7 @@ fn value_to_string_at(
                 HeapObject::Script { .. } => Ok("Сценарий".to_string()),
                 HeapObject::Uuid { bytes } => Ok(format_uuid(bytes)),
                 HeapObject::JsonReader { .. } => Ok("ЧтениеJSON".to_string()),
+                HeapObject::JsonWriter { .. } => Ok("ЗаписьJSON".to_string()),
                 HeapObject::ScriptInstance { type_name, .. } => Ok(type_name.clone()),
                 HeapObject::ValueList(state) => value_list_to_string(heap, state, depth),
                 HeapObject::ValueListItem(item) => {
@@ -522,7 +526,7 @@ pub fn values_equal(heap: &Heap, a: Value, b: Value) -> Result<bool, RuntimeErro
             Ok(left.cmp(&right) == Ordering::Equal)
         }
         (ValueTag::Str, ValueTag::Str) => Ok(string_units(heap, a)? == string_units(heap, b)?),
-        (ValueTag::Date, ValueTag::Date) => Ok(a.as_date() == b.as_date()),
+        (ValueTag::Date, ValueTag::Date) => Ok(a.as_date_ticks() == b.as_date_ticks()),
         (ValueTag::Obj, ValueTag::Obj) => {
             let (Some(left_id), Some(right_id)) = (a.as_obj(), b.as_obj()) else {
                 return Ok(false);
@@ -586,18 +590,6 @@ pub fn to_bool(heap: &Heap, value: Value) -> Result<bool, RuntimeError> {
     }
 }
 
-fn format_date(seconds: i64) -> String {
-    let days = seconds.div_euclid(86_400);
-    let seconds_of_day = seconds.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    let hour = seconds_of_day / 3600;
-    let minute = (seconds_of_day % 3600) / 60;
-    let second = seconds_of_day % 60;
-    format!(
-        "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}"
-    )
-}
-
 fn format_uuid(bytes: &[u8; 16]) -> String {
     format!(
         "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
@@ -607,42 +599,15 @@ fn format_uuid(bytes: &[u8; 16]) -> String {
 }
 
 pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (if month <= 2 { year + 1 } else { year }, month, day)
+    datetime::civil_from_days(days)
 }
 
 pub(crate) fn days_in_month(year: i64, month: i64) -> i64 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 0,
-    }
+    datetime::days_in_month(year, month)
 }
 
 pub(crate) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = if year >= 0 { year } else { year - 399 } / 400;
-    let year_of_era = year - era * 400;
-    let month_prime = if month > 2 { month - 3 } else { month + 9 };
-    let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
-    let day_of_era =
-        year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
+    datetime::days_from_civil(year, month, day)
 }
 
 fn add_type_error(heap: &Heap, left: Value, right: Value) -> RuntimeError {
@@ -671,6 +636,11 @@ fn numeric_type_error(heap: &Heap, left: Value, right: Value) -> RuntimeError {
 }
 
 fn compare_values(heap: &Heap, left: Value, right: Value) -> Result<Ordering, RuntimeError> {
+    if left.tag() == ValueTag::Date && right.tag() == ValueTag::Date {
+        let left_ticks = left.as_date_ticks().unwrap_or(0);
+        let right_ticks = right.as_date_ticks().unwrap_or(0);
+        return Ok(left_ticks.cmp(&right_ticks));
+    }
     if is_numeric(left.tag()) && is_numeric(right.tag()) {
         if let (Some(l), Some(r)) = (left.as_int(), right.as_int()) {
             return Ok(l.cmp(&r));
@@ -696,20 +666,18 @@ fn compare_values(heap: &Heap, left: Value, right: Value) -> Result<Ordering, Ru
     })
 }
 
-fn date_delta(heap: &Heap, value: Value) -> Result<i64, RuntimeError> {
-    match value.tag() {
-        ValueTag::Int => Ok(value.as_int().unwrap_or(0)),
-        ValueTag::Decimal => decimal_from_value(heap, value)?
-            .to_i64_exact()
-            .ok_or_else(|| RuntimeError::TypeMismatch {
-                expected: "целое число",
-                actual: "Число".to_string(),
-            }),
-        _ => Err(RuntimeError::TypeMismatch {
-            expected: "Число",
-            actual: type_name(heap, value),
-        }),
-    }
+fn date_delta_ticks(heap: &Heap, value: Value) -> Result<i64, RuntimeError> {
+    let decimal = match value.tag() {
+        ValueTag::Int => Decimal::from_i64(value.as_int().unwrap_or(0)),
+        ValueTag::Decimal => decimal_from_value(heap, value)?,
+        _ => {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Число",
+                actual: type_name(heap, value),
+            })
+        }
+    };
+    Ok(datetime::decimal_seconds_to_ticks(&decimal))
 }
 
 impl Runtime {
@@ -798,15 +766,15 @@ impl Runtime {
 
     fn add_values(&mut self, left: Value, right: Value) -> Result<Value, RuntimeError> {
         if left.tag() == ValueTag::Date && is_numeric(right.tag()) {
-            if let Some(seconds) = left.as_date() {
-                let delta = date_delta(&self.heap, right)?;
-                return Ok(Value::date(seconds.saturating_add(delta)));
+            if let Some(ticks) = left.as_date_ticks() {
+                let delta = date_delta_ticks(&self.heap, right)?;
+                return Ok(Value::date_ticks(ticks.saturating_add(delta)));
             }
         }
         if right.tag() == ValueTag::Date && is_numeric(left.tag()) {
-            if let Some(seconds) = right.as_date() {
-                let delta = date_delta(&self.heap, left)?;
-                return Ok(Value::date(seconds.saturating_add(delta)));
+            if let Some(ticks) = right.as_date_ticks() {
+                let delta = date_delta_ticks(&self.heap, left)?;
+                return Ok(Value::date_ticks(ticks.saturating_add(delta)));
             }
         }
         if let (Some(l), Some(r)) = (left.as_int(), right.as_int()) {
@@ -840,14 +808,14 @@ impl Runtime {
 
     fn sub_values(&mut self, left: Value, right: Value) -> Result<Value, RuntimeError> {
         if left.tag() == ValueTag::Date && is_numeric(right.tag()) {
-            if let Some(seconds) = left.as_date() {
-                let delta = date_delta(&self.heap, right)?;
-                return Ok(Value::date(seconds.saturating_sub(delta)));
+            if let Some(ticks) = left.as_date_ticks() {
+                let delta = date_delta_ticks(&self.heap, right)?;
+                return Ok(Value::date_ticks(ticks.saturating_sub(delta)));
             }
         }
         if left.tag() == ValueTag::Date && right.tag() == ValueTag::Date {
-            if let (Some(l), Some(r)) = (left.as_date(), right.as_date()) {
-                return Ok(Value::int(l.saturating_sub(r)));
+            if let (Some(l), Some(r)) = (left.as_date_ticks(), right.as_date_ticks()) {
+                return Ok(datetime::date_diff_seconds(&mut self.heap, l, r));
             }
         }
         if let (Some(l), Some(r)) = (left.as_int(), right.as_int()) {

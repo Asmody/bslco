@@ -256,6 +256,7 @@ pub enum HeapObject {
     Script { source: String },
     Uuid { bytes: [u8; 16] },
     JsonReader { source: Vec<u16>, pos: usize, closed: bool },
+    JsonWriter { text: Vec<u16>, closed: bool },
     ScriptInstance {
         module: u32,
         type_name: String,
@@ -608,6 +609,7 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::Script { .. }
         | HeapObject::Uuid { .. }
         | HeapObject::JsonReader { .. }
+        | HeapObject::JsonWriter { .. }
         | HeapObject::NumberQualifiers(_)
         | HeapObject::StringQualifiers(_)
         | HeapObject::DateQualifiers(_)

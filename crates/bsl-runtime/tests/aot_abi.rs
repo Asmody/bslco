@@ -2054,3 +2054,89 @@ fn stale_exception_handle_description_falls_back_to_empty_string() {
     assert_eq!(aot(rt).exit_description().as_deref(), Some(""));
     free_rt(rt);
 }
+
+#[test]
+fn aot_date_ticks_json_writer_and_m3c_helpers() {
+    let rt = new_rt(0);
+    let mut out = Value::undefined();
+    let ticks_per_second = bsl_runtime::datetime::TICKS_PER_SECOND;
+
+    let date = const_date(rt, "'20240101120030'");
+    let base_seconds = 1_704_110_430i64;
+    assert_eq!(
+        date.as_date_ticks(),
+        Some(base_seconds * ticks_per_second)
+    );
+    let delta = const_number(rt, "0.00005");
+    let add = bsl_abi::AotBinaryOp::Add as u32;
+    let sub = bsl_abi::AotBinaryOp::Sub as u32;
+    let mut shifted = Value::undefined();
+    assert_eq!(bsl_binary(rt, add, &date, &delta, &mut shifted), STATUS_OK);
+    assert_eq!(
+        shifted.as_date_ticks(),
+        Some(base_seconds * ticks_per_second + 1)
+    );
+    let mut difference = Value::undefined();
+    assert_eq!(
+        bsl_binary(rt, sub, &shifted, &date, &mut difference),
+        STATUS_OK
+    );
+    assert_eq!(difference.tag(), ValueTag::Decimal);
+    assert_eq!(text(rt, difference), "0.0001");
+
+    assert_eq!(call_builtin(rt, "Год", &[date], &mut out), STATUS_OK);
+    assert_eq!(out, Value::int(2024));
+    let one_and_nine = const_number(rt, "1.9");
+    assert_eq!(
+        call_builtin(rt, "Цел", &[one_and_nine], &mut out),
+        STATUS_OK
+    );
+    assert_eq!(out, Value::int(1));
+    assert_eq!(
+        call_builtin(rt, "XMLСтрока", &[date], &mut out),
+        STATUS_OK
+    );
+    assert_eq!(text(rt, out), "2024-01-01T12:00:30");
+
+    let writer = new_object(rt, "ЗаписьJSON", &[]);
+    let open = bound_method(rt, writer, "УстановитьСтроку");
+    assert_eq!(
+        bsl_call_dynamic(rt, &open, std::ptr::null(), 0, &mut out),
+        STATUS_OK
+    );
+    assert_eq!(
+        call_builtin(rt, "ЗаписатьJSON", &[writer, date], &mut out),
+        STATUS_OK
+    );
+    let close = bound_method(rt, writer, "Закрыть");
+    assert_eq!(
+        bsl_call_dynamic(rt, &close, std::ptr::null(), 0, &mut out),
+        STATUS_OK
+    );
+    assert_eq!(text(rt, out), "\"2024-01-01T12:00:30\"");
+
+    assert_eq!(
+        call_builtin(rt, "УниверсальноеВремя", &[date], &mut out),
+        STATUS_OK
+    );
+    let utc = out;
+    assert_eq!(
+        call_builtin(rt, "МестноеВремя", &[utc], &mut out),
+        STATUS_OK
+    );
+    assert_eq!(out.as_date_ticks(), date.as_date_ticks());
+
+    assert_eq!(
+        call_builtin(rt, "ЗначениеЗаполнено", &[date], &mut out),
+        STATUS_OK
+    );
+    assert_eq!(out, Value::bool(true));
+    let year_one = const_date(rt, "'00010101'");
+    assert_eq!(
+        call_builtin(rt, "ЗначениеЗаполнено", &[year_one], &mut out),
+        STATUS_OK
+    );
+    assert_eq!(out, Value::bool(false));
+
+    free_rt(rt);
+}
