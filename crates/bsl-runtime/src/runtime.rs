@@ -54,6 +54,7 @@ pub struct Runtime {
     pub named_globals: HashMap<String, Value>,
     pub(crate) script_presentations: HashMap<ObjId, String>,
     pub(crate) file_locks: filesystem::FileLocks,
+    output: String,
 }
 
 impl Default for Runtime {
@@ -70,7 +71,23 @@ impl Runtime {
             named_globals: HashMap::new(),
             script_presentations: HashMap::new(),
             file_locks: filesystem::FileLocks::default(),
+            output: String::new(),
         }
+    }
+
+    /// Returns the output captured by `Сообщить` so far.
+    pub fn output(&self) -> &str {
+        &self.output
+    }
+
+    /// Takes the captured `Сообщить` output, leaving the buffer empty.
+    pub fn take_output(&mut self) -> String {
+        std::mem::take(&mut self.output)
+    }
+
+    /// Clears the captured `Сообщить` output buffer.
+    pub fn clear_output(&mut self) {
+        self.output.clear();
     }
 
     pub fn alloc_string(&mut self, s: &str) -> Value {
@@ -1063,6 +1080,9 @@ impl Runtime {
                         actual: args.len().to_string(),
                     });
                 }
+                let rendered = ops::value_to_string(&self.heap, args[0])?;
+                self.output.push_str(&rendered);
+                self.output.push('\n');
                 Ok(Value::undefined())
             }
             "загрузитьсценарийизстроки" => {

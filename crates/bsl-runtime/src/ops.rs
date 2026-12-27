@@ -192,6 +192,91 @@ pub(crate) fn canonical_type_name(name: &str) -> String {
     }
 }
 
+/// Decoded BSL date literal: all-zero digits decode to an empty date, all
+/// other valid literals decode to seconds since the Unix epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DateLiteral {
+    Empty,
+    Date(i64),
+}
+
+/// Decodes a raw BSL date literal using the shared lexer-compatible rules.
+///
+/// The lexer ignores separators and words in date literals and only counts
+/// ASCII digits; decoding accepts exactly the same forms. Quoted and unquoted
+/// forms are both accepted.
+pub fn parse_date_literal(raw: &str) -> Result<DateLiteral, String> {
+    let trimmed = raw.trim();
+    let inner = if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    let digits: Vec<u8> = inner
+        .bytes()
+        .filter(|byte| byte.is_ascii_digit())
+        .map(|byte| byte - b'0')
+        .collect();
+    if !matches!(digits.len(), 8 | 12 | 14) {
+        return Err(format!("Некорректный литерал даты: {raw}"));
+    }
+    if digits.iter().all(|&digit| digit == 0) {
+        return Ok(DateLiteral::Empty);
+    }
+    let number = |start: usize, end: usize| -> i64 {
+        digits[start..end]
+            .iter()
+            .fold(0i64, |value, &digit| value * 10 + i64::from(digit))
+    };
+    let year = number(0, 4);
+    let month = number(4, 6);
+    let day = number(6, 8);
+    let (hour, minute, second) = match digits.len() {
+        8 => (0, 0, 0),
+        12 => (number(8, 10), number(10, 12), 0),
+        _ => (number(8, 10), number(10, 12), number(12, 14)),
+    };
+    if year == 0
+        || !(1..=12).contains(&month)
+        || day < 1
+        || day > days_in_month(year, month)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return Err(format!("Некорректный литерал даты: {raw}"));
+    }
+    let days = days_from_civil(year, month, day);
+    let seconds_of_day = hour * 3_600 + minute * 60 + second;
+    let seconds = days
+        .checked_mul(86_400)
+        .and_then(|value| value.checked_add(seconds_of_day))
+        .ok_or_else(|| format!("Некорректный литерал даты: {raw}"))?;
+    Ok(DateLiteral::Date(seconds))
+}
+
+/// Decoded BSL number literal: plain integers that fit in `i64` stay exact,
+/// everything else becomes a decimal.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NumberLiteral {
+    Int(i64),
+    Decimal(Decimal),
+}
+
+/// Decodes a raw BSL number literal using the shared constant rules: trimmed
+/// plain integers (no `.`, `e`, or `E`) that fit in `i64` become `Int`, all
+/// other accepted forms are parsed as `Decimal`.
+pub fn parse_number_literal(raw: &str) -> Result<NumberLiteral, RuntimeError> {
+    let text = raw.trim();
+    let plain_integer = !text.contains('.') && !text.contains('e') && !text.contains('E');
+    if plain_integer {
+        if let Ok(value) = text.parse::<i64>() {
+            return Ok(NumberLiteral::Int(value));
+        }
+    }
+    Decimal::parse(text).map(NumberLiteral::Decimal)
+}
+
 pub(crate) fn parse_number_text(text: &str) -> Result<ParsedNumber, RuntimeError> {
     if text.is_empty() {
         return Err(RuntimeError::InvalidOperand(

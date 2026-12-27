@@ -1,7 +1,7 @@
 mod common;
 
 use bsl_runtime::{value_to_string, Value};
-use common::{build_vm, build_vm_keep, run_export, run_export_text};
+use common::{build_vm, build_vm_keep, run_export, run_export_text, run_export_vm};
 
 const BASIC_SOURCE: &str = r#"
 Функция Тест(Парам) Экспорт
@@ -403,4 +403,18 @@ fn eval_byref_argument_to_unknown_identifier_is_an_error() {
     let files = [("main.os", UNKNOWN_BYREF_SOURCE)];
     let result = run_export(&files, "main", "Тест", vec![]).unwrap();
     assert_eq!(result.as_int(), Some(1));
+}
+
+#[test]
+fn vm_report_captures_output_in_runtime_buffer() {
+    let source = r#"
+Процедура ТестСообщить() Экспорт
+    Сообщить("раз");
+    Сообщить("раз", "два");
+КонецПроцедуры
+"#;
+    let files = [("main.os", source)];
+    let (vm, result) = run_export_vm(&files, "main", "ТестСообщить", vec![]);
+    assert!(result.is_ok());
+    assert_eq!(vm.runtime().output(), "раз\nраз\n");
 }

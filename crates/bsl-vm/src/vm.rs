@@ -6,8 +6,9 @@ use bsl_ir::{
     Pc, SlotRef,
 };
 use bsl_runtime::{
-    decode_string_literal, decode_utf16, value_to_string, BinOp, CallableValue, Decimal, HeapObject,
-    ObjId, Runtime, RuntimeError, UnOp, Value, ValueTag,
+    decode_string_literal, decode_utf16, parse_date_literal, parse_number_literal, value_to_string,
+    BinOp, CallableValue, DateLiteral, HeapObject, NumberLiteral, ObjId, Runtime, RuntimeError,
+    UnOp, Value, ValueTag,
 };
 use bsl_semantics::{ContextRegistry, ExportId, ModuleId, SymbolId};
 use bsl_syntax::{BinaryOp, UnaryOp};
@@ -1004,15 +1005,9 @@ impl Vm {
     }
 
     pub(crate) fn decode_number_const(&mut self, raw: &str) -> Result<Value, StepError> {
-        let text = raw.trim();
-        let plain_integer = !text.contains('.') && !text.contains('e') && !text.contains('E');
-        if plain_integer {
-            if let Ok(value) = text.parse::<i64>() {
-                return Ok(Value::int(value));
-            }
-        }
-        match Decimal::parse(text) {
-            Ok(decimal) => Ok(self.runtime.alloc_decimal(decimal)),
+        match parse_number_literal(raw) {
+            Ok(NumberLiteral::Int(value)) => Ok(Value::int(value)),
+            Ok(NumberLiteral::Decimal(decimal)) => Ok(self.runtime.alloc_decimal(decimal)),
             Err(error) => Err(self.runtime_step_error(error)),
         }
     }
@@ -2618,87 +2613,4 @@ pub(crate) fn runtime_unary_op(op: UnaryOp) -> UnOp {
         UnaryOp::Minus => UnOp::Minus,
         UnaryOp::Not => UnOp::Not,
     }
-}
-
-pub(crate) enum DateLiteral {
-    Empty,
-    Date(i64),
-}
-
-pub(crate) fn parse_date_literal(raw: &str) -> Result<DateLiteral, String> {
-    let trimmed = raw.trim();
-    let inner = if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
-        &trimmed[1..trimmed.len() - 1]
-    } else {
-        trimmed
-    };
-    // The lexer ignores separators and words in date literals and only counts
-    // ASCII digits; decoding must accept exactly the same forms.
-    let digits: Vec<u8> = inner
-        .bytes()
-        .filter(|byte| byte.is_ascii_digit())
-        .map(|byte| byte - b'0')
-        .collect();
-    if !matches!(digits.len(), 8 | 12 | 14) {
-        return Err(format!("Некорректный литерал даты: {raw}"));
-    }
-    if digits.iter().all(|&digit| digit == 0) {
-        return Ok(DateLiteral::Empty);
-    }
-    let number = |start: usize, end: usize| -> i64 {
-        digits[start..end]
-            .iter()
-            .fold(0i64, |value, &digit| value * 10 + i64::from(digit))
-    };
-    let year = number(0, 4);
-    let month = number(4, 6);
-    let day = number(6, 8);
-    let (hour, minute, second) = match digits.len() {
-        8 => (0, 0, 0),
-        12 => (number(8, 10), number(10, 12), 0),
-        _ => (number(8, 10), number(10, 12), number(12, 14)),
-    };
-    if year == 0
-        || !(1..=12).contains(&month)
-        || day < 1
-        || day > days_in_month(year, month)
-        || !(0..=23).contains(&hour)
-        || !(0..=59).contains(&minute)
-        || !(0..=59).contains(&second)
-    {
-        return Err(format!("Некорректный литерал даты: {raw}"));
-    }
-    let days = days_from_civil(year, month, day);
-    let seconds_of_day = hour * 3_600 + minute * 60 + second;
-    let seconds = days
-        .checked_mul(86_400)
-        .and_then(|value| value.checked_add(seconds_of_day))
-        .ok_or_else(|| format!("Некорректный литерал даты: {raw}"))?;
-    Ok(DateLiteral::Date(seconds))
-}
-
-fn days_in_month(year: i64, month: i64) -> i64 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 0,
-    }
-}
-
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = if year >= 0 { year } else { year - 399 } / 400;
-    let year_of_era = year - era * 400;
-    let month_prime = if month > 2 { month - 3 } else { month + 9 };
-    let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
-    let day_of_era =
-        year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
 }

@@ -1,6 +1,9 @@
 mod common;
 
-use bsl_runtime::{value_to_string, values_equal, HeapObject, Value, ValueTag};
+use bsl_runtime::{
+    parse_date_literal, parse_number_literal, value_to_string, values_equal, DateLiteral,
+    HeapObject, NumberLiteral, Value, ValueTag,
+};
 use bsl_vm::VmError;
 
 use common::{build_vm, run_export, run_export_text, run_export_vm};
@@ -776,4 +779,46 @@ fn gc_stress_keeps_live_values_during_loops() {
         other => panic!("expected BslException, got {other:?}"),
     }
     assert!(vm.runtime().heap.collections() > 1);
+}
+
+#[test]
+fn shared_literal_decoders_match_vm_constant_rules() {
+    // The VM delegates date/number constant decoding to these shared runtime
+    // functions; pin the rules directly alongside the VM-level tests.
+    assert_eq!(
+        parse_date_literal("'20240101'").unwrap(),
+        DateLiteral::Date(1_704_067_200)
+    );
+    assert_eq!(
+        parse_date_literal("'2024 год 01 месяц 01 число 12 часов 00 минут 30 секунд'")
+            .unwrap(),
+        DateLiteral::Date(1_704_110_430)
+    );
+    assert_eq!(parse_date_literal("'00000000'").unwrap(), DateLiteral::Empty);
+    assert_eq!(
+        parse_date_literal("'00000000000000'").unwrap(),
+        DateLiteral::Empty
+    );
+    assert!(parse_date_literal("'20241301'").is_err());
+    assert!(parse_date_literal("'20240230'").is_err());
+    assert!(parse_date_literal("'123'").is_err());
+
+    assert_eq!(parse_number_literal("42").unwrap(), NumberLiteral::Int(42));
+    assert_eq!(parse_number_literal("  -7 ").unwrap(), NumberLiteral::Int(-7));
+    match parse_number_literal("1e3").unwrap() {
+        NumberLiteral::Decimal(decimal) => assert_eq!(decimal.to_string(), "1000"),
+        other => panic!("expected Decimal, got {other:?}"),
+    }
+    match parse_number_literal("1.5e-2").unwrap() {
+        NumberLiteral::Decimal(decimal) => assert_eq!(decimal.to_string(), "0.015"),
+        other => panic!("expected Decimal, got {other:?}"),
+    }
+    match parse_number_literal("9223372036854775808").unwrap() {
+        NumberLiteral::Decimal(decimal) => {
+            assert_eq!(decimal.to_string(), "9223372036854775808")
+        }
+        other => panic!("expected Decimal, got {other:?}"),
+    }
+    assert!(parse_number_literal("1e100000").is_err());
+    assert!(parse_number_literal("17.").is_err());
 }

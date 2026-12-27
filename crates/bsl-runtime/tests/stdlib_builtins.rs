@@ -874,6 +874,8 @@ fn symbols_structure_exposes_aliases_and_report_is_noop() {
         call(&mut rt, "Сообщить", &[text, status]).unwrap().tag(),
         ValueTag::Undefined
     );
+    assert_eq!(rt.output(), "тест\nтест\n");
+    assert_eq!(rt.take_output(), "тест\nтест\n");
     assert!(matches!(
         call(&mut rt, "Сообщить", &[]),
         Err(RuntimeError::InsufficientArguments(_))
@@ -882,4 +884,5 @@ fn symbols_structure_exposes_aliases_and_report_is_noop() {
         call(&mut rt, "Сообщить", &[text, status, text]),
         Err(RuntimeError::TypeMismatch { .. })
     ));
+    assert_eq!(rt.output(), "");
 }

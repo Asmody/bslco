@@ -1,4 +1,7 @@
-use bsl_runtime::{Decimal, HeapObject, Runtime, RuntimeError, UnOp, Value};
+use bsl_runtime::{
+    parse_date_literal, parse_number_literal, DateLiteral, HeapObject, NumberLiteral, Runtime,
+    RuntimeError, UnOp, Value,
+};
 use bsl_semantics::ModuleId;
 use bsl_syntax::{Annotation, AnnotationParam, AnnotationValue, Expr, UnaryOp};
 
@@ -270,9 +273,9 @@ fn eval_annotation_expr(runtime: &mut Runtime, expr: &Expr) -> Result<Value, Run
             let text = bsl_runtime::decode_string_literal(raw)?;
             Ok(runtime.alloc_string(&text))
         }
-        Expr::Date { raw, .. } => match crate::vm::parse_date_literal(raw) {
-            Ok(crate::vm::DateLiteral::Empty) => Ok(Value::empty_date()),
-            Ok(crate::vm::DateLiteral::Date(seconds)) => Ok(Value::date(seconds)),
+        Expr::Date { raw, .. } => match parse_date_literal(raw) {
+            Ok(DateLiteral::Empty) => Ok(Value::empty_date()),
+            Ok(DateLiteral::Date(seconds)) => Ok(Value::date(seconds)),
             Err(message) => Err(RuntimeError::Bsl(message)),
         },
         Expr::Bool { value, .. } => Ok(Value::bool(*value)),
@@ -293,13 +296,8 @@ fn eval_annotation_expr(runtime: &mut Runtime, expr: &Expr) -> Result<Value, Run
 }
 
 fn decode_number_expr(runtime: &mut Runtime, raw: &str) -> Result<Value, RuntimeError> {
-    let text = raw.trim();
-    let plain_integer = !text.contains('.') && !text.contains('e') && !text.contains('E');
-    if plain_integer {
-        if let Ok(value) = text.parse::<i64>() {
-            return Ok(Value::int(value));
-        }
+    match parse_number_literal(raw)? {
+        NumberLiteral::Int(value) => Ok(Value::int(value)),
+        NumberLiteral::Decimal(decimal) => Ok(runtime.alloc_decimal(decimal)),
     }
-    let decimal = Decimal::parse(text)?;
-    Ok(runtime.alloc_decimal(decimal))
 }

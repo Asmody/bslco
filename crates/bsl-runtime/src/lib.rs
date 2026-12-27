@@ -1,3 +1,4 @@
+pub mod aot;
 pub mod bitwise;
 pub mod collections;
 pub mod decimal;
@@ -14,10 +15,16 @@ pub mod table;
 pub mod tree;
 pub mod value;
 
+pub use aot::{
+    bsl_rt_internal_error, bsl_rt_output_capture, AotFrame, AotRuntime, ModuleState,
+};
 pub use decimal::Decimal;
 pub use error::RuntimeError;
 pub use heap::{CallableValue, Heap, HeapObject, HostId, IteratorState, RefTarget};
-pub use ops::{to_bool, type_name, value_to_string, values_equal, BinOp, UnOp};
+pub use ops::{
+    parse_date_literal, parse_number_literal, to_bool, type_name, value_to_string, values_equal,
+    BinOp, DateLiteral, NumberLiteral, UnOp,
+};
 pub use runtime::{HostObject, Runtime};
 pub use value::{ObjId, Value, ValueTag};
 
