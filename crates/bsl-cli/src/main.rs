@@ -5,7 +5,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: bslc check <file-or-dir>...\n       bslc test <file-or-dir>...";
+const USAGE: &str = "usage: bslc check <file-or-dir>...\n       bslc test <file-or-dir>...\n       bslc build <script.os> [-o <exe>] [--emit-llvm <dir>]";
+const BUILD_USAGE: &str = "usage: bslc build <script.os> [-o <exe>] [--emit-llvm <dir>]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -26,6 +27,7 @@ fn main() -> ExitCode {
             }
         }
         Some("test") => run_test(&args[1..]),
+        Some("build") => run_build(&args[1..]),
         Some("--version") | Some("-V") => {
             println!("bslc 0.1.0");
             ExitCode::SUCCESS
@@ -112,4 +114,104 @@ fn is_os_file(path: &Path) -> bool {
         .and_then(|ext| ext.to_str())
         .map(|ext| ext.eq_ignore_ascii_case("os"))
         .unwrap_or(false)
+}
+
+fn run_build(args: &[String]) -> ExitCode {
+    let mut script: Option<PathBuf> = None;
+    let mut output: Option<PathBuf> = None;
+    let mut emit_llvm: Option<PathBuf> = None;
+
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        match arg {
+            "-h" | "--help" => {
+                println!("{BUILD_USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            "-o" | "--output" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    eprintln!("error: option '{arg}' requires a value");
+                    eprintln!("{BUILD_USAGE}");
+                    return ExitCode::from(2);
+                };
+                output = Some(PathBuf::from(value));
+            }
+            "--emit-llvm" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    eprintln!("error: option '{arg}' requires a value");
+                    eprintln!("{BUILD_USAGE}");
+                    return ExitCode::from(2);
+                };
+                emit_llvm = Some(PathBuf::from(value));
+            }
+            _ if arg.starts_with("--output=") => {
+                let value = &arg["--output=".len()..];
+                if value.is_empty() {
+                    eprintln!("error: option '--output' requires a value");
+                    eprintln!("{BUILD_USAGE}");
+                    return ExitCode::from(2);
+                }
+                output = Some(PathBuf::from(value));
+            }
+            _ if arg.starts_with("--emit-llvm=") => {
+                let value = &arg["--emit-llvm=".len()..];
+                if value.is_empty() {
+                    eprintln!("error: option '--emit-llvm' requires a value");
+                    eprintln!("{BUILD_USAGE}");
+                    return ExitCode::from(2);
+                }
+                emit_llvm = Some(PathBuf::from(value));
+            }
+            _ if arg.starts_with('-') && arg != "-" => {
+                eprintln!("error: unknown option '{arg}'");
+                eprintln!("{BUILD_USAGE}");
+                return ExitCode::from(2);
+            }
+            _ => {
+                if script.replace(PathBuf::from(arg)).is_some() {
+                    eprintln!("error: expected one input script");
+                    eprintln!("{BUILD_USAGE}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        index += 1;
+    }
+
+    let Some(script) = script else {
+        eprintln!("{BUILD_USAGE}");
+        return ExitCode::from(2);
+    };
+    let output = output.unwrap_or_else(|| default_output_path(&script));
+    let options = bsl_llvm::BuildOptions {
+        target: bsl_llvm::AotTarget::host(),
+        emit_llvm_dir: emit_llvm,
+        optimize: true,
+    };
+    match bsl_llvm::build_executable(&script, &output, options) {
+        Ok(built) => {
+            println!("{}", built.executable.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn default_output_path(script: &Path) -> PathBuf {
+    let stem = script
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or("program");
+    if cfg!(windows) {
+        PathBuf::from(format!("{stem}.exe"))
+    } else {
+        PathBuf::from(stem)
+    }
 }

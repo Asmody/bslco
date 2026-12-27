@@ -2,9 +2,10 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use bsl_ir::{
-    encode_module, lower_program, optimize_module, AirValidationError, BytecodeValidationError,
+    encode_module, lower_program, optimize_module, AirModule, AirValidationError,
+    BytecodeValidationError,
 };
-use bsl_semantics::{bind_graph, ModuleLoader};
+use bsl_semantics::{bind_graph, LinkedProgram, ModuleId, ModuleLoader};
 use bsl_syntax::Diagnostic;
 use bsl_vm::{compile_source_module, validate_source_module, SourceCompileError, VmProgram};
 
@@ -40,10 +41,18 @@ impl fmt::Display for CompileError {
 
 impl std::error::Error for CompileError {}
 
-/// Compiles a BSL source file through the full pipeline:
-/// module loading, binding, AIR lowering, optimization, bytecode encoding,
-/// validation and `VmProgram` construction.
-pub fn compile_file(path: &Path) -> Result<VmProgram, CompileError> {
+struct LinkedAirProgram {
+    linked: LinkedProgram,
+    modules: Vec<AirModule>,
+    module_paths: Vec<(ModuleId, PathBuf)>,
+}
+
+/// Runs the shared frontend pipeline up to optimized AIR modules.
+///
+/// Module loading, binding, AIR lowering and per-module optimization are
+/// shared by [`compile_file`] (bytecode/VM) and [`compile_file_air`] (LLVM
+/// AOT) so both backends observe identical linked modules and AIR.
+fn compile_file_to_air(path: &Path) -> Result<LinkedAirProgram, CompileError> {
     let stdlib = stdlib_path();
     let graph = ModuleLoader::new(vec![stdlib])
         .load(path)
@@ -54,6 +63,11 @@ pub fn compile_file(path: &Path) -> Result<VmProgram, CompileError> {
             diagnostics: graph.diagnostics,
         });
     }
+    let module_paths = graph
+        .modules
+        .iter()
+        .map(|module| (module.id, module.path.clone()))
+        .collect();
 
     let registry = standard_registry();
     let linked = bind_graph(&graph, &registry);
@@ -79,10 +93,26 @@ pub fn compile_file(path: &Path) -> Result<VmProgram, CompileError> {
         )));
     }
 
-    let mut bytecodes = Vec::with_capacity(lowered.modules.len());
-    for module in &lowered.modules {
-        let optimized = optimize_module(module);
-        let bytecode = encode_module(&optimized)
+    let modules = lowered
+        .modules
+        .iter()
+        .map(optimize_module)
+        .collect::<Vec<_>>();
+    Ok(LinkedAirProgram {
+        linked,
+        modules,
+        module_paths,
+    })
+}
+
+/// Compiles a BSL source file through the full pipeline:
+/// module loading, binding, AIR lowering, optimization, bytecode encoding,
+/// validation and `VmProgram` construction.
+pub fn compile_file(path: &Path) -> Result<VmProgram, CompileError> {
+    let compiled = compile_file_to_air(path)?;
+    let mut bytecodes = Vec::with_capacity(compiled.modules.len());
+    for module in &compiled.modules {
+        let bytecode = encode_module(module)
             .map_err(|errors| CompileError::Bytecode(format_air_errors(&errors)))?;
         bytecode
             .validate()
@@ -90,12 +120,22 @@ pub fn compile_file(path: &Path) -> Result<VmProgram, CompileError> {
         bytecodes.push(bytecode);
     }
 
-    let mut program = VmProgram::from_linked(&linked, bytecodes)
+    let mut program = VmProgram::from_linked(&compiled.linked, bytecodes)
         .map_err(|error| CompileError::Build(error.message))?;
-    for module in &graph.modules {
-        program.set_module_path(module.id, module.path.clone());
+    for (module_id, module_path) in compiled.module_paths {
+        program.set_module_path(module_id, module_path);
     }
     Ok(program)
+}
+
+/// Compiles a BSL source file into the linked program plus optimized AIR
+/// modules for the LLVM AOT backend.
+///
+/// Returns modules in the same order and with the same optimized AIR that
+/// [`compile_file`] encodes into bytecode.
+pub fn compile_file_air(path: &Path) -> Result<(LinkedProgram, Vec<AirModule>), CompileError> {
+    let compiled = compile_file_to_air(path)?;
+    Ok((compiled.linked, compiled.modules))
 }
 
 fn map_source_error(error: SourceCompileError) -> CompileError {

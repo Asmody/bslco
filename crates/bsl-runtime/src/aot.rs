@@ -144,7 +144,10 @@ impl AotRuntime {
         self.gc_stress
     }
 
-    pub fn output(&self) -> &str {
+    /// Returns the captured output, first syncing anything written directly to
+    /// the shared [`Runtime`] output buffer.
+    pub fn output(&mut self) -> &str {
+        self.sync_runtime_output();
         &self.output
     }
 
@@ -210,6 +213,16 @@ impl AotRuntime {
     pub fn exception_description(&self) -> Option<String> {
         self.current_exception_description()
             .or_else(|| self.internal_error.clone())
+    }
+
+    /// Renders the process-exit description: internal/AOT-unsupported errors
+    /// take precedence over any pending or caught BSL exception, so a
+    /// `STATUS_INTERNAL` exit never reports an in-flight BSL exception instead
+    /// of the internal failure.
+    pub fn exit_description(&self) -> Option<String> {
+        self.internal_error
+            .clone()
+            .or_else(|| self.current_exception_description())
     }
 
     /// Installs a BSL exception string and returns [`STATUS_BSL`].
@@ -593,11 +606,15 @@ pub extern "C" fn bsl_rt_flush_output(rt: *mut Rt) {
     });
 }
 
-/// Writes the current exception or internal-error description to stderr.
+/// Writes the process-exit error description to stderr.
+///
+/// Internal/AOT-unsupported failures are printed in preference to any pending
+/// or caught BSL exception; otherwise the current exception description is
+/// printed.
 #[no_mangle]
 pub extern "C" fn bsl_rt_print_exception(rt: *mut Rt) {
     with_rt_void(rt, |aot| {
-        if let Some(description) = aot.exception_description() {
+        if let Some(description) = aot.exit_description() {
             let mut stderr = std::io::stderr();
             let _ = stderr.write_all(description.as_bytes());
             let _ = stderr.write_all(b"\n");

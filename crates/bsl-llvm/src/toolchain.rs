@@ -1,11 +1,40 @@
-//! Minimal external toolchain discovery for the LLVM backend.
+//! External toolchain and runtime-library discovery for the LLVM backend.
 //!
-//! Task 3 only needs `clang` for syntax/object checks of emitted IR. The
-//! complete Windows/Linux build and linker discovery pipeline is added in the
-//! build task, keeping the `BSLC_CLANG` override and standard locations in one
-//! place.
+//! On Windows, compiling `.ll` files only needs `clang`, but linking needs an
+//! x64 linker (`lld-link.exe` preferred, `link.exe` fallback) plus explicit
+//! MSVC and Windows SDK library directories because clang cannot auto-discover
+//! Visual Studio 18 Build Tools. On Linux, clang's driver links the executable
+//! against the standard system libraries. Every discovery step has an
+//! environment override (`BSLC_CLANG`, `BSLC_LINK`, `BSLC_MSVC_LIB`,
+//! `BSLC_WINSDK_LIB`, `BSLC_RUNTIME_STATICLIB`) and reports actionable errors
+//! through [`LlvmBuildError`].
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::build::LlvmBuildError;
+use crate::emit::AotTarget;
+
+/// Linker selected for the final executable link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkerKind {
+    /// `lld-link.exe` (LLVM COFF linker).
+    LldLink(PathBuf),
+    /// MSVC `link.exe`.
+    MsvcLink(PathBuf),
+    /// Clang driver used on non-MSVC targets (Linux).
+    ClangDriver(PathBuf),
+}
+
+/// Resolved local build toolchain for the host target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Toolchain {
+    pub clang: PathBuf,
+    pub linker: LinkerKind,
+    pub libpaths: Vec<PathBuf>,
+    pub system_libs: Vec<String>,
+    pub target: AotTarget,
+}
 
 /// Finds a usable `clang` executable.
 ///
@@ -39,14 +68,240 @@ pub fn find_clang() -> Option<PathBuf> {
                 return Some(candidate);
             }
         }
+        find_in_path(&["clang.exe", "clang"])
+    }
+    #[cfg(not(windows))]
+    {
+        find_in_path(&["clang"])
+    }
+}
+
+/// Discovers the host build toolchain (clang, linker, library paths and
+/// required system libraries).
+pub fn discover_toolchain() -> Result<Toolchain, LlvmBuildError> {
+    let target = AotTarget::host();
+    let clang = find_toolchain_clang()?;
+    match target {
+        AotTarget::WindowsX64Msvc => discover_windows_toolchain(clang, target),
+        AotTarget::LinuxX64Gnu => discover_linux_toolchain(clang, target),
+    }
+}
+
+/// Returns the runtime static-library file name for a target.
+pub fn runtime_staticlib_name(target: AotTarget) -> &'static str {
+    match target {
+        AotTarget::WindowsX64Msvc => "bsl_runtime.lib",
+        AotTarget::LinuxX64Gnu => "libbsl_runtime.a",
+    }
+}
+
+/// Finds the `bsl-runtime` static library used for linking.
+///
+/// `BSLC_RUNTIME_STATICLIB` overrides discovery and must point to an existing
+/// file. Otherwise `target/{debug,release}/<bsl_runtime.lib|libbsl_runtime.a>`
+/// is searched relative to the current directory, the running executable, and
+/// the compiled crate's manifest directory.
+pub fn find_runtime_staticlib() -> Result<PathBuf, LlvmBuildError> {
+    let target = AotTarget::host();
+    let name = runtime_staticlib_name(target);
+    if let Some(value) = std::env::var_os("BSLC_RUNTIME_STATICLIB") {
+        let path = PathBuf::from(value);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(LlvmBuildError::RuntimeLibrary(format!(
+            "BSLC_RUNTIME_STATICLIB points to missing file '{}'; build the runtime with \
+             `cargo build -p bsl-runtime` or fix/unset the override",
+            path.display()
+        )));
     }
 
+    let candidates = runtime_staticlib_candidates(name);
+    if let Some(found) = candidates.iter().find(|candidate| candidate.is_file()) {
+        return Ok(found.clone());
+    }
+    let searched = candidates
+        .iter()
+        .map(|candidate| candidate.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(LlvmBuildError::RuntimeLibrary(format!(
+        "runtime static library '{name}' not found (searched: {searched}); build it with \
+         `cargo build -p bsl-runtime` or set BSLC_RUNTIME_STATICLIB"
+    )))
+}
+
+fn runtime_staticlib_candidates(name: &str) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    let exe_path = std::env::current_exe().ok();
+    let prefer_release = exe_path
+        .as_ref()
+        .map(|path| {
+            path.components()
+                .any(|component| component.as_os_str() == "release")
+        })
+        .unwrap_or(false);
+    let profiles: [&str; 2] = if prefer_release {
+        ["release", "debug"]
+    } else {
+        ["debug", "release"]
+    };
+
+    let add_under = |root: &Path, candidates: &mut Vec<PathBuf>| {
+        if let Some(target_dir) = std::env::var_os("CARGO_TARGET_DIR") {
+            let target_dir = PathBuf::from(target_dir);
+            let absolute = if target_dir.is_absolute() {
+                target_dir
+            } else {
+                root.join(target_dir)
+            };
+            for profile in profiles {
+                push_unique(candidates, absolute.join(profile).join(name));
+            }
+        }
+        for profile in profiles {
+            push_unique(candidates, root.join("target").join(profile).join(name));
+        }
+    };
+
+    if let Ok(cwd) = std::env::current_dir() {
+        for ancestor in cwd.ancestors() {
+            add_under(ancestor, &mut candidates);
+        }
+    }
+    if let Some(exe) = &exe_path {
+        for ancestor in exe.ancestors() {
+            if ancestor
+                .file_name()
+                .map(|name| name == "debug" || name == "release")
+                .unwrap_or(false)
+            {
+                push_unique(&mut candidates, ancestor.join(name));
+            }
+            if ancestor.is_dir() {
+                add_under(ancestor, &mut candidates);
+            }
+        }
+    }
+    if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR") {
+        let manifest = PathBuf::from(manifest_dir);
+        for ancestor in manifest.ancestors() {
+            add_under(ancestor, &mut candidates);
+        }
+    }
+    candidates
+}
+
+fn push_unique(candidates: &mut Vec<PathBuf>, candidate: PathBuf) {
+    if !candidates.contains(&candidate) {
+        candidates.push(candidate);
+    }
+}
+
+fn find_toolchain_clang() -> Result<PathBuf, LlvmBuildError> {
+    if let Some(value) = std::env::var_os("BSLC_CLANG") {
+        let path = PathBuf::from(value);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(LlvmBuildError::Toolchain(format!(
+            "BSLC_CLANG points to missing file '{}'",
+            path.display()
+        )));
+    }
+    if let Some(clang) = find_clang() {
+        return Ok(clang);
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(cc) = find_in_path(&["cc"]) {
+            return Ok(cc);
+        }
+    }
+    Err(LlvmBuildError::Toolchain(
+        "clang not found in PATH or standard locations; install LLVM or set BSLC_CLANG".to_string(),
+    ))
+}
+
+#[cfg(windows)]
+fn discover_windows_toolchain(
+    clang: PathBuf,
+    target: AotTarget,
+) -> Result<Toolchain, LlvmBuildError> {
+    let msvc_lib = discover_msvc_lib()?;
+    let (ucrt_lib, um_lib) = discover_winsdk_libs()?;
+    let linker = discover_linker(&clang)?;
+    let mut libpaths = vec![msvc_lib, ucrt_lib, um_lib];
+    libpaths.dedup();
+    Ok(Toolchain {
+        clang,
+        linker,
+        libpaths,
+        system_libs: vec![
+            "kernel32.lib".to_string(),
+            "ntdll.lib".to_string(),
+            "userenv.lib".to_string(),
+            "ws2_32.lib".to_string(),
+            "dbghelp.lib".to_string(),
+            "synchronization.lib".to_string(),
+            "advapi32.lib".to_string(),
+            "bcrypt.lib".to_string(),
+        ],
+        target,
+    })
+}
+
+#[cfg(not(windows))]
+fn discover_windows_toolchain(
+    clang: PathBuf,
+    target: AotTarget,
+) -> Result<Toolchain, LlvmBuildError> {
+    let _ = clang;
+    let _ = target;
+    Err(LlvmBuildError::Toolchain(
+        "Windows MSVC target discovery is only available on Windows hosts".to_string(),
+    ))
+}
+
+#[cfg(not(windows))]
+fn discover_linux_toolchain(
+    clang: PathBuf,
+    target: AotTarget,
+) -> Result<Toolchain, LlvmBuildError> {
+    Ok(Toolchain {
+        linker: LinkerKind::ClangDriver(clang.clone()),
+        clang,
+        libpaths: Vec::new(),
+        // Rust staticlib native dependencies on x86_64-unknown-linux-gnu plus
+        // libgcc_s for unwinding; clang's driver supplies libc and startup
+        // files. `-lrt` is kept for older glibc toolchains.
+        system_libs: vec![
+            "-lm".to_string(),
+            "-ldl".to_string(),
+            "-lpthread".to_string(),
+            "-lutil".to_string(),
+            "-lgcc_s".to_string(),
+            "-lrt".to_string(),
+        ],
+        target,
+    })
+}
+
+#[cfg(windows)]
+fn discover_linux_toolchain(
+    clang: PathBuf,
+    target: AotTarget,
+) -> Result<Toolchain, LlvmBuildError> {
+    let _ = clang;
+    let _ = target;
+    Err(LlvmBuildError::Toolchain(
+        "Linux target discovery is only available on non-Windows hosts".to_string(),
+    ))
+}
+
+fn find_in_path(names: &[&str]) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     for directory in std::env::split_paths(&path) {
-        #[cfg(windows)]
-        let names = ["clang.exe", "clang"];
-        #[cfg(not(windows))]
-        let names = ["clang"];
         for name in names {
             let candidate = directory.join(name);
             if candidate.is_file() {
@@ -55,4 +310,356 @@ pub fn find_clang() -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(windows)]
+fn discover_linker(clang: &Path) -> Result<LinkerKind, LlvmBuildError> {
+    if let Some(value) = std::env::var_os("BSLC_LINK") {
+        let path = PathBuf::from(value);
+        if !path.is_file() {
+            return Err(LlvmBuildError::Toolchain(format!(
+                "BSLC_LINK points to missing file '{}'",
+                path.display()
+            )));
+        }
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if name.contains("lld-link") {
+            return Ok(LinkerKind::LldLink(path));
+        }
+        if name == "link.exe" || name == "link" {
+            return Ok(LinkerKind::MsvcLink(path));
+        }
+        return Err(LlvmBuildError::Toolchain(format!(
+            "BSLC_LINK '{}' is not recognized as lld-link.exe or link.exe",
+            path.display()
+        )));
+    }
+
+    let mut lld_candidates = Vec::new();
+    if let Some(parent) = clang.parent() {
+        lld_candidates.push(parent.join("lld-link.exe"));
+    }
+    for dir in sdk_or_llvm_bin_dirs() {
+        lld_candidates.push(dir.join("lld-link.exe"));
+    }
+    for candidate in lld_candidates {
+        if candidate.is_file() {
+            return Ok(LinkerKind::LldLink(candidate));
+        }
+    }
+    if let Some(lld) = find_in_path(&["lld-link.exe", "lld-link"]) {
+        return Ok(LinkerKind::LldLink(lld));
+    }
+
+    if let Some(link) = msvc_link_from_visual_studio() {
+        return Ok(LinkerKind::MsvcLink(link));
+    }
+    if let Some(link) = find_in_path(&["link.exe"]) {
+        return Ok(LinkerKind::MsvcLink(link));
+    }
+    Err(LlvmBuildError::Toolchain(
+        "linker not found: install LLVM's lld-link.exe or MSVC link.exe, or set BSLC_LINK"
+            .to_string(),
+    ))
+}
+
+#[cfg(windows)]
+fn sdk_or_llvm_bin_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![
+        PathBuf::from(r"C:\Program Files\LLVM\bin"),
+        PathBuf::from(r"C:\Program Files (x86)\LLVM\bin"),
+    ];
+    if let Some(program_files) = std::env::var_os("ProgramFiles") {
+        push_unique(
+            &mut dirs,
+            PathBuf::from(program_files).join("LLVM").join("bin"),
+        );
+    }
+    dirs
+}
+
+#[cfg(windows)]
+fn discover_msvc_lib() -> Result<PathBuf, LlvmBuildError> {
+    if let Some(value) = std::env::var_os("BSLC_MSVC_LIB") {
+        let path = PathBuf::from(value);
+        if !path.is_dir() {
+            return Err(LlvmBuildError::Toolchain(format!(
+                "BSLC_MSVC_LIB directory does not exist: '{}'",
+                path.display()
+            )));
+        }
+        let resolved = if path.join("x64").is_dir() {
+            path.join("x64")
+        } else {
+            path
+        };
+        if !resolved.join("msvcrt.lib").is_file() && !resolved.join("libcmt.lib").is_file() {
+            return Err(LlvmBuildError::Toolchain(format!(
+                "BSLC_MSVC_LIB '{}' does not look like an MSVC x64 library directory \
+                 (msvcrt.lib/libcmt.lib not found)",
+                resolved.display()
+            )));
+        }
+        return Ok(resolved);
+    }
+
+    let roots = visual_studio_roots();
+    for root in &roots {
+        for version in msvc_version_dirs(root) {
+            let lib = version.join("lib").join("x64");
+            if lib.is_dir() {
+                return Ok(lib);
+            }
+        }
+    }
+    let searched = roots
+        .iter()
+        .map(|root| root.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(LlvmBuildError::Toolchain(format!(
+        "MSVC x64 libraries not found (searched vswhere and standard Visual Studio roots: \
+         {searched}); install VS Build Tools with the C++ x64 toolset or set BSLC_MSVC_LIB"
+    )))
+}
+
+#[cfg(windows)]
+fn msvc_link_from_visual_studio() -> Option<PathBuf> {
+    for root in visual_studio_roots() {
+        for version in msvc_version_dirs(&root) {
+            let link = version
+                .join("bin")
+                .join("Hostx64")
+                .join("x64")
+                .join("link.exe");
+            if link.is_file() {
+                return Some(link);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn visual_studio_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for vswhere in vswhere_candidates() {
+        if !vswhere.is_file() {
+            continue;
+        }
+        let output = Command::new(&vswhere)
+            .args(["-all", "-products", "*", "-property", "installationPath"])
+            .output();
+        if let Ok(output) = output {
+            if output.status.success() {
+                for line in String::from_utf8_lossy(&output.stdout).lines() {
+                    let line = line.trim();
+                    if !line.is_empty() {
+                        let path = PathBuf::from(line);
+                        if path.is_dir() {
+                            push_unique(&mut roots, path);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for base_env in ["ProgramFiles(x86)", "ProgramFiles"] {
+        let Some(program_files) = std::env::var_os(base_env) else {
+            continue;
+        };
+        let base = PathBuf::from(program_files).join("Microsoft Visual Studio");
+        let Ok(entries) = std::fs::read_dir(&base) else {
+            continue;
+        };
+        let mut versions: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        versions.sort();
+        for version in versions {
+            let Ok(editions) = std::fs::read_dir(&version) else {
+                continue;
+            };
+            let mut editions: Vec<PathBuf> = editions
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir())
+                .collect();
+            editions.sort();
+            for edition in editions {
+                if edition.join("VC").join("Tools").join("MSVC").is_dir() {
+                    push_unique(&mut roots, edition);
+                }
+            }
+        }
+    }
+    roots
+}
+
+#[cfg(windows)]
+fn vswhere_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    for base_env in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Some(program_files) = std::env::var_os(base_env) {
+            candidates.push(
+                PathBuf::from(program_files)
+                    .join("Microsoft Visual Studio")
+                    .join("Installer")
+                    .join("vswhere.exe"),
+            );
+        }
+    }
+    candidates
+}
+
+#[cfg(windows)]
+fn msvc_version_dirs(root: &Path) -> Vec<PathBuf> {
+    let base = root.join("VC").join("Tools").join("MSVC");
+    let Ok(entries) = std::fs::read_dir(&base) else {
+        return Vec::new();
+    };
+    let mut versions: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    versions.sort_by(|left, right| {
+        let left_key = version_key(left.file_name().and_then(|name| name.to_str()));
+        let right_key = version_key(right.file_name().and_then(|name| name.to_str()));
+        right_key.cmp(&left_key).then_with(|| right.cmp(left))
+    });
+    versions
+}
+
+#[cfg(windows)]
+fn version_key(name: Option<&str>) -> Vec<u64> {
+    let Some(name) = name else {
+        return Vec::new();
+    };
+    name.split(|ch: char| !ch.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<u64>().ok())
+        .collect()
+}
+
+#[cfg(windows)]
+fn discover_winsdk_libs() -> Result<(PathBuf, PathBuf), LlvmBuildError> {
+    if let Some(value) = std::env::var_os("BSLC_WINSDK_LIB") {
+        let path = PathBuf::from(value);
+        if !path.is_dir() {
+            return Err(LlvmBuildError::Toolchain(format!(
+                "BSLC_WINSDK_LIB directory does not exist: '{}'",
+                path.display()
+            )));
+        }
+        if let Some(found) = resolve_winsdk_path(&path) {
+            return Ok(found);
+        }
+        return Err(LlvmBuildError::Toolchain(format!(
+            "BSLC_WINSDK_LIB '{}' does not contain Windows SDK x64 ucrt/um libraries \
+             (expected <dir>/ucrt/x64 and <dir>/um/x64, or the Windows Kits/10/Lib root, \
+             or a ucrt/x64 / um/x64 directory)",
+            path.display()
+        )));
+    }
+
+    let mut bases = Vec::new();
+    for base_env in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Some(program_files) = std::env::var_os(base_env) {
+            push_unique(
+                &mut bases,
+                PathBuf::from(program_files)
+                    .join("Windows Kits")
+                    .join("10")
+                    .join("Lib"),
+            );
+        }
+    }
+    if let Some(sdk_dir) = std::env::var_os("WindowsSdkDir") {
+        let sdk_dir = PathBuf::from(sdk_dir);
+        push_unique(&mut bases, sdk_dir.join("Lib"));
+        if let Some(version) = std::env::var_os("WindowsSDKVersion") {
+            let version = version.to_string_lossy();
+            let version = version.trim().trim_end_matches('\\');
+            if !version.is_empty() {
+                push_unique(&mut bases, sdk_dir.join("Lib").join(version));
+            }
+        }
+    }
+    for base in &bases {
+        if let Some(found) = resolve_winsdk_path(base) {
+            return Ok(found);
+        }
+    }
+    Err(LlvmBuildError::Toolchain(format!(
+        "Windows SDK x64 ucrt/um libraries not found (searched: {}); install the Windows 10/11 \
+         SDK or set BSLC_WINSDK_LIB",
+        bases
+            .iter()
+            .map(|base| base.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    )))
+}
+
+#[cfg(windows)]
+fn resolve_winsdk_path(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let direct_ucrt = path.join("ucrt").join("x64");
+    let direct_um = path.join("um").join("x64");
+    if direct_ucrt.is_dir() && direct_um.is_dir() {
+        return Some((direct_ucrt, direct_um));
+    }
+    // A `.../ucrt/x64` directory contains ucrt.lib.
+    if path.join("ucrt.lib").is_file() {
+        let um = path.parent()?.parent()?.join("um").join("x64");
+        if um.is_dir() {
+            return Some((path.to_path_buf(), um));
+        }
+    }
+    // A `.../um/x64` directory contains kernel32.lib.
+    if path.join("kernel32.lib").is_file() {
+        let ucrt = path.parent()?.parent()?.join("ucrt").join("x64");
+        if ucrt.is_dir() {
+            return Some((ucrt, path.to_path_buf()));
+        }
+    }
+    // The Windows Kits/10/Lib root: choose the newest version directory.
+    let entries = std::fs::read_dir(path).ok()?;
+    let mut versions: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|candidate| candidate.is_dir())
+        .collect();
+    versions.sort_by(|left, right| {
+        let left_key = version_key(left.file_name().and_then(|name| name.to_str()));
+        let right_key = version_key(right.file_name().and_then(|name| name.to_str()));
+        right_key.cmp(&left_key)
+    });
+    for version in versions {
+        let ucrt = version.join("ucrt").join("x64");
+        let um = version.join("um").join("x64");
+        if ucrt.is_dir() && um.is_dir() {
+            return Some((ucrt, um));
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+fn version_key(name: Option<&str>) -> Vec<u64> {
+    let Some(name) = name else {
+        return Vec::new();
+    };
+    name.split(|ch: char| !ch.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<u64>().ok())
+        .collect()
 }

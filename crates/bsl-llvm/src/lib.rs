@@ -4,11 +4,16 @@
 //! M4a AIR subset (values, slots, references, control flow, static/imported/
 //! dynamic calls, globals, advanced member/index/new/iterator operations,
 //! frames, safepoints and status-based exceptions) plus a generated `main.ll`
-//! lifecycle entry point. Build/link pipeline and CLI integration are added by
-//! later tasks.
+//! lifecycle entry point. The build pipeline discovers the local
+//! clang/linker/MSVC/Windows SDK toolchain, compiles every `.ll` module to an
+//! object file and links it together with the `bsl-runtime` static library.
 
+pub mod build;
 pub mod emit;
 pub mod toolchain;
 
+pub use build::{build_executable, BuildOptions, BuildOutput, LlvmBuildError};
 pub use emit::{emit_program_core, AotTarget, LlvmError, LlvmModule, LlvmProgram, LlvmSymbol};
-pub use toolchain::find_clang;
+pub use toolchain::{
+    discover_toolchain, find_clang, find_runtime_staticlib, LinkerKind, Toolchain,
+};

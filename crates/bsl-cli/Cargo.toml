@@ -9,4 +9,5 @@ path = "src/main.rs"
 
 [dependencies]
 bsl-conformance = { path = "../bsl-conformance" }
+bsl-llvm = { path = "../bsl-llvm" }
 bsl-syntax = { path = "../bsl-syntax" }

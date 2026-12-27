@@ -1858,3 +1858,66 @@ fn bsl_rt_new_reads_gc_stress_env_and_test_apis_handle_null() {
     assert_eq!(bsl_rt_internal_error(std::ptr::null_mut()), None);
     assert_eq!(bsl_rt_output_capture(std::ptr::null_mut()), "");
 }
+
+#[test]
+fn exit_description_prefers_internal_error_over_current_exception() {
+    let rt = new_rt(0);
+    let mut out = Value::undefined();
+
+    let eval_name = "Вычислить";
+    assert_eq!(call_builtin(rt, eval_name, &[], &mut out), STATUS_INTERNAL);
+    let internal = aot(rt).internal_error.clone().expect("internal error text");
+    assert!(
+        internal.contains("Вычислить"),
+        "internal error: {internal}"
+    );
+
+    let caught = const_string(rt, "\"внутренняя-ловушка\"");
+    assert_eq!(bsl_raise_value(rt, &caught), STATUS_BSL);
+    assert_eq!(aot(rt).current_exception, Some(caught));
+    assert_eq!(
+        aot(rt).current_exception_description().as_deref(),
+        Some("внутренняя-ловушка")
+    );
+
+    // Process-exit reporting must prefer the internal error so STATUS_INTERNAL
+    // never masquerades as a BSL exception that happened to be in flight.
+    assert_eq!(
+        aot(rt).exit_description().as_deref(),
+        Some(internal.as_str())
+    );
+    free_rt(rt);
+
+    // Without an internal error the same helper reports the BSL exception.
+    let rt = new_rt(0);
+    let boom = const_string(rt, "\"бум\"");
+    assert_eq!(bsl_raise_value(rt, &boom), STATUS_BSL);
+    assert_eq!(aot(rt).exit_description().as_deref(), Some("бум"));
+    free_rt(rt);
+}
+
+#[test]
+fn aot_output_method_syncs_direct_runtime_mutations() {
+    let rt = new_rt(0);
+    let mut out = Value::undefined();
+
+    let first = const_string(rt, "\"первая\"");
+    assert_eq!(
+        call_builtin(rt, "Сообщить", &[first], &mut out),
+        STATUS_OK
+    );
+
+    // A test or host driving Runtime directly bypasses the AOT helper mirror.
+    let second = aot(rt).runtime.alloc_string("вторая");
+    aot(rt)
+        .runtime_mut()
+        .call_builtin("Сообщить", &[second])
+        .expect("direct Runtime::call_builtin");
+    assert_eq!(aot(rt).runtime.output(), "вторая\n");
+    assert_eq!(aot(rt).output, "первая\n");
+
+    // AotRuntime::output() must sync from the shared Runtime buffer first.
+    assert_eq!(aot(rt).output(), "первая\nвторая\n");
+    assert_eq!(aot(rt).output, "первая\nвторая\n");
+    free_rt(rt);
+}

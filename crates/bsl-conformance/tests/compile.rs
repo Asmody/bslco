@@ -468,3 +468,85 @@ fn validate_source_reports_parse_diagnostics() {
     assert_eq!(stage, "parse");
     assert!(!diagnostics.is_empty());
 }
+
+#[test]
+fn compile_file_air_shares_pipeline_with_compile_file() {
+    use bsl_conformance::compile_file_air;
+    use bsl_ir::{encode_module, optimize_module};
+    use bsl_vm::VmProgram;
+
+    let dir = temp_dir("air_parity");
+    write_script(
+        &dir,
+        "lib.os",
+        "Перем Значение Экспорт;\n\
+         Функция Плюс(Знач А = 1) Экспорт\n\
+             Возврат Значение + А;\n\
+         КонецФункции\n",
+    );
+    let main_path = write_script(
+        &dir,
+        "main.os",
+        "#Использовать lib\n\
+         Перем Значение;\n\
+         Процедура Тест() Экспорт\n\
+             Значение = lib.Плюс(2);\n\
+         КонецПроцедуры\n\
+         Значение = 5;\n",
+    );
+
+    let program = compile_file(&main_path).expect("compile_file");
+    let (linked, modules) = compile_file_air(&main_path).expect("compile_file_air");
+
+    assert_eq!(linked.modules.len(), program.modules.len());
+    assert_eq!(modules.len(), program.modules.len());
+    for (index, module) in modules.iter().enumerate() {
+        assert_eq!(
+            module.module_id,
+            Some(index as u32),
+            "module id at index {index}"
+        );
+        assert_eq!(module.name, program.modules[index].name);
+        assert_eq!(
+            optimize_module(module),
+            *module,
+            "compile_file_air must return optimized AIR for module {index}"
+        );
+    }
+
+    // Encoding the public AIR modules through the shared bytecode builder must
+    // reproduce exactly the modules produced by compile_file (same order,
+    // symbols, globals, functions, ops, handlers).
+    let bytecodes: Vec<_> = modules
+        .iter()
+        .map(|module| encode_module(module).expect("encode optimized AIR module"))
+        .collect();
+    let rebuilt = VmProgram::from_linked(&linked, bytecodes).expect("VmProgram::from_linked");
+    assert_eq!(rebuilt.modules, program.modules);
+    assert_eq!(rebuilt.module_paths.len(), program.module_paths.len());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn compile_file_air_reports_same_diagnostics_as_compile_file() {
+    use bsl_conformance::compile_file_air;
+
+    let dir = temp_dir("air_diagnostics");
+    let path = write_script(
+        &dir,
+        "main.os",
+        "Процедура Тест() Экспорт\n    НеизвестнаяФункция();\nКонецПроцедуры\n",
+    );
+    let program_error = compile_file(&path).expect_err("compile_file must fail");
+    let air_error = compile_file_air(&path).expect_err("compile_file_air must fail");
+    let (program_stage, program_diagnostics) = diagnostics_for(program_error);
+    let (air_stage, air_diagnostics) = diagnostics_for(air_error);
+    assert_eq!(air_stage, program_stage);
+    assert_eq!(air_diagnostics.len(), program_diagnostics.len());
+    assert_eq!(
+        air_diagnostics.first().map(|d| (&d.code, &d.message)),
+        program_diagnostics.first().map(|d| (&d.code, &d.message))
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
