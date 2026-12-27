@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
 
-use bsl_runtime::{decode_utf16, type_name, Heap, HeapObject, Runtime, Value, ValueTag};
+use bsl_runtime::test_host::{cleanup_temp_files, extract_test_names};
+use bsl_runtime::Runtime;
 use bsl_vm::{TraceFrame, Vm, VmError};
 
 use crate::compile::{compile_file, CompileError};
@@ -117,7 +118,9 @@ fn run_test_file_inner(path: &Path, gc_stress: bool) -> Result<TestReport, RunEr
         runtime.heap.set_gc_stress(true);
     }
     runtime.install_standard_globals();
-    let state = Rc::new(RefCell::new(UnitTestState::default()));
+    let state = Rc::new(RefCell::new(UnitTestState::with_code_checker(Rc::new(
+        check_code_error,
+    ))));
     let host_value = runtime.add_host(Box::new(UnitTestHost {
         state: state.clone(),
     }));
@@ -144,7 +147,8 @@ fn run_test_file_inner(path: &Path, gc_stress: bool) -> Result<TestReport, RunEr
         }
     }
 
-    let names = extract_test_names(&vm.runtime().heap, names_value)?;
+    let names = extract_test_names(&vm.runtime().heap, names_value)
+        .map_err(RunError::InvalidTestList)?;
 
     let total_tests = names.len();
     let mut failed_tests = 0usize;
@@ -166,12 +170,12 @@ fn run_test_file_inner(path: &Path, gc_stress: bool) -> Result<TestReport, RunEr
                 test_failed = true;
             }
             Err(other) => {
-                crate::harness::cleanup_temp_files(&state);
+                cleanup_temp_files(&state);
                 state.borrow_mut().current_test = None;
                 return Err(RunError::Vm(other));
             }
         }
-        crate::harness::cleanup_temp_files(&state);
+        cleanup_temp_files(&state);
         state.borrow_mut().current_test = None;
         if test_failed {
             failed_tests += 1;
@@ -233,60 +237,48 @@ fn format_trace(message: &str, trace: &[TraceFrame]) -> String {
     formatted
 }
 
-fn extract_test_names(heap: &Heap, value: Value) -> Result<Vec<String>, RunError> {
-    if value.tag() != ValueTag::Obj {
-        return Err(RunError::InvalidTestList(format!(
-            "ПолучитьСписокТестов должен вернуть Массив, получен тип {}",
-            type_name(heap, value)
-        )));
-    }
-    let Some(object_id) = value.as_obj() else {
-        return Err(RunError::InvalidTestList(
-            "ПолучитьСписокТестов вернул некорректную ссылку на массив".to_string(),
-        ));
-    };
-    let items = match heap.get(object_id) {
-        Ok(HeapObject::Array(items)) => items.clone(),
-        Ok(_) => {
-            return Err(RunError::InvalidTestList(format!(
-                "ПолучитьСписокТестов должен вернуть Массив, получено значение типа {}",
-                type_name(heap, value)
-            )))
-        }
+fn check_code_error(code: &str, expected: &str) -> Result<(), String> {
+    match crate::compile::compile_source(code) {
         Err(error) => {
-            return Err(RunError::InvalidTestList(format!(
-                "Не удалось прочитать список тестов: {error}"
-            )))
-        }
-    };
-
-    let mut names = Vec::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        if item.tag() != ValueTag::Str {
-            return Err(RunError::InvalidTestList(format!(
-                "Элемент списка тестов {index} не является строкой (тип {})",
-                type_name(heap, *item)
-            )));
-        }
-        let Some(item_id) = item.heap_obj() else {
-            return Err(RunError::InvalidTestList(format!(
-                "Элемент списка тестов {index} содержит некорректную строковую ссылку"
-            )));
-        };
-        let units = match heap.get(item_id) {
-            Ok(HeapObject::String(units)) => units,
-            Ok(_) => {
-                return Err(RunError::InvalidTestList(format!(
-                    "Элемент списка тестов {index} не является строкой"
-                )))
+            let message = error.to_string();
+            if message.contains(expected) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Ожидалась ошибка компиляции с текстом '{expected}', получено: {message}"
+                ))
             }
-            Err(error) => {
-                return Err(RunError::InvalidTestList(format!(
-                    "Не удалось прочитать элемент списка тестов {index}: {error}"
-                )))
+        }
+        Ok(program) => {
+            let mut runtime = Runtime::new();
+            runtime.install_standard_globals();
+            let mut vm = Vm::new(program, runtime);
+            vm.set_registry(crate::registry::standard_registry());
+            vm.set_search_paths(vec![crate::compile::stdlib_path()]);
+            match vm.run_module_body() {
+                Ok(_) => Err(format!(
+                    "Ожидалась ошибка с текстом '{expected}', но исходный код выполнен без ошибок"
+                )),
+                Err(VmError::BslException { message, .. }) => {
+                    if message.contains(expected) {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "Ожидалась ошибка с текстом '{expected}', получено: {message}"
+                        ))
+                    }
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    if message.contains(expected) {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "Ожидалась ошибка с текстом '{expected}', получено: {message}"
+                        ))
+                    }
+                }
             }
-        };
-        names.push(decode_utf16(units));
+        }
     }
-    Ok(names)
 }

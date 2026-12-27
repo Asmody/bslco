@@ -12,6 +12,7 @@ pub mod runtime;
 pub mod streams;
 pub mod strings;
 pub mod table;
+pub mod test_host;
 pub mod tree;
 pub mod value;
 
