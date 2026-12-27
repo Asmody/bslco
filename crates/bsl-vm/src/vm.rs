@@ -163,6 +163,15 @@ impl Vm {
         result
     }
 
+    /// Executes the module bodies of a compiled program without calling an
+    /// exported method. Used for runtime snippets and other top-level scripts.
+    pub fn run_module_body(&mut self) -> Result<Value, VmError> {
+        match self.ensure_initialized() {
+            Ok(()) => Ok(Value::undefined()),
+            Err(error) => Err(self.step_error_to_vm_error(error)),
+        }
+    }
+
     pub fn runtime(&self) -> &Runtime {
         &self.runtime
     }

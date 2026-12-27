@@ -6,8 +6,9 @@ use std::rc::Rc;
 
 use bsl_runtime::{
     decode_utf16, to_bool, type_name, value_to_string, values_equal, Decimal, Heap, HeapObject,
-    HostObject, RuntimeError, Value, ValueTag,
+    HostObject, Runtime, RuntimeError, Value, ValueTag,
 };
+use bsl_vm::{Vm, VmError};
 
 #[derive(Debug, Default, Clone)]
 pub struct UnitTestState {
@@ -119,16 +120,40 @@ impl HostObject for UnitTestHost {
                 let code = decode_string_value(heap, code_value)?;
                 let expected = decode_string_value(heap, expected_value)?;
                 self.bump_checks();
-                match crate::compile::validate_source(&code) {
-                    Ok(()) => self.push_failure(format!(
-                        "Ожидалась ошибка компиляции с текстом '{expected}', но исходный код компилируется без ошибок"
-                    )),
+                match crate::compile::compile_source(&code) {
                     Err(error) => {
                         let message = error.to_string();
                         if !message.contains(&expected) {
                             self.push_failure(format!(
                                 "Ожидалась ошибка компиляции с текстом '{expected}', получено: {message}"
                             ));
+                        }
+                    }
+                    Ok(program) => {
+                        let mut runtime = Runtime::new();
+                        runtime.install_standard_globals();
+                        let mut vm = Vm::new(program, runtime);
+                        vm.set_registry(crate::registry::standard_registry());
+                        vm.set_search_paths(vec![crate::compile::stdlib_path()]);
+                        match vm.run_module_body() {
+                            Ok(_) => self.push_failure(format!(
+                                "Ожидалась ошибка с текстом '{expected}', но исходный код выполнен без ошибок"
+                            )),
+                            Err(VmError::BslException { message, .. }) => {
+                                if !message.contains(&expected) {
+                                    self.push_failure(format!(
+                                        "Ожидалась ошибка с текстом '{expected}', получено: {message}"
+                                    ));
+                                }
+                            }
+                            Err(error) => {
+                                let message = error.to_string();
+                                if !message.contains(&expected) {
+                                    self.push_failure(format!(
+                                        "Ожидалась ошибка с текстом '{expected}', получено: {message}"
+                                    ));
+                                }
+                            }
                         }
                     }
                 }
@@ -564,6 +589,11 @@ fn canonical_type_label(name: &str) -> String {
         "jsonreader" | "чтениеjson" => "ЧтениеJSON".to_string(),
         "textwriter" | "записьтекста" => "ЗаписьТекста".to_string(),
         "textreader" | "чтениетекста" => "ЧтениеТекста".to_string(),
+        "memorystream" | "потоквпамяти" => "ПотокВПамяти".to_string(),
+        "binarydata" | "двоичныеданные" => "ДвоичныеДанные".to_string(),
+        "datawriter" | "записьданных" => "ЗаписьДанных".to_string(),
+        "positioninstream" | "позициявпотоке" => "ПозицияВПотоке".to_string(),
+        "кодировкатекста" => "КодировкаТекста".to_string(),
         "file" | "файл" => "Файл".to_string(),
         "systeminfo" | "системнаяинформация" => "СистемнаяИнформация".to_string(),
         "object" | "объект" => "Объект".to_string(),

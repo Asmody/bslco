@@ -235,6 +235,9 @@ fn standard_registry_covers_m3_matrix() {
         ("ЗаписьТекста", &["TextWriter"]),
         ("ЧтениеТекста", &["TextReader"]),
         ("СистемнаяИнформация", &["SystemInfo"]),
+        ("ПотокВПамяти", &["MemoryStream"]),
+        ("ДвоичныеДанные", &["BinaryData"]),
+        ("ЗаписьДанных", &["DataWriter"]),
     ];
     for (name, aliases) in types.iter().copied() {
         for candidate in std::iter::once(name).chain(aliases.iter().copied()) {
@@ -256,6 +259,7 @@ fn standard_registry_covers_m3_matrix() {
         "ДопустимыйЗнак",
         "ПростоПеречисление",
         "КодировкаТекста",
+        "ПозицияВПотоке",
     ] {
         assert!(
             registry.find_global_property(name).is_some(),
@@ -354,6 +358,21 @@ fn standard_registry_covers_m3_matrix() {
             assert_eq!(found.id, function.id, "global alias {alias} target");
         }
     }
+}
+
+#[test]
+fn standard_registry_accepts_stream_and_encoding_members_in_source() {
+    let script = r#"Процедура Тест() 
+    Кодировка = КодировкаТекста.UTF8;
+    Позиция = ПозицияВПотоке.Начало;
+    Поток = Новый ПотокВПамяти;
+    Данные = Новый ДвоичныеДанные("data.bin");
+    Запись = Новый ЗаписьДанных(Поток, "UTF-8");
+КонецПроцедуры
+"#;
+    let (program, path) = compile_script("stream_members", script);
+    assert_eq!(program.modules.len(), 1);
+    let _ = fs::remove_dir_all(path.parent().unwrap());
 }
 
 #[test]

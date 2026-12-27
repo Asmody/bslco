@@ -8,6 +8,7 @@ pub mod heap;
 pub mod json;
 pub mod ops;
 pub mod runtime;
+pub mod streams;
 pub mod strings;
 pub mod table;
 pub mod tree;

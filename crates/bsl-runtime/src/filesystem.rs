@@ -237,6 +237,15 @@ pub(crate) fn write_text_append(raw: &str, text: &str) -> Result<(), RuntimeErro
     })
 }
 
+pub(crate) fn read_binary_file(raw: &str) -> Result<Vec<u8>, RuntimeError> {
+    let source = sanitize_path(raw);
+    if source.is_empty() {
+        return Err(RuntimeError::Bsl("Не указан путь файла".to_string()));
+    }
+    fs::read(Path::new(&source))
+        .map_err(|error| RuntimeError::Bsl(format!("Ошибка чтения файла '{source}': {error}")))
+}
+
 pub(crate) fn read_text_file(raw: &str) -> Result<String, RuntimeError> {
     let source = sanitize_path(raw);
     if source.is_empty() {

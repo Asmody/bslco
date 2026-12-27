@@ -30,6 +30,9 @@ pub fn standard_registry() -> ContextRegistry {
         ("ЗаписьТекста", &["TextWriter"][..]),
         ("ЧтениеТекста", &["TextReader"][..]),
         ("СистемнаяИнформация", &["SystemInfo"][..]),
+        ("ПотокВПамяти", &["MemoryStream"][..]),
+        ("ДвоичныеДанные", &["BinaryData"][..]),
+        ("ЗаписьДанных", &["DataWriter"][..]),
     ] {
         registry.register_type(name, aliases, true);
     }
@@ -42,6 +45,7 @@ pub fn standard_registry() -> ContextRegistry {
         "ДопустимыйЗнак",
         "ПростоПеречисление",
         "КодировкаТекста",
+        "ПозицияВПотоке",
     ] {
         registry.register_global_property(name, &[]);
     }

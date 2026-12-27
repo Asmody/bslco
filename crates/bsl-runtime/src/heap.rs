@@ -1,5 +1,7 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use crate::decimal::Decimal;
 use crate::error::RuntimeError;
@@ -79,6 +81,41 @@ pub struct TextWriterState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileState {
     pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryStreamInner {
+    pub data: Vec<u8>,
+    pub pos: usize,
+    pub closed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct MemoryStreamState {
+    pub inner: Rc<RefCell<MemoryStreamInner>>,
+    pub writable: bool,
+}
+
+impl PartialEq for MemoryStreamState {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.inner, &other.inner) && self.writable == other.writable
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BinaryDataState {
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DataWriterState {
+    pub stream: MemoryStreamState,
+}
+
+impl PartialEq for DataWriterState {
+    fn eq(&self, other: &Self) -> bool {
+        self.stream == other.stream
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -223,6 +260,9 @@ pub enum HeapObject {
     TextWriter(TextWriterState),
     TextReader(TextReaderState),
     File(FileState),
+    MemoryStream(MemoryStreamState),
+    BinaryData(BinaryDataState),
+    DataWriter(DataWriterState),
 }
 
 struct Slot {
@@ -553,6 +593,9 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::TextWriter(_)
         | HeapObject::TextReader(_)
         | HeapObject::File(_)
+        | HeapObject::MemoryStream(_)
+        | HeapObject::BinaryData(_)
+        | HeapObject::DataWriter(_)
         | HeapObject::ScriptInstance { fields: None, .. } => {}
     }
 }

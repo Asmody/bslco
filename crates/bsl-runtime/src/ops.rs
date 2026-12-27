@@ -161,6 +161,10 @@ pub(crate) fn canonical_type_name(name: &str) -> String {
         "xmlwriter" | "записьxml" => "ЗаписьXML".to_string(),
         "textwriter" | "записьтекста" => "ЗаписьТекста".to_string(),
         "textreader" | "чтениетекста" => "ЧтениеТекста".to_string(),
+        "memorystream" | "потоквпамяти" => "ПотокВПамяти".to_string(),
+        "binarydata" | "двоичныеданные" => "ДвоичныеДанные".to_string(),
+        "datawriter" | "записьданных" => "ЗаписьДанных".to_string(),
+        "positioninstream" | "позициявпотоке" => "ПозицияВПотоке".to_string(),
         "file" | "файл" => "Файл".to_string(),
         "systeminfo" | "системнаяинформация" => "СистемнаяИнформация".to_string(),
         "кодировкатекста" => "КодировкаТекста".to_string(),
@@ -259,6 +263,9 @@ pub fn type_name(heap: &Heap, value: Value) -> String {
                 Ok(HeapObject::TextWriter(_)) => "ЗаписьТекста".to_string(),
                 Ok(HeapObject::TextReader(_)) => "ЧтениеТекста".to_string(),
                 Ok(HeapObject::File(_)) => "Файл".to_string(),
+                Ok(HeapObject::MemoryStream(_)) => "ПотокВПамяти".to_string(),
+                Ok(HeapObject::BinaryData(_)) => "ДвоичныеДанные".to_string(),
+                Ok(HeapObject::DataWriter(_)) => "ЗаписьДанных".to_string(),
                 Ok(HeapObject::Decimal(_))
                 | Ok(HeapObject::String(_))
                 | Ok(HeapObject::Ref(_))
@@ -345,6 +352,9 @@ fn value_to_string_at(
                 HeapObject::TextWriter(_) => Ok("ЗаписьТекста".to_string()),
                 HeapObject::TextReader(_) => Ok("ЧтениеТекста".to_string()),
                 HeapObject::File(_) => Ok("Файл".to_string()),
+                HeapObject::MemoryStream(_) => Ok("ПотокВПамяти".to_string()),
+                HeapObject::BinaryData(_) => Ok("ДвоичныеДанные".to_string()),
+                HeapObject::DataWriter(_) => Ok("ЗаписьДанных".to_string()),
                 HeapObject::Decimal(_)
                 | HeapObject::String(_)
                 | HeapObject::Ref(_)

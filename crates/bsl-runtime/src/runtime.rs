@@ -274,8 +274,12 @@ impl Runtime {
         let simple_enum =
             self.alloc_enum_type("ПростоПеречисление", &["Элемент1", "Элемент2"]);
         self.set_named_global("простоперечисление", simple_enum);
-        let text_encoding = self.alloc_enum_type("КодировкаТекста", &["ANSI", "UTF8NoBOM"]);
+        let text_encoding =
+            self.alloc_enum_type("КодировкаТекста", &["ANSI", "UTF8NoBOM", "UTF8"]);
         self.set_named_global("КодировкаТекста", text_encoding);
+        let stream_position =
+            self.alloc_enum_type("ПозицияВПотоке", &["Начало", "Конец", "Текущая"]);
+        self.set_named_global("ПозицияВПотоке", stream_position);
     }
 
     pub fn host_roots(&self) -> Vec<Value> {
@@ -601,6 +605,21 @@ impl Runtime {
                     Err(RuntimeError::UnknownMember(name.to_string()))
                 }
             }
+            ObjectKind::MemoryStream => {
+                if crate::streams::is_memory_stream_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::BinaryData => Err(RuntimeError::UnknownMember(name.to_string())),
+            ObjectKind::DataWriter => {
+                if crate::streams::is_data_writer_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
             ObjectKind::File => file_member_get(self, object_id, name),
             ObjectKind::Host(host_id) => {
                 let found = {
@@ -685,6 +704,9 @@ impl Runtime {
             | ObjectKind::Reflector
             | ObjectKind::TextWriter
             | ObjectKind::TextReader
+            | ObjectKind::MemoryStream
+            | ObjectKind::BinaryData
+            | ObjectKind::DataWriter
             | ObjectKind::File
             | ObjectKind::Array
             | ObjectKind::FixedArray
@@ -772,6 +794,9 @@ impl Runtime {
                     | ObjectKind::Reflector
                     | ObjectKind::TextWriter
                     | ObjectKind::TextReader
+                    | ObjectKind::MemoryStream
+                    | ObjectKind::BinaryData
+                    | ObjectKind::DataWriter
                     | ObjectKind::File
                     | ObjectKind::JsonReader
                     | ObjectKind::Host(_)
@@ -854,6 +879,9 @@ impl Runtime {
                     | ObjectKind::Reflector
                     | ObjectKind::TextWriter
                     | ObjectKind::TextReader
+                    | ObjectKind::MemoryStream
+                    | ObjectKind::BinaryData
+                    | ObjectKind::DataWriter
                     | ObjectKind::File
                     | ObjectKind::JsonReader
                     | ObjectKind::Host(_)
@@ -943,6 +971,13 @@ impl Runtime {
             }
             ObjectKind::TextReader => {
                 call_text_reader_method(self, object_id, name, args)
+            }
+            ObjectKind::MemoryStream => {
+                crate::streams::call_memory_stream_method(self, object_id, name, args)
+            }
+            ObjectKind::BinaryData => Err(RuntimeError::UnknownMethod(name.to_string())),
+            ObjectKind::DataWriter => {
+                crate::streams::call_data_writer_method(self, object_id, name, args)
             }
             ObjectKind::File => call_file_method(self, object_id, name, args),
             ObjectKind::Host(host_id) => {
@@ -1845,6 +1880,9 @@ impl Runtime {
                         | ObjectKind::Reflector
                         | ObjectKind::TextWriter
                         | ObjectKind::TextReader
+                        | ObjectKind::MemoryStream
+                        | ObjectKind::BinaryData
+                        | ObjectKind::DataWriter
                         | ObjectKind::File => self.member_get(object, &name),
                         ObjectKind::Array
                         | ObjectKind::FixedArray
@@ -1931,6 +1969,9 @@ impl Runtime {
                         | ObjectKind::Reflector
                         | ObjectKind::TextWriter
                         | ObjectKind::TextReader
+                        | ObjectKind::MemoryStream
+                        | ObjectKind::BinaryData
+                        | ObjectKind::DataWriter
                         | ObjectKind::File
                         | ObjectKind::JsonReader
                         | ObjectKind::Host(_)
@@ -2039,6 +2080,9 @@ impl Runtime {
             }
             "записьтекста" | "textwriter" => self.new_text_writer_object(&args),
             "чтениетекста" | "textreader" => self.new_text_reader_object(&args),
+            "потоквпамяти" | "memorystream" => crate::streams::new_memory_stream(self, &args),
+            "двоичныеданные" | "binarydata" => crate::streams::new_binary_data(self, &args),
+            "записьданных" | "datawriter" => crate::streams::new_data_writer(self, &args),
             "таблицазначений" | "valuetable" => Ok(table::new_value_table(self)),
             "деревозначений" | "valuetree" => Ok(tree::new_value_tree(self)),
             "файл" | "file" => self.new_file_object(&args),
@@ -2342,6 +2386,9 @@ impl Runtime {
                     | HeapObject::Reflector
                     | HeapObject::TextWriter(_)
                     | HeapObject::TextReader(_)
+                    | HeapObject::MemoryStream(_)
+                    | HeapObject::BinaryData(_)
+                    | HeapObject::DataWriter(_)
                     | HeapObject::File(_)
                     | HeapObject::ScriptInstance { .. } => {
                         return Err(RuntimeError::Unsupported(format!(
@@ -2754,6 +2801,9 @@ enum ObjectKind {
     Reflector,
     TextWriter,
     TextReader,
+    MemoryStream,
+    BinaryData,
+    DataWriter,
     File,
     Host(HostId),
     Other,
@@ -2790,6 +2840,9 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::Reflector => ObjectKind::Reflector,
         HeapObject::TextWriter(_) => ObjectKind::TextWriter,
         HeapObject::TextReader(_) => ObjectKind::TextReader,
+        HeapObject::MemoryStream(_) => ObjectKind::MemoryStream,
+        HeapObject::BinaryData(_) => ObjectKind::BinaryData,
+        HeapObject::DataWriter(_) => ObjectKind::DataWriter,
         HeapObject::File(_) => ObjectKind::File,
         HeapObject::Host { id, .. } => ObjectKind::Host(*id),
         HeapObject::Decimal(_)

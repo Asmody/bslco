@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use bsl_conformance::run_test_file;
+use bsl_conformance::{run_test_file, run_test_file_with_gc_stress};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -241,5 +241,49 @@ fn file_object_path_metadata_date_and_directory_globals_pass_in_harness() {
     assert_eq!(report.failed_tests, 0, "report: {report:?}");
     assert!(report.ok(), "report: {report:?}");
     assert!(report.checks >= 25, "report: {report:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stream_view_binary_and_text_objects_survive_gc_stress() {
+    let script = r#"Перем юТест;
+
+Функция ПолучитьСписокТестов(ЮнитТестирование) Экспорт
+    юТест = ЮнитТестирование;
+    ВсеТесты = Новый Массив;
+    ВсеТесты.Добавить("ТестПотокиПриСбореМусора");
+    Возврат ВсеТесты;
+КонецФункции
+
+Процедура ТестПотокиПриСбореМусора() Экспорт
+    Врем = юТест.ИмяВременногоФайла("bin");
+    ФайлЗапись = Новый ЗаписьТекста(Врем, КодировкаТекста.UTF8NoBOM);
+    ФайлЗапись.Записать("abc");
+    ФайлЗапись.Закрыть();
+    Данные = Новый ДвоичныеДанные(Врем);
+    Поток = Новый ПотокВПамяти();
+    Вид = Поток.ПолучитьПотокТолькоДляЧтения();
+    ДанныеЗапись = Новый ЗаписьДанных(Поток, "UTF-8");
+    ДанныеЗапись.Записать(Данные);
+    юТест.ПроверитьРавенство(Поток.Размер(), 3);
+    Поток.Перейти(0, ПозицияВПотоке.Начало);
+    ДанныеЗапись.Записать(Данные);
+    юТест.ПроверитьРавенство(Вид.Размер(), 3);
+    Чтение = Новый ЧтениеТекста(Врем);
+    Текст = Чтение.Прочитать();
+    Чтение.Закрыть();
+    юТест.ПроверитьРавенство(Текст, "abc");
+    Поток.Закрыть();
+    юТест.УдалитьВременныеФайлы();
+КонецПроцедуры
+"#;
+    let dir = temp_dir("stream_gc_stress");
+    let path = write_script(&dir, "main.os", script);
+    let report =
+        run_test_file_with_gc_stress(&path).expect("run stream gc-stress script");
+    assert_eq!(report.total_tests, 1, "report: {report:?}");
+    assert_eq!(report.failed_tests, 0, "report: {report:?}");
+    assert!(report.ok(), "report: {report:?}");
+    assert_eq!(report.checks, 3, "report: {report:?}");
     let _ = fs::remove_dir_all(&dir);
 }

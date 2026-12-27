@@ -24,6 +24,9 @@ pub fn test_registry() -> ContextRegistry {
     registry.register_type("ЗаписьТекста", &["TextWriter"], true);
     registry.register_type("ЧтениеТекста", &["TextReader"], true);
     registry.register_type("СистемнаяИнформация", &["SystemInfo"], true);
+    registry.register_type("ПотокВПамяти", &["MemoryStream"], true);
+    registry.register_type("ДвоичныеДанные", &["BinaryData"], true);
+    registry.register_type("ЗаписьДанных", &["DataWriter"], true);
     for name in [
         "ТипЗнч",
         "Тип",
@@ -134,6 +137,7 @@ pub fn test_registry() -> ContextRegistry {
     registry.register_global_property("ДопустимыйЗнак", &[]);
     registry.register_global_property("ПростоПеречисление", &[]);
     registry.register_global_property("КодировкаТекста", &[]);
+    registry.register_global_property("ПозицияВПотоке", &[]);
     registry.register_global_function(
         "ПолучитьИмяВременногоФайла",
         &[],

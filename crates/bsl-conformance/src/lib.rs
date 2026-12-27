@@ -3,7 +3,7 @@ pub mod harness;
 pub mod registry;
 pub mod report;
 
-pub use compile::{compile_file, validate_source, CompileError};
+pub use compile::{compile_file, compile_source, validate_source, CompileError};
 pub use harness::{UnitTestHost, UnitTestState};
 pub use registry::standard_registry;
 pub use report::{

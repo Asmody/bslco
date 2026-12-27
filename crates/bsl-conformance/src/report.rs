@@ -1,7 +1,9 @@
 use std::cell::RefCell;
 use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Mutex;
 
 use bsl_runtime::{decode_utf16, type_name, Heap, HeapObject, Runtime, Value, ValueTag};
 use bsl_vm::{TraceFrame, Vm, VmError};
@@ -69,13 +71,46 @@ pub fn run_test_file_with_gc_stress(path: &Path) -> Result<TestReport, RunError>
     run_test_file_inner(path, true)
 }
 
+static RUN_TEST_CWD_LOCK: Mutex<()> = Mutex::new(());
+
+struct CurrentDirRestore {
+    previous: Option<PathBuf>,
+}
+
+impl Drop for CurrentDirRestore {
+    fn drop(&mut self) {
+        if let Some(previous) = &self.previous {
+            let _ = std::env::set_current_dir(previous);
+        }
+    }
+}
+
 fn run_test_file_inner(path: &Path, gc_stress: bool) -> Result<TestReport, RunError> {
-    let module_name = path
+    let canonical_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let module_name = canonical_path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("")
         .to_string();
-    let program = compile_file(path).map_err(RunError::Compile)?;
+    let _cwd_guard_lock = RUN_TEST_CWD_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let previous_dir = std::env::current_dir().ok();
+    let _cwd_restore = CurrentDirRestore {
+        previous: previous_dir,
+    };
+    if let Some(parent) = canonical_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::env::set_current_dir(parent).map_err(|error| {
+            RunError::Vm(VmError::Internal(format!(
+                "Ошибка установки текущего каталога '{}': {error}",
+                parent.display()
+            )))
+        })?;
+    }
+    let program = compile_file(&canonical_path).map_err(RunError::Compile)?;
 
     let mut runtime = Runtime::new();
     if gc_stress {
