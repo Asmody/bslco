@@ -1,0 +1,10 @@
+[package]
+name = "bsl-llvm"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+bsl-abi = { path = "../bsl-abi" }
+bsl-ir = { path = "../bsl-ir" }
+bsl-semantics = { path = "../bsl-semantics" }
+bsl-syntax = { path = "../bsl-syntax" }

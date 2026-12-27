@@ -34,6 +34,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bsl-llvm"
+version = "0.1.0"
+dependencies = [
+ "bsl-abi",
+ "bsl-ir",
+ "bsl-semantics",
+ "bsl-syntax",
+]
+
+[[package]]
 name = "bsl-runtime"
 version = "0.1.0"
 dependencies = [

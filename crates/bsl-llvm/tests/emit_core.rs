@@ -1,0 +1,1626 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use bsl_abi::{AbiType, HELPERS};
+use bsl_ir::{
+    lower_module, lower_program, AirBlock, AirCallTarget, AirConst, AirFunction, AirGlobal,
+    AirInstr, AirModule, AirNewType, AirOp, AirSlot, AirTerminator, AirType, SlotRef,
+};
+use bsl_llvm::{emit_program_core, find_clang, AotTarget, LlvmError, LlvmProgram};
+use bsl_semantics::{
+    bind_graph, bind_module, ContextRegistry, ExportId, GlobalFunctionId, GlobalPropertyId,
+    LinkedProgram, ModuleExports, ModuleLoader, ParamInfo,
+};
+use bsl_syntax::{parse_module, BinaryOp, SourceId, SourceText, Span, UnaryOp};
+
+fn test_registry() -> ContextRegistry {
+    let mut registry = ContextRegistry::new();
+    let mut register = |name: &str, required: usize, optional: usize| {
+        let mut params = Vec::with_capacity(required + optional);
+        for index in 0..required {
+            params.push(ParamInfo::required(&format!("Аргумент{}", index + 1)).by_value());
+        }
+        for index in 0..optional {
+            params
+                .push(ParamInfo::optional(&format!("Аргумент{}", required + index + 1)).by_value());
+        }
+        registry.register_global_function(name, &[], params, true);
+    };
+    register("Сообщить", 1, 1);
+    register("СтрДлина", 1, 0);
+    register("Строка", 1, 0);
+    register("ОписаниеОшибки", 0, 0);
+    register("ИнформацияОбОшибке", 0, 0);
+    registry
+}
+
+fn compile_single(source: &str) -> (LinkedProgram, Vec<AirModule>) {
+    let text = SourceText::new(SourceId(0), "main.os", source);
+    let parsed = parse_module(&text);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let bound = bind_module(&parsed.module, &test_registry());
+    assert!(bound.diagnostics.is_empty(), "{:?}", bound.diagnostics);
+    let lowered = lower_module(&bound.module, "main");
+    assert!(lowered.diagnostics.is_empty(), "{:?}", lowered.diagnostics);
+    assert_eq!(
+        lowered.module.validate(),
+        Ok(()),
+        "{:?}",
+        lowered.module.validate()
+    );
+    let program = LinkedProgram {
+        modules: vec![bound.module],
+        exports: vec![ModuleExports {
+            module: 0,
+            name: "main".to_string(),
+            exports: Vec::new(),
+        }],
+        diagnostics: Vec::new(),
+    };
+    (program, vec![lowered.module])
+}
+
+fn linked_program_only(source: &str) -> LinkedProgram {
+    compile_single(source).0
+}
+
+fn compile_two_modules(
+    name: &str,
+    main_source: &str,
+    lib_source: &str,
+) -> (LinkedProgram, Vec<AirModule>) {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("bslc_m4a_task3_{}_{}", name, std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let entry = dir.join("main.os");
+    fs::write(&entry, main_source).unwrap();
+    fs::write(dir.join("lib.os"), lib_source).unwrap();
+    let graph = ModuleLoader::new(Vec::new())
+        .load(&entry)
+        .expect("load modules");
+    assert!(graph.diagnostics.is_empty(), "{:?}", graph.diagnostics);
+    let program = bind_graph(&graph, &test_registry());
+    assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+    let lowered = lower_program(&program);
+    assert!(lowered.diagnostics.is_empty(), "{:?}", lowered.diagnostics);
+    assert_eq!(lowered.modules.len(), program.modules.len());
+    for module in &lowered.modules {
+        assert_eq!(module.validate(), Ok(()), "{:?}", module.validate());
+    }
+    let _ = fs::remove_dir_all(&dir);
+    (program, lowered.modules)
+}
+
+fn emit(source: &str) -> LlvmProgram {
+    let (program, modules) = compile_single(source);
+    emit_program_core(&program, &modules, AotTarget::WindowsX64Msvc).expect("emit core")
+}
+
+fn emit_with_target(source: &str, target: AotTarget) -> LlvmProgram {
+    let (program, modules) = compile_single(source);
+    emit_program_core(&program, &modules, target).expect("emit core")
+}
+
+fn module_by_name<'a>(program: &'a LlvmProgram, name: &str) -> &'a bsl_llvm::LlvmModule {
+    program
+        .modules
+        .iter()
+        .find(|module| module.name == name)
+        .unwrap_or_else(|| panic!("module {name} not found"))
+}
+
+fn module_id_by_name(program: &LinkedProgram, name: &str) -> u32 {
+    (0..program.modules.len() as u32)
+        .find(|id| {
+            program
+                .module_exports(*id)
+                .map(|exports| exports.name == name)
+                .unwrap_or(false)
+        })
+        .expect("module id")
+}
+
+fn extract_function(ir: &str, symbol: &str) -> String {
+    let marker = format!("define dso_local i32 @{symbol}(");
+    let start = ir
+        .find(&marker)
+        .unwrap_or_else(|| panic!("function {symbol} not found in:\n{ir}"));
+    let rest = &ir[start..];
+    let end = rest
+        .find("\n}\n")
+        .map(|index| index + 3)
+        .unwrap_or(rest.len());
+    rest[..end].to_string()
+}
+
+fn block_lines<'a>(ir: &'a str, label: &str) -> Vec<&'a str> {
+    let marker = format!("{label}:");
+    let mut lines = ir.lines();
+    let mut found = false;
+    for line in lines.by_ref() {
+        if line == marker {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "label {label} not found in:\n{ir}");
+    let mut out = Vec::new();
+    for line in lines {
+        if !line.starts_with(' ') && line.ends_with(':') {
+            break;
+        }
+        out.push(line);
+    }
+    out
+}
+
+fn llvm_escape(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for &byte in bytes {
+        match byte {
+            b'"' | b'\\' => {
+                out.push('\\');
+                out.push_str(&format!("{byte:02X}"));
+            }
+            0x20..=0x7e => out.push(byte as char),
+            _ => out.push_str(&format!("\\{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn extract_slot_gep_indices(ir: &str) -> Vec<usize> {
+    let prefix = "getelementptr inbounds %bsl.Value, ptr %slots, i64 ";
+    let mut indices = Vec::new();
+    for line in ir.lines() {
+        if let Some(pos) = line.find(prefix) {
+            let rest = &line[pos + prefix.len()..];
+            let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+            if let Ok(index) = digits.parse::<usize>() {
+                indices.push(index);
+            }
+        }
+    }
+    indices
+}
+
+fn extract_helper_slot_indices(ir: &str, helper: &str) -> Vec<u32> {
+    let prefix = format!("@{helper}(ptr %rt, ptr %slots, i32 ");
+    let mut indices = Vec::new();
+    for line in ir.lines() {
+        if let Some(pos) = line.find(&prefix) {
+            let rest = &line[pos + prefix.len()..];
+            let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+            if let Ok(index) = digits.parse::<u32>() {
+                indices.push(index);
+            }
+        }
+    }
+    indices
+}
+
+fn abi_llvm_type(ty: AbiType) -> &'static str {
+    match ty {
+        AbiType::Void => "void",
+        AbiType::Status | AbiType::U32 => "i32",
+        AbiType::PtrMutRt
+        | AbiType::PtrConstValue
+        | AbiType::PtrMutValue
+        | AbiType::PtrConstU8
+        | AbiType::PtrMutI32
+        | AbiType::PtrConstFrameDesc
+        | AbiType::NativeEntry => "ptr",
+    }
+}
+
+fn module_with_instr(instr: AirInstr, value_count: u32) -> AirModule {
+    AirModule {
+        name: "main".to_string(),
+        module_id: Some(0),
+        span: Span::default(),
+        globals: Vec::new(),
+        functions: vec![AirFunction {
+            id: 0,
+            name: "Ф".to_string(),
+            symbol: None,
+            annotations: Vec::new(),
+            params: Vec::new(),
+            slots: Vec::new(),
+            value_count,
+            entry: 0,
+            blocks: vec![AirBlock {
+                id: 0,
+                handler: false,
+                ops: vec![AirOp {
+                    instr,
+                    unwind: None,
+                    span: Span::default(),
+                }],
+                terminator: AirTerminator::Return { value: None },
+                span: Span::default(),
+            }],
+            span: Span::default(),
+        }],
+    }
+}
+
+fn emit_handcrafted(module: AirModule) -> Result<LlvmProgram, LlvmError> {
+    let program = linked_program_only("Перем Значение;");
+    emit_program_core(&program, &[module], AotTarget::WindowsX64Msvc)
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn snapshot_empty_module_windows() {
+    let program = emit("Перем Значение;");
+    assert_eq!(program.modules.len(), 1);
+    let module = &program.modules[0];
+    assert_eq!(module.module_id, 0);
+    assert_eq!(module.name, "main");
+    assert_eq!(module.file, "module_0_main.ll");
+    assert_eq!(module.global_count, 1);
+    assert_eq!(module.entry_symbol.as_deref(), Some("bsl_fn_m0_f0"));
+    assert_eq!(module.ir, include_str!("snapshots/empty_module_windows.ll"));
+}
+
+#[test]
+fn snapshot_core_function_windows() {
+    let program = emit(
+        "Перем Счетчик;\n\
+         Функция Ф(А, Б = 2)\n\
+             Счетчик = А + Б;\n\
+             Возврат Счетчик;\n\
+         КонецФункции",
+    );
+    let ir = &program.modules[0].ir;
+    let function = extract_function(ir, "bsl_fn_m0_f1");
+    assert_eq!(function, include_str!("snapshots/core_function_windows.ll"));
+}
+
+// ---------------------------------------------------------------------------
+// Determinism, target and metadata invariants
+// ---------------------------------------------------------------------------
+
+#[test]
+fn emission_is_deterministic_and_target_aware() {
+    let source = "Перем Г;\n\
+                  Процедура П(Знач А)\n\
+                      Г = А;\n\
+                  КонецПроцедуры";
+    let (linked, modules) = compile_single(source);
+    let first = emit_program_core(&linked, &modules, AotTarget::WindowsX64Msvc).unwrap();
+    let second = emit_program_core(&linked, &modules, AotTarget::WindowsX64Msvc).unwrap();
+    assert_eq!(first, second);
+
+    let linux = emit_program_core(&linked, &modules, AotTarget::LinuxX64Gnu).unwrap();
+    assert_eq!(first.target, AotTarget::WindowsX64Msvc);
+    assert_eq!(linux.target, AotTarget::LinuxX64Gnu);
+    assert_eq!(first.modules[0].file, linux.modules[0].file);
+    assert_eq!(first.modules[0].name, linux.modules[0].name);
+    assert_ne!(first.modules[0].ir, linux.modules[0].ir);
+    assert!(first.modules[0]
+        .ir
+        .contains("target triple = \"x86_64-pc-windows-msvc\""));
+    assert!(linux.modules[0]
+        .ir
+        .contains("target triple = \"x86_64-unknown-linux-gnu\""));
+    assert!(!first.modules[0].ir.contains("C:\\"));
+    assert!(!first.modules[0].ir.contains("C:/"));
+    assert!(!first.modules[0].ir.contains("main.os"));
+    assert!(!linux.modules[0].ir.contains("main.os"));
+
+    assert_eq!(AotTarget::WindowsX64Msvc.triple(), "x86_64-pc-windows-msvc");
+    assert_eq!(AotTarget::LinuxX64Gnu.triple(), "x86_64-unknown-linux-gnu");
+    #[cfg(windows)]
+    assert_eq!(AotTarget::host(), AotTarget::WindowsX64Msvc);
+    #[cfg(target_os = "linux")]
+    assert_eq!(AotTarget::host(), AotTarget::LinuxX64Gnu);
+}
+
+#[test]
+fn helper_declarations_match_abi_manifest() {
+    let program = emit("Перем Значение;");
+    let ir = &program.modules[0].ir;
+    let expected: Vec<String> = HELPERS
+        .iter()
+        .map(|spec| {
+            let params: Vec<&str> = spec
+                .params
+                .iter()
+                .map(|param| abi_llvm_type(param.ty))
+                .collect();
+            format!(
+                "declare {} @{}({})",
+                abi_llvm_type(spec.ret),
+                spec.name,
+                params.join(", ")
+            )
+        })
+        .collect();
+    let actual: Vec<&str> = ir
+        .lines()
+        .filter(|line| line.starts_with("declare "))
+        .collect();
+    let expected_refs: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_eq!(actual, expected_refs);
+    assert_eq!(actual.len(), 43);
+    assert!(ir.contains("%bsl.Value = type { i8, [7 x i8], i64 }"));
+    assert!(ir.contains("%bsl.FrameDesc = type { i32, i32 }"));
+    assert!(!ir.contains("ptr addrspace"));
+    assert!(!ir.contains("*%bsl.Value"));
+}
+
+#[test]
+fn function_symbols_and_metadata_for_program() {
+    let (program, modules) = compile_two_modules(
+        "symbols",
+        "#Использовать lib\n\
+         Функция Основная()\n\
+             Возврат lib.Сложить(1, 2);\n\
+         КонецФункции",
+        "Функция Сложить(А, Б) Экспорт\n\
+             Возврат А + Б;\n\
+         КонецФункции",
+    );
+    let emitted = emit_program_core(&program, &modules, AotTarget::WindowsX64Msvc).unwrap();
+    let main_id = module_id_by_name(&program, "main");
+    let lib_id = module_id_by_name(&program, "lib");
+
+    let mut all_symbols = BTreeSet::new();
+    for (mid, air) in modules.iter().enumerate() {
+        let mid = mid as u32;
+        let meta = emitted
+            .modules
+            .iter()
+            .find(|module| module.module_id == mid)
+            .unwrap();
+        assert_eq!(meta.name, air.name);
+        assert_eq!(meta.global_count, air.globals.len());
+        assert_eq!(
+            meta.entry_symbol.as_deref(),
+            Some(format!("bsl_fn_m{mid}_f0").as_str())
+        );
+        assert!(meta.file.starts_with(&format!("module_{mid}_")));
+        assert!(meta.file.ends_with(".ll"));
+        for function in &air.functions {
+            let symbol = format!("bsl_fn_m{mid}_f{}", function.id);
+            assert!(all_symbols.insert(symbol.clone()), "duplicate {symbol}");
+            assert!(
+                meta.ir.contains(&format!(
+                    "define dso_local i32 @{symbol}(ptr %rt, ptr %args, i32 %argc, ptr %out)"
+                )),
+                "missing definition {symbol} in:\n{}",
+                meta.ir
+            );
+            let symbol_meta = emitted
+                .symbols
+                .iter()
+                .find(|item| item.symbol == symbol)
+                .unwrap_or_else(|| panic!("missing metadata {symbol}"));
+            assert_eq!(symbol_meta.module_id, mid);
+            assert_eq!(symbol_meta.func_id, function.id);
+            assert_eq!(symbol_meta.air_name, function.name);
+            assert_eq!(symbol_meta.is_entry, function.name == "$entry");
+        }
+    }
+    assert_eq!(emitted.symbols.len(), all_symbols.len());
+    let main_meta = module_by_name(&emitted, "main");
+    let lib_meta = module_by_name(&emitted, "lib");
+    let lib_function = modules[lib_id as usize]
+        .functions
+        .iter()
+        .find(|function| function.name == "Сложить")
+        .unwrap();
+    assert!(main_meta.ir.contains(&format!(
+        "call i32 @bsl_fn_m{lib_id}_f{}(ptr %rt",
+        lib_function.id
+    )));
+    assert!(lib_meta.ir.contains(&format!(
+        "define dso_local i32 @bsl_fn_m{lib_id}_f{}(ptr %rt, ptr %args, i32 %argc, ptr %out)",
+        lib_function.id
+    )));
+    assert_eq!(main_id, module_id_by_name(&program, "main"));
+}
+
+// ---------------------------------------------------------------------------
+// Frames, slots, raw SSA temporaries and zero-slot functions
+// ---------------------------------------------------------------------------
+
+#[test]
+fn frame_layout_slot_access_and_zero_slot_function() {
+    let source = "Перем Глоб;\n\
+                  Функция Ф(А, Б)\n\
+                      Л = А + Б;\n\
+                      Глоб = Л;\n\
+                      Л = Глоб;\n\
+                      Возврат Л;\n\
+                  КонецФункции";
+    let (linked, modules) = compile_single(source);
+    let emitted = emit_program_core(&linked, &modules, AotTarget::WindowsX64Msvc).unwrap();
+    let ir = &emitted.modules[0].ir;
+    let air_function = modules[0]
+        .functions
+        .iter()
+        .find(|function| function.name == "Ф")
+        .unwrap();
+    let fid = air_function.id;
+    let local_slots = air_function.slots.len();
+    let total_slots = local_slots + air_function.value_count as usize;
+    let alloc_slots = total_slots.max(1);
+    let function_ir = extract_function(ir, &format!("bsl_fn_m0_f{fid}"));
+
+    assert!(function_ir.contains(&format!(
+        "%slots = alloca [{alloc_slots} x %bsl.Value], align 8"
+    )));
+    assert!(ir.contains(&format!(
+        "@bsl.frame.m0.f{fid} = private unnamed_addr constant %bsl.FrameDesc {{ i32 {total_slots}, i32 0 }}, align 4"
+    )));
+    let frame_push =
+        format!("call void @bsl_frame_push(ptr %rt, ptr %slots, ptr @bsl.frame.m0.f{fid})");
+    let push_pos = function_ir.find(&frame_push).expect("frame push");
+    let first_helper = [
+        "bsl_local_get",
+        "bsl_local_set",
+        "bsl_binary",
+        "bsl_raise_message",
+    ]
+    .iter()
+    .filter_map(|helper| function_ir.find(&format!("@{helper}(")))
+    .min()
+    .unwrap();
+    assert!(
+        push_pos < first_helper,
+        "frame must be pushed before helpers"
+    );
+
+    let entry = &function_ir[..push_pos];
+    let init_stores = entry
+        .lines()
+        .filter(|line| {
+            line.contains("store %bsl.Value { i8 0, [7 x i8] zeroinitializer, i64 0 }, ptr %slotp")
+        })
+        .count();
+    assert_eq!(init_stores, alloc_slots);
+
+    assert!(function_ir.contains("call i32 @bsl_local_get(ptr %rt, ptr %slots, i32 "));
+    assert!(function_ir.contains("call i32 @bsl_local_set(ptr %rt, ptr %slots, i32 "));
+    assert!(function_ir.contains("call i32 @bsl_global_get(ptr %rt, i32 0, i32 0, ptr "));
+    assert!(function_ir.contains("call i32 @bsl_global_set(ptr %rt, i32 0, i32 0, ptr "));
+
+    let get_indices = extract_helper_slot_indices(&function_ir, "bsl_local_get");
+    let set_indices = extract_helper_slot_indices(&function_ir, "bsl_local_set");
+    assert!(!get_indices.is_empty());
+    assert!(!set_indices.is_empty());
+    for index in get_indices.iter().chain(set_indices.iter()) {
+        assert!(
+            (*index as usize) < local_slots,
+            "named-local helper accessed non-local slot {index}"
+        );
+    }
+    let gep_indices = extract_slot_gep_indices(&function_ir);
+    assert!(gep_indices.iter().all(|index| *index < total_slots));
+    assert!(
+        gep_indices.iter().any(|index| *index >= local_slots),
+        "expected raw SSA temporary accesses, got {gep_indices:?}"
+    );
+    assert!(function_ir.contains("load %bsl.Value, ptr "));
+
+    // Zero-slot entry function: max(1, 0) alloca, FrameDesc slot_count 0,
+    // one Undefined initialization store, and pop on every exit path.
+    let entry_ir = extract_function(ir, "bsl_fn_m0_f0");
+    assert!(entry_ir.contains("%slots = alloca [1 x %bsl.Value], align 8"));
+    assert!(ir.contains(
+        "@bsl.frame.m0.f0 = private unnamed_addr constant %bsl.FrameDesc { i32 0, i32 0 }, align 4"
+    ));
+    let entry_init = entry_ir
+        .lines()
+        .filter(|line| {
+            line.contains("store %bsl.Value { i8 0, [7 x i8] zeroinitializer, i64 0 }, ptr %slotp")
+        })
+        .count();
+    assert_eq!(entry_init, 1);
+    let pop_count = entry_ir
+        .matches("call void @bsl_frame_pop(ptr %rt)")
+        .count();
+    assert_eq!(pop_count, 3);
+
+    let ok_ret = block_lines(&entry_ir, "bsl.exit.ok.ret");
+    assert!(ok_ret.contains(&"  call void @bsl_frame_pop(ptr %rt)"));
+    assert!(ok_ret.contains(&"  ret i32 0"));
+    let bsl_exit = block_lines(&entry_ir, "bsl.exit.bsl");
+    assert!(bsl_exit
+        .iter()
+        .any(|line| line.contains("call void @bsl_safepoint(ptr %rt)")));
+    assert!(bsl_exit.contains(&"  call void @bsl_frame_pop(ptr %rt)"));
+    assert!(bsl_exit.contains(&"  ret i32 1"));
+    let internal_exit = block_lines(&entry_ir, "bsl.exit.internal");
+    assert!(internal_exit.contains(&"  call void @bsl_frame_pop(ptr %rt)"));
+    assert!(internal_exit.contains(&"  ret i32 2"));
+}
+
+// ---------------------------------------------------------------------------
+// Constants, operators and flags
+// ---------------------------------------------------------------------------
+
+#[test]
+fn constants_and_operator_helpers() {
+    let program = emit(
+        "Функция Ф()\n\
+             А = 1 + 2 * 3;\n\
+             Б = -А;\n\
+             В = Не А;\n\
+             Г = (А = Б) И (Б <> В);\n\
+             Д = Неопределено;\n\
+             Е = Null;\n\
+             Ж = \"привет\";\n\
+             З = '20240101';\n\
+             Возврат Ж;\n\
+         КонецФункции",
+    );
+    let ir = &program.modules[0].ir;
+    let function = extract_function(ir, "bsl_fn_m0_f1");
+
+    assert!(function.contains("call i32 @bsl_const_number("));
+    assert!(function.contains("call i32 @bsl_const_string("));
+    assert!(function.contains("call i32 @bsl_const_date("));
+    assert!(function.contains("call i32 @bsl_binary("));
+    assert!(function.contains("call i32 @bsl_unary("));
+    assert!(function.contains("call i32 @bsl_to_bool("));
+    assert!(function.contains("call i32 @bsl_condition("));
+
+    assert!(function.contains("store %bsl.Value { i8 0, [7 x i8] zeroinitializer, i64 0 }, ptr "));
+    assert!(function.contains("store %bsl.Value { i8 1, [7 x i8] zeroinitializer, i64 0 }, ptr "));
+    assert!(
+        function.contains("insertvalue %bsl.Value { i8 2, [7 x i8] zeroinitializer, i64 0 }, i64 ")
+    );
+    assert!(function.contains("zext i32 "));
+    assert!(function.contains("to i64"));
+
+    let raw = "\"привет\"";
+    let expected_global = format!(
+        "private unnamed_addr constant [{} x i8] c\"{}\\00\", align 1",
+        raw.len() + 1,
+        llvm_escape(raw.as_bytes())
+    );
+    assert!(
+        ir.contains(&expected_global),
+        "missing escaped string global {expected_global}\n{ir}"
+    );
+    let date_raw = "'20240101'";
+    let expected_date = format!(
+        "private unnamed_addr constant [{} x i8] c\"{}\\00\", align 1",
+        date_raw.len() + 1,
+        llvm_escape(date_raw.as_bytes())
+    );
+    assert!(ir.contains(&expected_date), "missing date literal global");
+}
+
+#[test]
+fn omitted_constant_uses_direct_tag_10() {
+    let program = emit(
+        "Функция Ф(А = 1, Б = 2)\n\
+             Возврат А + Б;\n\
+         КонецФункции\n\
+         Функция Г()\n\
+             Возврат Ф(, 5);\n\
+         КонецФункции",
+    );
+    let ir = &program.modules[0].ir;
+    let caller = extract_function(ir, "bsl_fn_m0_f2");
+    assert!(caller.contains("store %bsl.Value { i8 10, [7 x i8] zeroinitializer, i64 0 }, ptr "));
+    assert!(caller.contains("@bsl_fn_m0_f1(ptr %rt, ptr %bsl.args."));
+}
+
+#[test]
+fn all_unary_and_binary_operation_discriminants_are_emitted() {
+    let unary_ops = [UnaryOp::Plus, UnaryOp::Minus, UnaryOp::Not];
+    let binary_ops = [
+        BinaryOp::Add,
+        BinaryOp::Sub,
+        BinaryOp::Mul,
+        BinaryOp::Div,
+        BinaryOp::Mod,
+        BinaryOp::Eq,
+        BinaryOp::NotEq,
+        BinaryOp::Lt,
+        BinaryOp::Le,
+        BinaryOp::Gt,
+        BinaryOp::Ge,
+        BinaryOp::And,
+        BinaryOp::Or,
+    ];
+    let mut ops = Vec::new();
+    for op in unary_ops {
+        ops.push(AirOp {
+            instr: AirInstr::Unary {
+                dest: 1,
+                op,
+                operand: 0,
+            },
+            unwind: None,
+            span: Span::default(),
+        });
+    }
+    for op in binary_ops {
+        ops.push(AirOp {
+            instr: AirInstr::Binary {
+                dest: 2,
+                op,
+                left: 0,
+                right: 1,
+            },
+            unwind: None,
+            span: Span::default(),
+        });
+    }
+    let module = AirModule {
+        name: "main".to_string(),
+        module_id: Some(0),
+        span: Span::default(),
+        globals: Vec::new(),
+        functions: vec![AirFunction {
+            id: 0,
+            name: "Ф".to_string(),
+            symbol: None,
+            annotations: Vec::new(),
+            params: Vec::new(),
+            slots: Vec::new(),
+            value_count: 3,
+            entry: 0,
+            blocks: vec![AirBlock {
+                id: 0,
+                handler: false,
+                ops,
+                terminator: AirTerminator::Return { value: None },
+                span: Span::default(),
+            }],
+            span: Span::default(),
+        }],
+    };
+    let emitted = emit_handcrafted(module).expect("emit op discriminants");
+    let ir = &emitted.modules[0].ir;
+    for code in 0..=2 {
+        assert!(
+            ir.contains(&format!("call i32 @bsl_unary(ptr %rt, i32 {code}, ptr ")),
+            "missing unary op {code}\n{ir}"
+        );
+    }
+    for code in 0..=12 {
+        assert!(
+            ir.contains(&format!("call i32 @bsl_binary(ptr %rt, i32 {code}, ptr ")),
+            "missing binary op {code}\n{ir}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Prologue parameter binding
+// ---------------------------------------------------------------------------
+
+#[test]
+fn prologue_param_binding_paths() {
+    let source = "Функция Ф(А, Знач Б = 2)\n\
+                      Возврат А + Б;\n\
+                  КонецФункции";
+    let (linked, modules) = compile_single(source);
+    let function = modules[0]
+        .functions
+        .iter()
+        .find(|function| function.name == "Ф")
+        .unwrap();
+    assert_eq!(function.id, 1);
+    assert_eq!(function.params.len(), 2);
+    assert!(!function.params[0].by_value);
+    assert!(!function.params[0].optional);
+    assert!(function.params[0].default_thunk.is_none());
+    assert!(function.params[1].by_value);
+    assert!(function.params[1].optional);
+    let thunk_id = function.params[1].default_thunk.expect("default thunk");
+    assert_eq!(function.symbol.is_some(), true);
+
+    let emitted = emit_program_core(&linked, &modules, AotTarget::WindowsX64Msvc).unwrap();
+    let ir = &emitted.modules[0].ir;
+    let function_ir = extract_function(ir, "bsl_fn_m0_f1");
+
+    let push_pos = function_ir.find("call void @bsl_frame_push").unwrap();
+    let arity_pos = function_ir
+        .find("%argc.too_many = icmp ugt i32 %argc, 2")
+        .unwrap();
+    assert!(push_pos < arity_pos);
+
+    let too_many_block = block_lines(&function_ir, "bsl.bind.too_many");
+    assert!(too_many_block.iter().any(
+        |line| line.contains("call i32 @bsl_raise_message(ptr %rt") && line.contains("i32 69")
+    ));
+    assert!(too_many_block
+        .iter()
+        .any(|line| line.contains("switch i32") && line.contains("i32 1, label %bsl.exit.bsl")));
+    assert!(!too_many_block
+        .iter()
+        .any(|line| line.contains("label %air.b")));
+
+    let missing_required = block_lines(&function_ir, "bsl.bind.0.missing");
+    assert!(missing_required.iter().any(|line| line
+        .contains("call i32 @bsl_raise_message(ptr %rt")
+        && line.contains("i32 68")));
+    assert!(!missing_required
+        .iter()
+        .any(|line| line.contains("label %air.b")));
+
+    let omitted_required = block_lines(&function_ir, "bsl.bind.0.omitted");
+    assert!(omitted_required.iter().any(|line| {
+        line.contains("store %bsl.Value { i8 0, [7 x i8] zeroinitializer, i64 0 }, ptr ")
+    }));
+    assert!(omitted_required
+        .iter()
+        .any(|line| line.contains("br label %bsl.bind.1")));
+
+    let omitted_optional = block_lines(&function_ir, "bsl.bind.1.omitted");
+    assert!(omitted_optional
+        .iter()
+        .any(|line| line.contains("br label %bsl.bind.1.default")));
+
+    let missing_optional = block_lines(&function_ir, "bsl.bind.1.missing");
+    assert!(missing_optional
+        .iter()
+        .any(|line| line.contains("br label %bsl.bind.1.default")));
+
+    let default_block = block_lines(&function_ir, "bsl.bind.1.default");
+    assert!(default_block.iter().any(|line| {
+        line.contains(&format!(
+            "call i32 @bsl_fn_m0_f{thunk_id}(ptr %rt, ptr null, i32 0, ptr "
+        ))
+    }));
+
+    let refget_block = block_lines(&function_ir, "bsl.bind.1.refget");
+    assert!(refget_block
+        .iter()
+        .any(|line| line.contains("call i32 @bsl_ref_get(ptr %rt, ptr ")));
+    assert!(!function_ir.contains("bsl.bind.0.refget"));
+
+    let presented_zero = block_lines(&function_ir, "bsl.bind.0.present");
+    assert!(presented_zero
+        .iter()
+        .any(|line| line.contains("icmp eq i8 ")));
+    let presented_one = block_lines(&function_ir, "bsl.bind.1.present");
+    assert!(presented_one
+        .iter()
+        .any(|line| line.contains("icmp eq i8 ")));
+    let tag_checks = function_ir
+        .lines()
+        .filter(|line| line.contains("icmp eq i8 ") && line.ends_with(", 10"))
+        .count();
+    assert_eq!(tag_checks, 2);
+
+    // Prologue binds named slots directly; named-slot helpers appear only in body.
+    let body_start = function_ir.find("air.b0:").expect("entry block");
+    let prologue = &function_ir[..body_start];
+    assert!(!prologue.contains("@bsl_local_get"));
+    assert!(!prologue.contains("@bsl_local_set"));
+    assert!(!prologue.contains("%bsl.flag"));
+}
+
+// ---------------------------------------------------------------------------
+// References, RefMake* and This
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ref_ops_and_this_are_emitted() {
+    let module = AirModule {
+        name: "main".to_string(),
+        module_id: Some(0),
+        span: Span::default(),
+        globals: vec![AirGlobal {
+            name: "Г".to_string(),
+            symbol: 0,
+            annotations: Vec::new(),
+            ty: AirType::Any,
+            export: false,
+            span: Span::default(),
+        }],
+        functions: vec![AirFunction {
+            id: 0,
+            name: "Ф".to_string(),
+            symbol: None,
+            annotations: Vec::new(),
+            params: Vec::new(),
+            slots: vec![AirSlot {
+                name: "Л".to_string(),
+                ty: AirType::Any,
+            }],
+            value_count: 7,
+            entry: 0,
+            blocks: vec![AirBlock {
+                id: 0,
+                handler: false,
+                ops: vec![
+                    AirOp {
+                        instr: AirInstr::Const {
+                            dest: 0,
+                            value: AirConst::Undefined,
+                        },
+                        unwind: None,
+                        span: Span::default(),
+                    },
+                    AirOp {
+                        instr: AirInstr::RefMakeSlot {
+                            dest: 1,
+                            slot: SlotRef::Local(0),
+                        },
+                        unwind: None,
+                        span: Span::default(),
+                    },
+                    AirOp {
+                        instr: AirInstr::RefMakeSlot {
+                            dest: 2,
+                            slot: SlotRef::Global(0),
+                        },
+                        unwind: None,
+                        span: Span::default(),
+                    },
+                    AirOp {
+                        instr: AirInstr::RefMakeMember {
+                            dest: 3,
+                            object: 0,
+                            name: "Поле".to_string(),
+                        },
+                        unwind: None,
+                        span: Span::default(),
+                    },
+                    AirOp {
+                        instr: AirInstr::RefMakeIndex {
+                            dest: 4,
+                            object: 0,
+                            index: 0,
+                        },
+                        unwind: None,
+                        span: Span::default(),
+                    },
+                    AirOp {
+                        instr: AirInstr::RefGet {
+                            dest: 5,
+                            reference: 1,
+                        },
+                        unwind: None,
+                        span: Span::default(),
+                    },
+                    AirOp {
+                        instr: AirInstr::RefSet {
+                            reference: 1,
+                            value: 0,
+                        },
+                        unwind: None,
+                        span: Span::default(),
+                    },
+                    AirOp {
+                        instr: AirInstr::This { dest: 6 },
+                        unwind: None,
+                        span: Span::default(),
+                    },
+                ],
+                terminator: AirTerminator::Return { value: Some(6) },
+                span: Span::default(),
+            }],
+            span: Span::default(),
+        }],
+    };
+    let emitted = emit_handcrafted(module).expect("emit refs");
+    let ir = &emitted.modules[0].ir;
+    let function = extract_function(ir, "bsl_fn_m0_f0");
+    assert!(function.contains("call i32 @bsl_ref_make_local(ptr %rt, ptr %slots, i32 0, ptr "));
+    assert!(function.contains("call i32 @bsl_ref_make_global(ptr %rt, i32 0, i32 0, ptr "));
+    let member_global = "call i32 @bsl_ref_make_member(ptr %rt, ptr ";
+    assert!(function.contains(member_global));
+    assert!(function.contains(", i32 8, ptr "));
+    let name_global = format!(
+        "private unnamed_addr constant [{} x i8] c\"{}\\00\", align 1",
+        "Поле".len() + 1,
+        llvm_escape("Поле".as_bytes())
+    );
+    assert!(
+        ir.contains(&name_global),
+        "missing member name global\n{ir}"
+    );
+    assert!(function.contains("call i32 @bsl_ref_make_index(ptr %rt, ptr "));
+    assert!(function.contains("call i32 @bsl_ref_get(ptr %rt, ptr "));
+    assert!(function.contains("call i32 @bsl_ref_set(ptr %rt, ptr "));
+    assert!(!function.contains("@bsl_local_get"));
+    assert!(!function.contains("@bsl_local_set"));
+
+    let body = &function[function.find("air.b0:").unwrap()..];
+    assert!(
+        body.contains("getelementptr inbounds %bsl.Value, ptr %slots, i64 7"),
+        "This temp slot access missing\n{body}"
+    );
+    assert!(body.contains("store %bsl.Value { i8 0, [7 x i8] zeroinitializer, i64 0 }, ptr "));
+}
+
+// ---------------------------------------------------------------------------
+// Static, imported, global calls, imported vars
+// ---------------------------------------------------------------------------
+
+#[test]
+fn static_imported_global_calls_and_imported_vars() {
+    let (program, modules) = compile_two_modules(
+        "calls",
+        "#Использовать lib\n\
+         Функция Ноль()\n\
+             Возврат 0;\n\
+         КонецФункции\n\
+         Функция Основная()\n\
+             А = lib.Значение;\n\
+             Б = lib.Сложить(1, 2);\n\
+             В = СтрДлина(\"тест\");\n\
+             Г = Ноль();\n\
+             Возврат А;\n\
+         КонецФункции",
+        "Перем Значение Экспорт;\n\
+         Функция Сложить(А, Б) Экспорт\n\
+             Возврат А + Б;\n\
+         КонецФункции",
+    );
+    let emitted = emit_program_core(&program, &modules, AotTarget::WindowsX64Msvc).unwrap();
+    let main_id = module_id_by_name(&program, "main");
+    let lib_id = module_id_by_name(&program, "lib");
+    let main_ir = &module_by_name(&emitted, "main").ir;
+    let main_module = &modules[main_id as usize];
+    let lib_module = &modules[lib_id as usize];
+
+    let main_fn = main_module
+        .functions
+        .iter()
+        .find(|function| function.name == "Основная")
+        .unwrap();
+    let zero_fn = main_module
+        .functions
+        .iter()
+        .find(|function| function.name == "Ноль")
+        .unwrap();
+    let add_fn = lib_module
+        .functions
+        .iter()
+        .find(|function| function.name == "Сложить")
+        .unwrap();
+    let value_global = lib_module
+        .globals
+        .iter()
+        .position(|global| global.name == "Значение")
+        .unwrap();
+
+    let function = extract_function(main_ir, &format!("bsl_fn_m{main_id}_f{}", main_fn.id));
+    let ensure_calls: Vec<usize> = function
+        .match_indices(&format!(
+            "call i32 @bsl_ensure_module(ptr %rt, i32 {lib_id})"
+        ))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(ensure_calls.len(), 2, "{function}");
+    let global_get = function
+        .find(&format!(
+            "call i32 @bsl_global_get(ptr %rt, i32 {lib_id}, i32 {value_global}, ptr "
+        ))
+        .expect("imported var global_get");
+    assert!(global_get < ensure_calls[1]);
+    let external_declaration = format!(
+        "declare i32 @bsl_fn_m{lib_id}_f{}(ptr, ptr, i32, ptr)",
+        add_fn.id
+    );
+    assert!(
+        main_ir.contains(&external_declaration),
+        "missing external declaration {external_declaration}\n{main_ir}"
+    );
+    let direct = function
+        .find(&format!(
+            "call i32 @bsl_fn_m{lib_id}_f{}(ptr %rt, ptr %bsl.args.",
+            add_fn.id
+        ))
+        .expect("imported direct call");
+    assert!(
+        ensure_calls[1] < direct,
+        "imported call must ensure module first"
+    );
+    let direct_line = function[direct..].lines().next().unwrap();
+    assert!(direct_line.contains(", i32 2, ptr "), "{direct_line}");
+
+    assert!(function.contains(&format!(
+        "call i32 @bsl_fn_m{main_id}_f{}(ptr %rt, ptr null, i32 0, ptr ",
+        zero_fn.id
+    )));
+    let builtin_call = function
+        .lines()
+        .find(|line| line.contains("@bsl_call_builtin("))
+        .expect("builtin call");
+    assert!(builtin_call.contains("ptr %rt"));
+    assert!(builtin_call.contains("i32 16, ptr "), "{builtin_call}");
+    assert!(builtin_call.contains(", i32 1, ptr "), "{builtin_call}");
+    assert!(function.contains("alloca [2 x %bsl.Value], align 8"));
+    assert!(function.contains("alloca [1 x %bsl.Value], align 8"));
+    assert!(function.contains("load %bsl.Value, ptr "));
+    assert!(function.contains("store %bsl.Value %"));
+}
+
+// ---------------------------------------------------------------------------
+// Status routing, exceptions, Try/Catch/EndTry
+// ---------------------------------------------------------------------------
+
+#[test]
+fn status_routing_and_exception_helpers() {
+    let (linked, modules) = compile_single(
+        "Функция Ф()\n\
+             Попытка\n\
+                 ВызватьИсключение \"бум\";\n\
+             Исключение\n\
+                 Х = 1;\n\
+             КонецПопытки;\n\
+             Возврат 1;\n\
+         КонецФункции",
+    );
+    let air_fn = modules[0]
+        .functions
+        .iter()
+        .find(|function| function.name == "Ф")
+        .unwrap();
+    let handler_block = air_fn
+        .blocks
+        .iter()
+        .find(|block| block.handler)
+        .expect("handler block")
+        .id;
+    let has_raise_none = air_fn
+        .blocks
+        .iter()
+        .any(|block| matches!(block.terminator, AirTerminator::Raise { value: None, .. }));
+    assert!(has_raise_none);
+
+    let emitted = emit_program_core(&linked, &modules, AotTarget::WindowsX64Msvc).unwrap();
+    let ir = &emitted.modules[0].ir;
+    let function = extract_function(ir, "bsl_fn_m0_f1");
+    let handler_label = format!("air.b{handler_block}");
+
+    let handler = block_lines(&function, &handler_label);
+    assert!(handler
+        .get(0)
+        .map(|line| line.contains("call void @bsl_safepoint(ptr %rt)"))
+        .unwrap_or(false));
+    assert!(handler
+        .iter()
+        .any(|line| line.contains("@bsl_catch_exception(ptr %rt, ptr ")));
+
+    let catch_call = function
+        .lines()
+        .find(|line| line.contains("@bsl_catch_exception("))
+        .unwrap();
+    let catch_pos = function.find(catch_call).unwrap();
+    assert!(function[..catch_pos].contains("call i32 @bsl_raise_value(ptr %rt, ptr "));
+    assert!(function.contains("call i32 @bsl_raise_current(ptr %rt)"));
+    assert!(function.contains("call void @bsl_end_try(ptr %rt)"));
+    let end_try_pos = function.find("call void @bsl_end_try(ptr %rt)").unwrap();
+    let after_end_try = &function[end_try_pos..];
+    let next_non_safepoint = after_end_try
+        .lines()
+        .skip(1)
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("");
+    assert!(
+        next_non_safepoint.contains("call void @bsl_safepoint(ptr %rt)"),
+        "expected safepoint after end_try, got {next_non_safepoint}"
+    );
+
+    // Only status 1 may branch to an unwind target; status 2 is the default
+    // internal exit and never enters a handler.
+    assert!(function.contains(&format!(
+        "label %bsl.exit.internal [ i32 0, label %air.cont."
+    )));
+    assert!(function.lines().any(|line| line.contains("switch i32")
+        && line.contains(&format!("i32 1, label %{handler_label}"))));
+    assert!(function.lines().any(|line| line.contains("switch i32")
+        && line.contains("i32 1, label %air.b")
+        && line.contains("label %bsl.exit.internal")));
+    assert!(!function
+        .lines()
+        .any(|line| line.contains("i32 2, label %air.b")));
+    assert!(!function
+        .lines()
+        .any(|line| line.contains("i32 2, label %bsl.exit.bsl")));
+    for line in function.lines().filter(|line| line.contains("switch i32")) {
+        if line.contains("label %air.b") {
+            assert!(line.contains("i32 1, label %air.b"), "{line}");
+            assert!(line.contains("label %bsl.exit.internal"), "{line}");
+        }
+    }
+
+    let ret_lines: Vec<&str> = function
+        .lines()
+        .filter(|line| line.trim_start().starts_with("ret i32 "))
+        .collect();
+    assert_eq!(ret_lines.len(), 3, "{ret_lines:?}");
+    assert!(ret_lines.contains(&"  ret i32 0"));
+    assert!(ret_lines.contains(&"  ret i32 1"));
+    assert!(ret_lines.contains(&"  ret i32 2"));
+    for line in function.lines() {
+        if line.trim_start().starts_with("ret i32 ") {
+            assert!(line.starts_with("  ret i32 "));
+        }
+    }
+    let lines: Vec<&str> = function.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
+        if line.trim_start().starts_with("ret i32 ") {
+            assert!(
+                index > 0 && lines[index - 1].contains("call void @bsl_frame_pop(ptr %rt)"),
+                "return without frame_pop: {line}"
+            );
+        }
+    }
+    assert!(block_lines(&function, "bsl.exit.bsl").contains(&"  ret i32 1"));
+    assert!(block_lines(&function, "bsl.exit.internal").contains(&"  ret i32 2"));
+    assert!(block_lines(&function, "bsl.exit.ok.ret").contains(&"  ret i32 0"));
+}
+
+// ---------------------------------------------------------------------------
+// Safepoint placement
+// ---------------------------------------------------------------------------
+
+#[test]
+fn safepoints_at_block_entries_helpers_and_returns() {
+    let (linked, modules) = compile_single(
+        "Функция Ф(А)\n\
+             Сумма = 0;\n\
+             Пока А > 0 Цикл\n\
+                 Сумма = Сумма + А;\n\
+                 А = А - 1;\n\
+             КонецЦикла;\n\
+             Возврат Сумма;\n\
+         КонецФункции",
+    );
+    let air_fn = modules[0]
+        .functions
+        .iter()
+        .find(|function| function.name == "Ф")
+        .unwrap();
+    let emitted = emit_program_core(&linked, &modules, AotTarget::WindowsX64Msvc).unwrap();
+    let ir = &emitted.modules[0].ir;
+    let function = extract_function(ir, "bsl_fn_m0_f1");
+
+    for block in &air_fn.blocks {
+        let label = format!("air.b{}", block.id);
+        let lines = block_lines(&function, &label);
+        assert!(
+            lines
+                .first()
+                .map(|line| line.contains("call void @bsl_safepoint(ptr %rt)"))
+                .unwrap_or(false),
+            "block {label} must start with safepoint: {lines:?}"
+        );
+    }
+    let entry_block = air_fn.entry;
+    assert!(function.contains(&format!("br label %air.b{entry_block}")));
+
+    // Loop backedges target a block whose entry is a safepoint.
+    let header = air_fn
+        .blocks
+        .iter()
+        .find(|block| {
+            block
+                .ops
+                .iter()
+                .any(|op| matches!(op.instr, AirInstr::ToBool { .. }))
+        })
+        .expect("loop header with condition");
+    let header_label = format!("air.b{}", header.id);
+    let header_lines = block_lines(&function, &header_label);
+    assert!(header_lines[0].contains("call void @bsl_safepoint(ptr %rt)"));
+    assert!(function
+        .lines()
+        .any(|line| line.contains(&format!("br label %{header_label}"))));
+
+    // A status helper branches to a continuation block that starts with a safepoint.
+    let binary_line_index = function
+        .lines()
+        .position(|line| line.contains("call i32 @bsl_binary("))
+        .expect("binary helper");
+    let lines: Vec<&str> = function.lines().collect();
+    let switch_line = lines[binary_line_index + 1];
+    assert!(switch_line.contains("switch i32"), "{switch_line}");
+    let cont_label = switch_line
+        .split("label %")
+        .nth(2)
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap();
+    let cont = block_lines(&function, cont_label);
+    assert!(
+        cont[0].contains("call void @bsl_safepoint(ptr %rt)"),
+        "continuation {cont_label} must start with safepoint"
+    );
+
+    // ToBool stores its synthesized Bool before its safepoint.
+    let to_bool_index = function
+        .lines()
+        .position(|line| line.contains("call i32 @bsl_to_bool("))
+        .expect("to_bool helper");
+    let after = function[function.find(lines[to_bool_index]).unwrap()..]
+        .lines()
+        .collect::<Vec<_>>();
+    let flag_store = after
+        .iter()
+        .position(|line| line.contains("insertvalue %bsl.Value { i8 2"))
+        .expect("insertvalue bool");
+    let safepoint = after[flag_store..]
+        .iter()
+        .position(|line| line.contains("call void @bsl_safepoint(ptr %rt)"))
+        .map(|offset| flag_store + offset);
+    assert!(safepoint.is_some());
+
+    for exit in ["bsl.exit.ok", "bsl.exit.bsl", "bsl.exit.internal"] {
+        let lines = block_lines(&function, exit);
+        assert!(
+            lines[0].contains("call void @bsl_safepoint(ptr %rt)"),
+            "{exit} must start with safepoint"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unsupported AIR instructions and emitter errors
+// ---------------------------------------------------------------------------
+
+#[test]
+fn unsupported_air_instructions_are_rejected_deterministically() {
+    let cases: Vec<(&str, AirInstr, u32)> = vec![
+        (
+            "MethodRef",
+            AirInstr::MethodRef {
+                dest: 0,
+                symbol: 0,
+                name: "М".to_string(),
+            },
+            1,
+        ),
+        (
+            "GlobalFunctionRef",
+            AirInstr::GlobalFunctionRef {
+                dest: 0,
+                id: GlobalFunctionId(0),
+                name: "Ф".to_string(),
+            },
+            1,
+        ),
+        (
+            "GlobalProperty",
+            AirInstr::GlobalProperty {
+                dest: 0,
+                id: GlobalPropertyId(0),
+                name: "С".to_string(),
+            },
+            1,
+        ),
+        (
+            "ModuleRef",
+            AirInstr::ModuleRef {
+                dest: 0,
+                module: 0,
+                name: "m".to_string(),
+            },
+            1,
+        ),
+        (
+            "ImportedMethodRef",
+            AirInstr::ImportedMethodRef {
+                dest: 0,
+                module: 0,
+                export: ExportId(0),
+                name: "Э".to_string(),
+            },
+            1,
+        ),
+        (
+            "MemberGet",
+            AirInstr::MemberGet {
+                dest: 0,
+                object: 1,
+                name: "П".to_string(),
+            },
+            2,
+        ),
+        (
+            "MemberSet",
+            AirInstr::MemberSet {
+                object: 0,
+                name: "П".to_string(),
+                value: 1,
+            },
+            2,
+        ),
+        (
+            "IndexGet",
+            AirInstr::IndexGet {
+                dest: 0,
+                object: 1,
+                index: 2,
+            },
+            3,
+        ),
+        (
+            "IndexSet",
+            AirInstr::IndexSet {
+                object: 0,
+                index: 1,
+                value: 2,
+            },
+            3,
+        ),
+        (
+            "Call(dynamic)",
+            AirInstr::Call {
+                dest: Some(0),
+                target: AirCallTarget::Dynamic(1),
+                args: Vec::new(),
+            },
+            2,
+        ),
+        (
+            "New",
+            AirInstr::New {
+                dest: 0,
+                type_ref: AirNewType::Unresolved {
+                    name: "Массив".to_string(),
+                },
+                args: vec![1],
+            },
+            2,
+        ),
+        ("Execute", AirInstr::Execute { code: 0 }, 1),
+        (
+            "AddHandler",
+            AirInstr::AddHandler {
+                event: 0,
+                handler: 1,
+            },
+            2,
+        ),
+        (
+            "RemoveHandler",
+            AirInstr::RemoveHandler {
+                event: 0,
+                handler: 1,
+            },
+            2,
+        ),
+        (
+            "IteratorCreate",
+            AirInstr::IteratorCreate {
+                dest: 0,
+                collection: 1,
+            },
+            2,
+        ),
+        (
+            "IteratorNext",
+            AirInstr::IteratorNext {
+                value_dest: 0,
+                done_dest: 1,
+                iterator: 2,
+            },
+            3,
+        ),
+        ("IteratorClose", AirInstr::IteratorClose { iterator: 0 }, 1),
+    ];
+    for (label, instr, value_count) in cases {
+        let expected_name = label.trim_end_matches("(dynamic)");
+        let first = emit_handcrafted(module_with_instr(instr.clone(), value_count));
+        let second = emit_handcrafted(module_with_instr(instr, value_count));
+        match first {
+            Err(LlvmError::Unsupported(message)) => {
+                assert!(
+                    message.contains(expected_name),
+                    "message {message:?} for {label} should name {expected_name}"
+                );
+                assert!(message.contains("main"), "{message}");
+                assert!(message.contains("Ф"), "{message}");
+                assert_eq!(
+                    Err(LlvmError::Unsupported(message.clone())),
+                    second,
+                    "unsupported error must be deterministic"
+                );
+            }
+            other => panic!("expected Unsupported for {label}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn invalid_program_inputs_are_rejected() {
+    // Unresolved static call target.
+    let module = module_with_instr(
+        AirInstr::Call {
+            dest: Some(0),
+            target: AirCallTarget::Method {
+                symbol: 99,
+                name: "Нет".to_string(),
+            },
+            args: Vec::new(),
+        },
+        1,
+    );
+    let error = emit_handcrafted(module).unwrap_err();
+    assert!(
+        matches!(&error, LlvmError::InvalidProgram(message) if message.contains("Нет") || message.contains("99")),
+        "{error:?}"
+    );
+
+    // Module count mismatch.
+    let program = linked_program_only("Перем Значение;");
+    let error = emit_program_core(&program, &[], AotTarget::WindowsX64Msvc).unwrap_err();
+    assert!(
+        matches!(&error, LlvmError::InvalidProgram(message) if message.contains("module")),
+        "{error:?}"
+    );
+
+    // Module id out of place.
+    let mut module = module_with_instr(
+        AirInstr::Const {
+            dest: 0,
+            value: AirConst::Undefined,
+        },
+        1,
+    );
+    module.module_id = Some(1);
+    let error = emit_handcrafted(module).unwrap_err();
+    assert!(
+        matches!(&error, LlvmError::InvalidProgram(message) if message.contains("module id")),
+        "{error:?}"
+    );
+
+    // AIR validation failures are surfaced as invalid program errors.
+    let mut invalid = module_with_instr(AirInstr::This { dest: 7 }, 1);
+    // Keep module id valid so validation is the failing check.
+    invalid.module_id = Some(0);
+    let error = emit_handcrafted(invalid).unwrap_err();
+    assert!(matches!(error, LlvmError::InvalidProgram(_)), "{error:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Clang syntax/compile checks (skip cleanly when clang is unavailable)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn clang_compiles_emitted_ir() {
+    let Some(clang) = find_clang() else {
+        eprintln!("skipping clang syntax test: clang not found");
+        return;
+    };
+
+    let mut cases: Vec<(&str, LlvmProgram)> = Vec::new();
+    cases.push((
+        "empty",
+        emit_with_target("Перем Значение;", AotTarget::host()),
+    ));
+    cases.push((
+        "control",
+        emit_with_target(
+            "Функция Ф(А, Б = 2)\n\
+                 Сумма = 0;\n\
+                 Пока А > 0 Цикл\n\
+                     Сумма = Сумма + А;\n\
+                     А = А - 1;\n\
+                 КонецЦикла;\n\
+                 Если Сумма > 10 Тогда\n\
+                     Возврат Сумма / Б;\n\
+                 КонецЕсли;\n\
+                 Возврат Сумма;\n\
+             КонецФункции",
+            AotTarget::host(),
+        ),
+    ));
+    cases.push((
+        "exceptions",
+        emit_with_target(
+            "Функция Ф()\n\
+                 Попытка\n\
+                     ВызватьИсключение \"бум\";\n\
+                 Исключение\n\
+                     Х = 1;\n\
+                 КонецПопытки;\n\
+                 Возврат 1;\n\
+             КонецФункции",
+            AotTarget::host(),
+        ),
+    ));
+    cases.push((
+        "refs",
+        emit_with_target(
+            "Перем Глоб;\n\
+             Процедура Увеличить(Х)\n\
+                 Х = Х + 1;\n\
+             КонецПроцедуры\n\
+             Функция Ф()\n\
+                 А = 1;\n\
+                 Увеличить(А);\n\
+                 Увеличить(Глоб);\n\
+                 Возврат А;\n\
+             КонецФункции",
+            AotTarget::host(),
+        ),
+    ));
+    cases.push((
+        "calls",
+        emit_with_target(
+            "Функция Первая()\n\
+                 Возврат Вторая() + 1;\n\
+             КонецФункции\n\
+             Функция Вторая()\n\
+                 Возврат 2;\n\
+             КонецФункции\n\
+             Функция Факториал(Н)\n\
+                 Если Н <= 1 Тогда\n\
+                     Возврат 1;\n\
+                 КонецЕсли;\n\
+                 Возврат Н * Факториал(Н - 1);\n\
+             КонецФункции",
+            AotTarget::host(),
+        ),
+    ));
+
+    let (program, modules) = compile_two_modules(
+        "clang_imports",
+        "#Использовать lib\n\
+         Функция Основная()\n\
+             А = lib.Значение;\n\
+             Б = lib.Сложить(1, 2);\n\
+             В = СтрДлина(\"тест\");\n\
+             Сообщить(В);\n\
+             Возврат А;\n\
+         КонецФункции",
+        "Перем Значение Экспорт;\n\
+         Функция Сложить(А, Б) Экспорт\n\
+             Возврат А + Б;\n\
+         КонецФункции",
+    );
+    let imports = emit_program_core(&program, &modules, AotTarget::host()).unwrap();
+    cases.push(("imports", imports));
+
+    let mut dir: PathBuf = std::env::temp_dir();
+    dir.push(format!("bslc_m4a_task3_clang_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let mut failures = Vec::new();
+    for (case, program) in &cases {
+        for module in &program.modules {
+            let ll = dir.join(format!("{case}_{}", module.file));
+            let obj = ll.with_extension("o");
+            fs::write(&ll, &module.ir).unwrap();
+            let output = Command::new(&clang)
+                .arg("-c")
+                .arg(&ll)
+                .arg("-o")
+                .arg(&obj)
+                .output()
+                .unwrap_or_else(|error| panic!("failed to run clang: {error}"));
+            if !output.status.success() {
+                failures.push(format!(
+                    "case {case} file {} failed:\nstdout: {}\nstderr: {}\n--- IR ---\n{}",
+                    ll.display(),
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr),
+                    module.ir
+                ));
+            }
+        }
+    }
+    if failures.is_empty() {
+        let _ = fs::remove_dir_all(&dir);
+    } else {
+        panic!(
+            "clang rejected emitted IR (artifacts kept in {}):\n{}",
+            dir.display(),
+            failures.join("\n\n")
+        );
+    }
+}
