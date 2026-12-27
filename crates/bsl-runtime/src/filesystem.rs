@@ -318,6 +318,18 @@ pub(crate) fn write_text_bytes_append(raw: &str, bytes: &[u8]) -> Result<(), Run
     })
 }
 
+/// Writes raw bytes to a file, creating or truncating it. Paths are sanitized
+/// with NUL-safe truncation.
+pub(crate) fn write_binary_file(raw: &str, bytes: &[u8]) -> Result<(), RuntimeError> {
+    let source = sanitize_path(raw);
+    if source.is_empty() {
+        return Err(RuntimeError::Bsl("Не указан путь файла".to_string()));
+    }
+    fs::write(os_path(&source), bytes).map_err(|error| {
+        RuntimeError::Bsl(format!("Ошибка записи в файл '{source}': {error}"))
+    })
+}
+
 pub(crate) fn read_binary_file(raw: &str) -> Result<Vec<u8>, RuntimeError> {
     let source = sanitize_path(raw);
     if source.is_empty() {

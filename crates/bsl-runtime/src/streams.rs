@@ -37,6 +37,40 @@ pub(crate) fn is_data_writer_method(name: &str) -> bool {
     matches!(name.to_lowercase().as_str(), "записать" | "write")
 }
 
+pub(crate) fn is_binary_data_method(name: &str) -> bool {
+    matches!(
+        name.to_lowercase().as_str(),
+        "размер" | "size" | "записать" | "write"
+    )
+}
+
+pub(crate) fn call_builtin(
+    runtime: &mut Runtime,
+    name: &str,
+    args: &[Value],
+) -> Option<Result<Value, RuntimeError>> {
+    match name.to_lowercase().as_str() {
+        "base64строка" | "base64string" => Some(base64_string_builtin(runtime, args)),
+        "base64значение" | "base64value" => Some(base64_value_builtin(runtime, args)),
+        _ => None,
+    }
+}
+
+fn base64_string_builtin(runtime: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
+    expect_exact_arg_count("Base64Строка", args, 1)?;
+    let data = binary_data_from_value(runtime, args[0])?;
+    let encoded = crate::encoding::base64_encode(&data);
+    Ok(runtime.alloc_string(&encoded))
+}
+
+fn base64_value_builtin(runtime: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
+    expect_exact_arg_count("Base64Значение", args, 1)?;
+    let text = string_value(runtime, args[0])?;
+    let data = crate::encoding::base64_decode(&text)?;
+    let id = runtime.heap.alloc(HeapObject::BinaryData(BinaryDataState { data }));
+    Ok(Value::obj(id))
+}
+
 pub(crate) fn new_memory_stream(runtime: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
     expect_arg_range("ПотокВПамяти", args, 0, 0)?;
     let state = MemoryStreamState {
@@ -81,6 +115,67 @@ fn binary_data_from_value(runtime: &Runtime, value: Value) -> Result<Vec<u8>, Ru
         expected: "ДвоичныеДанные",
         actual: ops::type_name(&runtime.heap, value),
     })
+}
+
+fn write_path_from_value(runtime: &Runtime, value: Value) -> Result<String, RuntimeError> {
+    match value.tag() {
+        ValueTag::Str => string_value(runtime, value),
+        ValueTag::Obj => {
+            if let Some(id) = value.as_obj() {
+                if let Ok(HeapObject::File(state)) = runtime.heap.get(id) {
+                    return Ok(state.source.clone());
+                }
+            }
+            Err(RuntimeError::TypeMismatch {
+                expected: "Строка или Файл",
+                actual: ops::type_name(&runtime.heap, value),
+            })
+        }
+        _ => Err(RuntimeError::TypeMismatch {
+            expected: "Строка или Файл",
+            actual: ops::type_name(&runtime.heap, value),
+        }),
+    }
+}
+
+fn binary_data_from_id(runtime: &Runtime, id: ObjId) -> Result<Vec<u8>, RuntimeError> {
+    match runtime.heap.get(id)? {
+        HeapObject::BinaryData(state) => Ok(state.data.clone()),
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидался объект ДвоичныеДанные".to_string(),
+        )),
+    }
+}
+
+pub(crate) fn call_binary_data_method(
+    runtime: &mut Runtime,
+    id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let args = runtime.deref_args(args)?;
+    match name.to_lowercase().as_str() {
+        "размер" | "size" => {
+            expect_exact_arg_count(name, &args, 0)?;
+            let length = match runtime.heap.get(id)? {
+                HeapObject::BinaryData(state) => state.data.len(),
+                _ => {
+                    return Err(RuntimeError::InvalidOperand(
+                        "Ожидался объект ДвоичныеДанные".to_string(),
+                    ))
+                }
+            };
+            Ok(Value::int(i64::try_from(length).unwrap_or(i64::MAX)))
+        }
+        "записать" | "write" => {
+            expect_exact_arg_count(name, &args, 1)?;
+            let path = write_path_from_value(runtime, args[0])?;
+            let data = binary_data_from_id(runtime, id)?;
+            filesystem::write_binary_file(&path, &data)?;
+            Ok(Value::undefined())
+        }
+        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
+    }
 }
 
 fn normalize_encoding_name(raw: &str) -> Option<&'static str> {

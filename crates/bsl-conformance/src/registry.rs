@@ -34,6 +34,7 @@ pub fn standard_registry() -> ContextRegistry {
         ("ПотокВПамяти", &["MemoryStream"][..]),
         ("ДвоичныеДанные", &["BinaryData"][..]),
         ("ЗаписьДанных", &["DataWriter"][..]),
+        ("ТекстовыйДокумент", &["TextDocument"][..]),
         ("РегулярноеВыражение", &["Regex"][..]),
         ("КоллекцияСовпаденийРегулярногоВыражения", &[][..]),
         ("СовпадениеРегулярногоВыражения", &[][..]),
@@ -148,6 +149,8 @@ pub fn standard_registry() -> ContextRegistry {
     register("ПодключитьВнешнююКомпоненту", &[], 1, 0);
     register("ВРег", &["Upper"], 1, 0);
     register("НРег", &["Lower"], 1, 0);
+    register("Base64Строка", &["Base64String"], 1, 0);
+    register("Base64Значение", &["Base64Value"], 1, 0);
 
     registry
 }

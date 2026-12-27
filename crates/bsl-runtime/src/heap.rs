@@ -150,6 +150,12 @@ pub struct TextReaderState {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct TextDocumentState {
+    pub lines: Vec<Vec<u16>>,
+    pub used_file_name: Vec<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct TypeDescriptionState {
     pub types: Vec<String>,
     pub number_qualifiers: Value,
@@ -312,6 +318,7 @@ pub enum HeapObject {
     Reflector,
     TextWriter(TextWriterState),
     TextReader(TextReaderState),
+    TextDocument(TextDocumentState),
     File(FileState),
     MemoryStream(MemoryStreamState),
     BinaryData(BinaryDataState),
@@ -651,6 +658,7 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::Reflector
         | HeapObject::TextWriter(_)
         | HeapObject::TextReader(_)
+        | HeapObject::TextDocument(_)
         | HeapObject::File(_)
         | HeapObject::MemoryStream(_)
         | HeapObject::BinaryData(_)

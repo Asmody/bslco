@@ -4,6 +4,7 @@ pub mod bitwise;
 pub mod collections;
 pub mod datetime;
 pub mod decimal;
+pub mod encoding;
 pub mod error;
 pub mod filesystem;
 pub mod format;
@@ -16,6 +17,7 @@ pub mod streams;
 pub mod strings;
 pub mod table;
 pub mod test_host;
+pub mod text_document;
 pub mod tree;
 pub mod value;
 
@@ -24,6 +26,7 @@ pub use aot::{
 };
 pub use aot_test::bsl_run_test_module;
 pub use decimal::Decimal;
+pub use encoding::{base64_decode, base64_encode, format_uuid, parse_uuid};
 pub use error::RuntimeError;
 pub use heap::{CallableValue, Heap, HeapObject, HostId, IteratorState, RefTarget};
 pub use ops::{

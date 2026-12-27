@@ -642,6 +642,7 @@ fn canonical_type_label(name: &str) -> String {
         "jsonwriter" | "записьjson" => "ЗаписьJSON".to_string(),
         "textwriter" | "записьтекста" => "ЗаписьТекста".to_string(),
         "textreader" | "чтениетекста" => "ЧтениеТекста".to_string(),
+        "textdocument" | "текстовыйдокумент" => "ТекстовыйДокумент".to_string(),
         "memorystream" | "потоквпамяти" => "ПотокВПамяти".to_string(),
         "binarydata" | "двоичныеданные" => "ДвоичныеДанные".to_string(),
         "datawriter" | "записьданных" => "ЗаписьДанных".to_string(),

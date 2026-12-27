@@ -1,0 +1,165 @@
+//! Shared encoding helpers: standard Base64 and canonical UUID parsing and
+//! formatting. Implementations are std-only and exposed for reuse by runtime
+//! builtins, XML conversion and other modules.
+
+use crate::error::RuntimeError;
+
+const BASE64_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Encodes raw bytes as standard Base64 (uppercase alphabet, `=` padding).
+pub fn base64_encode(bytes: &[u8]) -> String {
+    let mut output = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    let mut chunks = bytes.chunks_exact(3);
+    for chunk in &mut chunks {
+        let value =
+            (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
+        output.push(BASE64_ALPHABET[((value >> 18) & 63) as usize] as char);
+        output.push(BASE64_ALPHABET[((value >> 12) & 63) as usize] as char);
+        output.push(BASE64_ALPHABET[((value >> 6) & 63) as usize] as char);
+        output.push(BASE64_ALPHABET[(value & 63) as usize] as char);
+    }
+    match chunks.remainder() {
+        [first] => {
+            let value = u32::from(*first) << 16;
+            output.push(BASE64_ALPHABET[((value >> 18) & 63) as usize] as char);
+            output.push(BASE64_ALPHABET[((value >> 12) & 63) as usize] as char);
+            output.push('=');
+            output.push('=');
+        }
+        [first, second] => {
+            let value = (u32::from(*first) << 16) | (u32::from(*second) << 8);
+            output.push(BASE64_ALPHABET[((value >> 18) & 63) as usize] as char);
+            output.push(BASE64_ALPHABET[((value >> 12) & 63) as usize] as char);
+            output.push(BASE64_ALPHABET[((value >> 6) & 63) as usize] as char);
+            output.push('=');
+        }
+        _ => {}
+    }
+    output
+}
+
+fn invalid_base64() -> RuntimeError {
+    RuntimeError::Bsl("Некорректная строка Base64".to_string())
+}
+
+fn is_base64_whitespace(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C)
+}
+
+fn base64_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+/// Decodes standard Base64 text. ASCII whitespace and line breaks are
+/// ignored; invalid characters, malformed lengths and misplaced or trailing
+/// padding are rejected with a BSL error.
+pub fn base64_decode(text: &str) -> Result<Vec<u8>, RuntimeError> {
+    let bytes: Vec<u8> = text
+        .bytes()
+        .filter(|byte| !is_base64_whitespace(*byte))
+        .collect();
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if bytes.len() % 4 != 0 {
+        return Err(invalid_base64());
+    }
+    let mut output = Vec::with_capacity(bytes.len() / 4 * 3);
+    let chunk_count = bytes.len() / 4;
+    for (index, chunk) in bytes.chunks_exact(4).enumerate() {
+        let is_last = index + 1 == chunk_count;
+        let first = base64_value(chunk[0]).ok_or_else(invalid_base64)?;
+        let second = base64_value(chunk[1]).ok_or_else(invalid_base64)?;
+        if chunk[2] == b'=' {
+            if !is_last || chunk[3] != b'=' {
+                return Err(invalid_base64());
+            }
+            output.push((first << 2) | (second >> 4));
+            continue;
+        }
+        let third = base64_value(chunk[2]).ok_or_else(invalid_base64)?;
+        if chunk[3] == b'=' {
+            if !is_last {
+                return Err(invalid_base64());
+            }
+            output.push((first << 2) | (second >> 4));
+            output.push(((second & 0x0F) << 4) | (third >> 2));
+            continue;
+        }
+        let fourth = base64_value(chunk[3]).ok_or_else(invalid_base64)?;
+        output.push((first << 2) | (second >> 4));
+        output.push(((second & 0x0F) << 4) | (third >> 2));
+        output.push(((third & 0x03) << 6) | fourth);
+    }
+    Ok(output)
+}
+
+fn invalid_uuid(text: &str) -> RuntimeError {
+    RuntimeError::Bsl(format!(
+        "Некорректный уникальный идентификатор: '{text}'"
+    ))
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Parses a canonical hyphenated UUID (`8-4-4-4-12` hex digits, lowercase or
+/// uppercase) into its 16 bytes.
+pub fn parse_uuid(text: &str) -> Result<[u8; 16], RuntimeError> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 36 {
+        return Err(invalid_uuid(text));
+    }
+    let mut digits = [0u8; 32];
+    let mut count = 0usize;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if matches!(index, 8 | 13 | 18 | 23) {
+            if byte != b'-' {
+                return Err(invalid_uuid(text));
+            }
+            continue;
+        }
+        let value = hex_value(byte).ok_or_else(|| invalid_uuid(text))?;
+        if count >= digits.len() {
+            return Err(invalid_uuid(text));
+        }
+        digits[count] = value;
+        count += 1;
+    }
+    if count != digits.len() {
+        return Err(invalid_uuid(text));
+    }
+    let mut output = [0u8; 16];
+    for index in 0..16 {
+        output[index] = (digits[index * 2] << 4) | digits[index * 2 + 1];
+    }
+    Ok(output)
+}
+
+/// Formats 16 UUID bytes as lowercase hyphenated canonical text.
+pub fn format_uuid(bytes: &[u8; 16]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(36);
+    for (index, &byte) in bytes.iter().enumerate() {
+        if matches!(index, 4 | 6 | 8 | 10) {
+            output.push('-');
+        }
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0F) as usize] as char);
+    }
+    output
+}

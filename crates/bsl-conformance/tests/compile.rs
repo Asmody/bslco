@@ -239,6 +239,7 @@ fn standard_registry_covers_m3_matrix() {
         ("ПотокВПамяти", &["MemoryStream"]),
         ("ДвоичныеДанные", &["BinaryData"]),
         ("ЗаписьДанных", &["DataWriter"]),
+        ("ТекстовыйДокумент", &["TextDocument"]),
         ("РегулярноеВыражение", &["Regex"]),
         ("КоллекцияСовпаденийРегулярногоВыражения", &[]),
         ("СовпадениеРегулярногоВыражения", &[]),
@@ -350,6 +351,8 @@ fn standard_registry_covers_m3_matrix() {
         ("ПустаяСтрока", &[], 1, 0),
         ("ВРег", &["Upper"], 1, 0),
         ("НРег", &["Lower"], 1, 0),
+        ("Base64Строка", &["Base64String"], 1, 0),
+        ("Base64Значение", &["Base64Value"], 1, 0),
     ];
     for (name, aliases, required, optional) in functions.iter().copied() {
         let function = registry
@@ -406,6 +409,22 @@ fn standard_registry_accepts_regex_types_and_case_globals_in_source() {
 КонецПроцедуры
 "#;
     let (program, path) = compile_script("regex_members", script);
+    assert_eq!(program.modules.len(), 1);
+    let _ = fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn standard_registry_accepts_text_document_and_base64_source() {
+    let script = r#"Процедура Тест()
+    ТД = Новый ТекстовыйДокумент;
+    ТД.ДобавитьСтроку("строка");
+    Текст = ТД.ПолучитьТекст();
+    Файл = ТД.ИспользуемоеИмяФайла;
+    СтрокаBase64 = Base64Строка(Новый ДвоичныеДанные("data.bin"));
+    Данные = Base64Значение(СтрокаBase64);
+КонецПроцедуры
+"#;
+    let (program, path) = compile_script("text_document_members", script);
     assert_eq!(program.modules.len(), 1);
     let _ = fs::remove_dir_all(path.parent().unwrap());
 }

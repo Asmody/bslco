@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 
 use crate::datetime;
 use crate::decimal::Decimal;
+use crate::encoding::format_uuid;
 use crate::error::RuntimeError;
 use crate::heap::{Heap, HeapObject};
 use crate::runtime::Runtime;
@@ -163,6 +164,7 @@ pub(crate) fn canonical_type_name(name: &str) -> String {
         "xmlwriter" | "записьxml" => "ЗаписьXML".to_string(),
         "textwriter" | "записьтекста" => "ЗаписьТекста".to_string(),
         "textreader" | "чтениетекста" => "ЧтениеТекста".to_string(),
+        "textdocument" | "текстовыйдокумент" => "ТекстовыйДокумент".to_string(),
         "memorystream" | "потоквпамяти" => "ПотокВПамяти".to_string(),
         "binarydata" | "двоичныеданные" => "ДвоичныеДанные".to_string(),
         "datawriter" | "записьданных" => "ЗаписьДанных".to_string(),
@@ -363,6 +365,7 @@ pub fn type_name(heap: &Heap, value: Value) -> String {
                 Ok(HeapObject::Reflector) => "Рефлектор".to_string(),
                 Ok(HeapObject::TextWriter(_)) => "ЗаписьТекста".to_string(),
                 Ok(HeapObject::TextReader(_)) => "ЧтениеТекста".to_string(),
+                Ok(HeapObject::TextDocument(_)) => "ТекстовыйДокумент".to_string(),
                 Ok(HeapObject::File(_)) => "Файл".to_string(),
                 Ok(HeapObject::MemoryStream(_)) => "ПотокВПамяти".to_string(),
                 Ok(HeapObject::BinaryData(_)) => "ДвоичныеДанные".to_string(),
@@ -464,6 +467,7 @@ fn value_to_string_at(
                 HeapObject::Reflector => Ok("Рефлектор".to_string()),
                 HeapObject::TextWriter(_) => Ok("ЗаписьТекста".to_string()),
                 HeapObject::TextReader(_) => Ok("ЧтениеТекста".to_string()),
+                HeapObject::TextDocument(_) => Ok("ТекстовыйДокумент".to_string()),
                 HeapObject::File(_) => Ok("Файл".to_string()),
                 HeapObject::MemoryStream(_) => Ok("ПотокВПамяти".to_string()),
                 HeapObject::BinaryData(_) => Ok("ДвоичныеДанные".to_string()),
@@ -584,6 +588,11 @@ pub fn values_equal(heap: &Heap, a: Value, b: Value) -> Result<bool, RuntimeErro
             {
                 return Ok(left == right);
             }
+            if let (HeapObject::BinaryData(left), HeapObject::BinaryData(right)) =
+                (left_object, right_object)
+            {
+                return Ok(left.data == right.data);
+            }
             if let (
                 HeapObject::EnumValue {
                     enum_name: left_enum,
@@ -623,14 +632,6 @@ pub fn to_bool(heap: &Heap, value: Value) -> Result<bool, RuntimeError> {
         }
         ValueTag::Date | ValueTag::Obj | ValueTag::Ref => Ok(true),
     }
-}
-
-fn format_uuid(bytes: &[u8; 16]) -> String {
-    format!(
-        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
-    )
 }
 
 pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {

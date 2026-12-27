@@ -224,6 +224,29 @@ impl Runtime {
         Value::obj(id)
     }
 
+    fn new_uuid_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Ok(self.new_uuid());
+        }
+        if args.len() > 1 {
+            return Err(RuntimeError::Bsl(
+                "Слишком много фактических параметров для конструктора УникальныйИдентификатор"
+                    .to_string(),
+            ));
+        }
+        let arg = args[0];
+        if arg.tag() != ValueTag::Str {
+            return Err(RuntimeError::Bsl(format!(
+                "Недопустимый тип параметра конструктора УникальныйИдентификатор: {}",
+                ops::type_name(&self.heap, arg)
+            )));
+        }
+        let text = ops::decode_string(&self.heap, arg)?;
+        let bytes = crate::encoding::parse_uuid(&text)?;
+        let id = self.heap.alloc(HeapObject::Uuid { bytes });
+        Ok(Value::obj(id))
+    }
+
     pub fn alloc_error_info(&mut self, description: &str) -> Value {
         let text = self.alloc_string(description);
         let id = self
@@ -659,6 +682,15 @@ impl Runtime {
                     Err(RuntimeError::UnknownMember(name.to_string()))
                 }
             }
+            ObjectKind::TextDocument => {
+                if let Some(value) = crate::text_document::get_property(self, object_id, name)? {
+                    Ok(value)
+                } else if crate::text_document::is_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
             ObjectKind::MemoryStream => {
                 if crate::streams::is_memory_stream_method(name) {
                     Ok(self.make_bound_method(object, name))
@@ -666,7 +698,13 @@ impl Runtime {
                     Err(RuntimeError::UnknownMember(name.to_string()))
                 }
             }
-            ObjectKind::BinaryData => Err(RuntimeError::UnknownMember(name.to_string())),
+            ObjectKind::BinaryData => {
+                if crate::streams::is_binary_data_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
             ObjectKind::DataWriter => {
                 if crate::streams::is_data_writer_method(name) {
                     Ok(self.make_bound_method(object, name))
@@ -794,6 +832,9 @@ impl Runtime {
                 })?;
                 host.set_member(heap, name, value)
             }
+            ObjectKind::TextDocument => {
+                crate::text_document::set_property(self, object_id, name, value)
+            }
             ObjectKind::TypeDescription
             | ObjectKind::NumberQualifiers
             | ObjectKind::StringQualifiers
@@ -903,6 +944,7 @@ impl Runtime {
                     | ObjectKind::Reflector
                     | ObjectKind::TextWriter
                     | ObjectKind::TextReader
+                    | ObjectKind::TextDocument
                     | ObjectKind::MemoryStream
                     | ObjectKind::BinaryData
                     | ObjectKind::DataWriter
@@ -995,6 +1037,7 @@ impl Runtime {
                     | ObjectKind::Reflector
                     | ObjectKind::TextWriter
                     | ObjectKind::TextReader
+                    | ObjectKind::TextDocument
                     | ObjectKind::MemoryStream
                     | ObjectKind::BinaryData
                     | ObjectKind::DataWriter
@@ -1092,10 +1135,15 @@ impl Runtime {
             ObjectKind::TextReader => {
                 call_text_reader_method(self, object_id, name, args)
             }
+            ObjectKind::TextDocument => {
+                crate::text_document::call_method(self, object_id, name, args)
+            }
             ObjectKind::MemoryStream => {
                 crate::streams::call_memory_stream_method(self, object_id, name, args)
             }
-            ObjectKind::BinaryData => Err(RuntimeError::UnknownMethod(name.to_string())),
+            ObjectKind::BinaryData => {
+                crate::streams::call_binary_data_method(self, object_id, name, args)
+            }
             ObjectKind::DataWriter => {
                 crate::streams::call_data_writer_method(self, object_id, name, args)
             }
@@ -1148,6 +1196,9 @@ impl Runtime {
             return result;
         }
         if let Some(result) = crate::json::call_builtin(self, name, &args) {
+            return result;
+        }
+        if let Some(result) = crate::streams::call_builtin(self, name, &args) {
             return result;
         }
         match name.to_lowercase().as_str() {
@@ -1918,7 +1969,7 @@ impl Runtime {
         }
     }
 
-    fn parse_optional_text_encoding(
+    pub(crate) fn parse_optional_text_encoding(
         &self,
         value: Option<Value>,
     ) -> Result<Option<TextEncoding>, RuntimeError> {
@@ -2507,6 +2558,7 @@ impl Runtime {
                         | ObjectKind::Reflector
                         | ObjectKind::TextWriter
                         | ObjectKind::TextReader
+                        | ObjectKind::TextDocument
                         | ObjectKind::MemoryStream
                         | ObjectKind::BinaryData
                         | ObjectKind::DataWriter
@@ -2611,6 +2663,7 @@ impl Runtime {
                         | ObjectKind::Reflector
                         | ObjectKind::TextWriter
                         | ObjectKind::TextReader
+                        | ObjectKind::TextDocument
                         | ObjectKind::MemoryStream
                         | ObjectKind::BinaryData
                         | ObjectKind::DataWriter
@@ -2693,7 +2746,7 @@ impl Runtime {
             }
             "соответствие" | "map" => self.new_map_object(&args),
             "фиксированноесоответствие" | "fixedmap" => self.new_fixed_map_object(&args),
-            "уникальныйидентификатор" | "uuid" => Ok(self.new_uuid()),
+            "уникальныйидентификатор" | "uuid" => self.new_uuid_object(&args),
             "чтениеjson" | "jsonreader" => Ok(crate::json::new_reader(self)),
             "записьjson" | "jsonwriter" => crate::json::new_writer(self, &args),
             "списокзначений" | "valuelist" => {
@@ -2724,6 +2777,9 @@ impl Runtime {
             }
             "записьтекста" | "textwriter" => self.new_text_writer_object(&args),
             "чтениетекста" | "textreader" => self.new_text_reader_object(&args),
+            "текстовыйдокумент" | "textdocument" => {
+                crate::text_document::new_text_document(self, &args)
+            }
             "потоквпамяти" | "memorystream" => crate::streams::new_memory_stream(self, &args),
             "двоичныеданные" | "binarydata" => crate::streams::new_binary_data(self, &args),
             "записьданных" | "datawriter" => crate::streams::new_data_writer(self, &args),
@@ -3038,6 +3094,7 @@ impl Runtime {
                     | HeapObject::Reflector
                     | HeapObject::TextWriter(_)
                     | HeapObject::TextReader(_)
+                    | HeapObject::TextDocument(_)
                     | HeapObject::MemoryStream(_)
                     | HeapObject::BinaryData(_)
                     | HeapObject::DataWriter(_)
@@ -3788,6 +3845,7 @@ enum ObjectKind {
     Reflector,
     TextWriter,
     TextReader,
+    TextDocument,
     MemoryStream,
     BinaryData,
     DataWriter,
@@ -3833,6 +3891,7 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::Reflector => ObjectKind::Reflector,
         HeapObject::TextWriter(_) => ObjectKind::TextWriter,
         HeapObject::TextReader(_) => ObjectKind::TextReader,
+        HeapObject::TextDocument(_) => ObjectKind::TextDocument,
         HeapObject::MemoryStream(_) => ObjectKind::MemoryStream,
         HeapObject::BinaryData(_) => ObjectKind::BinaryData,
         HeapObject::DataWriter(_) => ObjectKind::DataWriter,
