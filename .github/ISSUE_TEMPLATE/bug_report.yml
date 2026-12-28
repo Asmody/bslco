@@ -1,0 +1,36 @@
+name: Bug report
+description: Сообщение об ошибке в bslco
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за сообщение! Не прикладывайте закрытый код.
+        Уязвимости не публикуйте в issue — используйте GitHub Security Advisories (см. SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: Версия и окружение
+      description: "`bslco --version`, ОС, режим (VM / AOT / CLI)"
+      placeholder: "bslco 1.0.0, Windows 11 x64, VM"
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Что произошло
+      description: Ожидаемое и фактическое поведение
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Минимальный воспроизводимый пример
+      description: Фрагмент `.os`-скрипта и команда запуска
+      render: text
+  - type: textarea
+    id: output
+    attributes:
+      label: Вывод и диагностика
+      description: stdout/stderr, код выхода, сообщения об ошибках
+      render: text

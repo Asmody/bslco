@@ -1,0 +1,23 @@
+name: Feature request
+description: Предложение новой возможности или улучшения
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Задача
+      description: Какая проблема или сценарий требуют решения?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Предлагаемое решение
+      description: Как это должно работать (CLI, язык, стандартная библиотека, AOT)?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Альтернативы и ограничения
+      description: Рассмотренные варианты, совместимость с OneScript, влияние на срез v1

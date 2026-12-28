@@ -2,3 +2,12 @@
 **/*.rs.bk
 .DS_Store
 Thumbs.db
+
+# Local tooling
+/.zcode/
+/.superpowers/
+
+# Editors
+.idea/
+.vscode/
+*.pdb

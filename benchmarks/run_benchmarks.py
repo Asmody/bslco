@@ -342,7 +342,7 @@ def main(argv=None):
         print(
             "error: --oscript <path> is required (or set OSCRIPT_EXE).\n"
             "example: python benchmarks/run_benchmarks.py "
-            "--oscript C:/w/onescript/OneScript/src/oscript/bin/Release/net8.0/oscript.exe",
+            "--oscript path/to/OneScript/src/oscript/bin/Release/net8.0/oscript.exe",
             file=sys.stderr,
         )
         return 2

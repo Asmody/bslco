@@ -4,7 +4,7 @@
 
 ## Методика
 
-- Стенд: Windows, Release-сборки: OneScript 2.0.0 (`src/oscript/bin/Release/net8.0/oscript.exe`) и bslco 0.1.0 (`target/release/bslco.exe`).
+- Стенд: Windows, Release-сборки: OneScript 2.0.0 (`src/oscript/bin/Release/net8.0/oscript.exe`) и bslco (pre-release) (`target/release/bslco.exe`).
 - Общие эталонные тесты: 36 файлов / 505 тестов (набор, который поддерживает bslco VM); из них 26 файлов / 297 тестов поддерживаются статическим AOT-компилятором bslco.
 - OneScript: замер in-process через копию `testrunner.os` с таймерами (точность 1 мс; загрузка тест-модуля + выполнение тестов). Полный прогон — штатный `testrunner.os -runAll .` по правилам `runbsltests.mdc` (без доп. переменных).
 - bslco VM: отдельный harness на публичных API `bsl-conformance`/`bsl-vm` (компиляция+загрузка+выполнение, мкс; без старта процесса).

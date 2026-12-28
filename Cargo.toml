@@ -15,3 +15,11 @@ members = [
 [workspace.package]
 version = "1.0.0"
 edition = "2021"
+rust-version = "1.101"
+description = "Clean-room BSL (1C:Enterprise) script interpreter and LLVM AOT compiler in Rust"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Asmody/bslco"
+readme = "README.md"
+keywords = ["bsl", "1c", "onescript", "llvm", "compiler"]
+categories = ["compilers", "command-line-utilities"]
+publish = false

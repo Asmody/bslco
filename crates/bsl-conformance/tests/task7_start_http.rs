@@ -40,7 +40,6 @@ fn reference_tests_dir() -> Option<PathBuf> {
     if let Ok(value) = std::env::var("BSLCO_REFERENCE_TESTS") {
         candidates.push(PathBuf::from(value));
     }
-    candidates.push(PathBuf::from("C:/w/onescript/OneScript/tests"));
     candidates
         .into_iter()
         .find(|path| path.join("http.os").is_file())
