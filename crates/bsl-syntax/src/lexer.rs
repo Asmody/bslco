@@ -1,6 +1,6 @@
 use crate::diagnostics::DiagnosticBag;
 use crate::source::{SourceId, SourceText, Span};
-use crate::token::{keyword_kind, Token, TokenKind};
+use crate::token::{Token, TokenKind};
 
 #[derive(Debug, Clone)]
 pub struct LexOutput {
@@ -290,7 +290,7 @@ impl<'a> Lexer<'a> {
             }
         }
         let raw = &self.text[start..self.pos];
-        let kind = keyword_kind(&raw.to_lowercase()).unwrap_or(TokenKind::Ident);
+        let kind = crate::token::keyword_kind_ident(raw).unwrap_or(TokenKind::Ident);
         self.push_token(kind, start);
     }
 
@@ -327,15 +327,22 @@ fn is_valid_date_literal(content: &str) -> bool {
     // The reference collects only ASCII digits from the literal: separators,
     // spaces, hyphens and Russian date words are ignored. The digit string
     // must be 8 (date), 12 (date+time) or 14 (date+time+seconds) digits long.
-    let digits: Vec<u8> = content
-        .bytes()
-        .filter(|byte| byte.is_ascii_digit())
-        .collect();
-    if !matches!(digits.len(), 8 | 12 | 14) {
+    let mut digits = [0u8; 14];
+    let mut count = 0usize;
+    for byte in content.bytes() {
+        if byte.is_ascii_digit() {
+            if count == digits.len() {
+                return false;
+            }
+            digits[count] = byte;
+            count += 1;
+        }
+    }
+    if !matches!(count, 8 | 12 | 14) {
         return false;
     }
     // All-zero literals are the empty-date forms and are always valid.
-    if digits.iter().all(|&byte| byte == b'0') {
+    if digits[..count].iter().all(|&byte| byte == b'0') {
         return true;
     }
     let number = |start: usize, end: usize| -> u32 {
@@ -349,14 +356,14 @@ fn is_valid_date_literal(content: &str) -> bool {
     if year == 0 || month == 0 || month > 12 || day == 0 || day > days_in_month(year, month) {
         return false;
     }
-    if digits.len() >= 12 {
+    if count >= 12 {
         let hour = number(8, 10);
         let minute = number(10, 12);
         if hour > 23 || minute > 59 {
             return false;
         }
     }
-    if digits.len() == 14 && number(12, 14) > 59 {
+    if count == 14 && number(12, 14) > 59 {
         return false;
     }
     true

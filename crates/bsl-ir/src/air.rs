@@ -7,15 +7,6 @@ pub type ValueId = u32;
 pub type SlotId = u32;
 pub type GlobalId = u32;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AirType {
-    Any,
-    Bool,
-    Number,
-    String,
-    Date,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AirConst {
     Undefined,
@@ -30,7 +21,6 @@ pub enum AirConst {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AirSlot {
     pub name: String,
-    pub ty: AirType,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -38,7 +28,6 @@ pub struct AirGlobal {
     pub name: String,
     pub symbol: SymbolId,
     pub annotations: Vec<Annotation>,
-    pub ty: AirType,
     pub export: bool,
     pub span: Span,
 }
@@ -96,7 +85,7 @@ pub struct AirOp {
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotRef {
     Local(SlotId),
     Global(GlobalId),

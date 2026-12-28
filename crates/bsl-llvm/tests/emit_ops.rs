@@ -5,7 +5,7 @@ use std::process::Command;
 
 use bsl_ir::{
     lower_module, lower_program, AirBlock, AirCallTarget, AirConst, AirFunction, AirGlobal,
-    AirInstr, AirModule, AirNewType, AirOp, AirTerminator, AirType,
+    AirInstr, AirModule, AirNewType, AirOp, AirTerminator,
 };
 use bsl_llvm::{
     emit_program_core, emit_program_core_with_script_path, find_clang, AotTarget, LlvmError,
@@ -348,7 +348,6 @@ fn advanced_module() -> AirModule {
             name: "Г".to_string(),
             symbol: 0,
             annotations: Vec::new(),
-            ty: AirType::Any,
             export: false,
             span: Span::default(),
         }],

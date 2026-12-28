@@ -1,3 +1,6 @@
+use std::borrow::Cow;
+use std::collections::HashMap;
+
 use crate::symbols::ParamInfo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -9,8 +12,24 @@ pub struct GlobalFunctionId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct GlobalPropertyId(pub u32);
 
-fn names_equal(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
+pub(crate) fn names_equal(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.is_ascii() && b.is_ascii() {
+        return a.eq_ignore_ascii_case(b);
+    }
+    a.chars()
+        .flat_map(char::to_lowercase)
+        .eq(b.chars().flat_map(char::to_lowercase))
+}
+
+pub(crate) fn lower_name_cow(name: &str) -> Cow<'_, str> {
+    if name.chars().all(|character| !character.is_uppercase()) {
+        Cow::Borrowed(name)
+    } else {
+        Cow::Owned(name.to_lowercase())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +121,9 @@ pub struct ContextRegistry {
     types: Vec<TypeInfo>,
     global_functions: Vec<GlobalFunctionInfo>,
     global_properties: Vec<GlobalPropertyInfo>,
+    type_lookup: HashMap<String, TypeId>,
+    global_function_lookup: HashMap<String, GlobalFunctionId>,
+    global_property_lookup: HashMap<String, GlobalPropertyId>,
 }
 
 impl ContextRegistry {
@@ -111,6 +133,14 @@ impl ContextRegistry {
 
     pub fn register_type(&mut self, name: &str, aliases: &[&str], constructible: bool) -> TypeId {
         let id = TypeId(self.types.len() as u32);
+        self.type_lookup
+            .entry(name.to_lowercase())
+            .or_insert(id);
+        for alias in aliases {
+            self.type_lookup
+                .entry(alias.to_lowercase())
+                .or_insert(id);
+        }
         self.types.push(TypeInfo {
             id,
             name: name.to_string(),
@@ -134,6 +164,14 @@ impl ContextRegistry {
         is_function: bool,
     ) -> GlobalFunctionId {
         let id = GlobalFunctionId(self.global_functions.len() as u32);
+        self.global_function_lookup
+            .entry(name.to_lowercase())
+            .or_insert(id);
+        for alias in aliases {
+            self.global_function_lookup
+                .entry(alias.to_lowercase())
+                .or_insert(id);
+        }
         self.global_functions.push(GlobalFunctionInfo {
             id,
             name: name.to_string(),
@@ -146,6 +184,14 @@ impl ContextRegistry {
 
     pub fn register_global_property(&mut self, name: &str, aliases: &[&str]) -> GlobalPropertyId {
         let id = GlobalPropertyId(self.global_properties.len() as u32);
+        self.global_property_lookup
+            .entry(name.to_lowercase())
+            .or_insert(id);
+        for alias in aliases {
+            self.global_property_lookup
+                .entry(alias.to_lowercase())
+                .or_insert(id);
+        }
         self.global_properties.push(GlobalPropertyInfo {
             id,
             name: name.to_string(),
@@ -155,15 +201,21 @@ impl ContextRegistry {
     }
 
     pub fn find_type(&self, name: &str) -> Option<&TypeInfo> {
-        self.types.iter().find(|t| t.matches_name(name))
+        let key = lower_name_cow(name);
+        let id = *self.type_lookup.get(key.as_ref())?;
+        self.types.get(id.0 as usize)
     }
 
     pub fn find_global_function(&self, name: &str) -> Option<&GlobalFunctionInfo> {
-        self.global_functions.iter().find(|f| f.matches_name(name))
+        let key = lower_name_cow(name);
+        let id = *self.global_function_lookup.get(key.as_ref())?;
+        self.global_functions.get(id.0 as usize)
     }
 
     pub fn find_global_property(&self, name: &str) -> Option<&GlobalPropertyInfo> {
-        self.global_properties.iter().find(|p| p.matches_name(name))
+        let key = lower_name_cow(name);
+        let id = *self.global_property_lookup.get(key.as_ref())?;
+        self.global_properties.get(id.0 as usize)
     }
 
     pub fn types(&self) -> &[TypeInfo] {

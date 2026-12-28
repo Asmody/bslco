@@ -1479,8 +1479,8 @@ fn parse_sort_direction(heap: &Heap, value: Value) -> Result<bool, RuntimeError>
             }
         }
         ValueTag::Str => {
-            let text = decode_string(heap, value)?.trim().to_lowercase();
-            match text.as_str() {
+            let text = decode_string(heap, value)?;
+            match crate::ops::lower_name(text.trim()).as_str() {
                 "возр" => Ok(false),
                 "убыв" => Ok(true),
                 _ => Err(invalid_argument_type_error()),
@@ -1592,7 +1592,7 @@ pub(crate) fn call_value_list_method(
             if index < 0 || index as u128 > len as u128 {
                 return Err(index_range_error());
             }
-            let position = index as usize;
+            let position = usize::try_from(index).map_err(|_| index_range_error())?;
             let mut value = args.get(1).copied().unwrap_or(Value::undefined());
             if value.tag() == ValueTag::Omitted {
                 value = Value::undefined();

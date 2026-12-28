@@ -31,10 +31,21 @@ pub struct CompiledSource {
 
 impl CompiledSource {
     pub fn into_program(self) -> VmProgram {
+        let module_by_lower = self
+            .modules
+            .iter()
+            .map(|module| {
+                (
+                    bsl_runtime::ops::lower_name(&module.name).into_owned(),
+                    module.id,
+                )
+            })
+            .collect();
         VmProgram {
             modules: self.modules,
             module_paths: self.module_paths,
             start_script_path: None,
+            module_by_lower,
         }
     }
 }
@@ -223,10 +234,17 @@ fn assemble_module(
         })?;
         global_symbols.insert(global.symbol, global_id);
     }
+    let entry_function = bytecode
+        .functions
+        .iter()
+        .find(|function| function.name == "$entry")
+        .map(|function| function.id)
+        .unwrap_or(0);
     Ok(VmModule {
         id: 0,
         name: module_name.to_string(),
         bytecode,
+        entry_function,
         exports,
         exports_by_lower,
         symbol_functions,

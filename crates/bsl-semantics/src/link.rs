@@ -5,7 +5,7 @@ use bsl_syntax::{Diagnostic, DiagnosticBag, MethodKind, Module};
 use crate::binder::{bind_module_with_imports, BindContext};
 use crate::hir::*;
 use crate::module_graph::{ModuleGraph, ModuleId};
-use crate::registry::ContextRegistry;
+use crate::registry::{names_equal, ContextRegistry};
 use crate::symbols::{ParamInfo, SymbolId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -122,12 +122,12 @@ pub fn bind_graph(graph: &ModuleGraph, registry: &ContextRegistry) -> LinkedProg
                 ExportKind::Var => module
                     .vars
                     .iter()
-                    .find(|v| v.export && v.name.to_lowercase() == export.name.to_lowercase())
+                    .find(|v| v.export && names_equal(&v.name, &export.name))
                     .map(|v| v.symbol),
                 ExportKind::Method => module
                     .methods
                     .iter()
-                    .find(|m| m.export && m.name.to_lowercase() == export.name.to_lowercase())
+                    .find(|m| m.export && names_equal(&m.name, &export.name))
                     .map(|m| m.symbol),
             };
         }

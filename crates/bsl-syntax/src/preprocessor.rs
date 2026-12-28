@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use crate::diagnostics::{Diagnostic, DiagnosticBag};
 use crate::parser::{split_first_word, strip_directive_comment};
 use crate::source::{SourceText, Span};
+use crate::token::{word_eq_ci, word_in};
 
 #[derive(Debug, Clone, Default)]
 pub struct Defines {
@@ -19,7 +20,13 @@ impl Defines {
     }
 
     pub fn get(&self, name: &str) -> Option<bool> {
-        self.values.get(&name.to_lowercase()).copied()
+        if let Some(value) = self.values.get(name) {
+            return Some(*value);
+        }
+        if name.chars().any(char::is_uppercase) {
+            return self.values.get(&name.to_lowercase()).copied();
+        }
+        None
     }
 
     pub fn platform_defaults() -> Self {
@@ -50,6 +57,12 @@ struct CondFrame {
 
 pub fn preprocess_with_defines(source: &SourceText, defines: &Defines) -> PreprocessedSource {
     let text = source.text.as_str();
+    if !text.contains('#') {
+        return PreprocessedSource {
+            text: text.to_string(),
+            diagnostics: Vec::new(),
+        };
+    }
     let bytes = text.as_bytes();
     let mut out = bytes.to_vec();
     let mut diagnostics = DiagnosticBag::default();
@@ -76,9 +89,19 @@ pub fn preprocess_with_defines(source: &SourceText, defines: &Defines) -> Prepro
             let body = strip_directive_comment(raw);
             let after_hash = body[1..].trim_start();
             let (name_raw, args_raw) = split_first_word(after_hash);
-            let name = name_raw.to_lowercase();
-            match name.as_str() {
-                "если" | "if" => {
+            let directive = if word_in(name_raw, &["если", "if"]) {
+                1
+            } else if word_in(name_raw, &["иначеесли", "elsif", "elseif"]) {
+                2
+            } else if word_in(name_raw, &["иначе", "else"]) {
+                3
+            } else if word_in(name_raw, &["конецесли", "endif"]) {
+                4
+            } else {
+                0
+            };
+            match directive {
+                1 => {
                     let condition =
                         parse_condition_with_then(args_raw, defines, directive_span, &mut diagnostics);
                     let active = current_active && condition;
@@ -89,7 +112,7 @@ pub fn preprocess_with_defines(source: &SourceText, defines: &Defines) -> Prepro
                     });
                     blank_line(&mut out, line_start, content_end);
                 }
-                "иначеесли" | "elsif" | "elseif" => {
+                2 => {
                     if let Some(frame) = stack.last_mut() {
                         let parent = frame.parent_active;
                         let taken = frame.branch_taken;
@@ -112,7 +135,7 @@ pub fn preprocess_with_defines(source: &SourceText, defines: &Defines) -> Prepro
                     }
                     blank_line(&mut out, line_start, content_end);
                 }
-                "иначе" | "else" => {
+                3 => {
                     if !args_raw.trim().is_empty() {
                         diagnostics.error(
                             directive_span,
@@ -133,7 +156,7 @@ pub fn preprocess_with_defines(source: &SourceText, defines: &Defines) -> Prepro
                     }
                     blank_line(&mut out, line_start, content_end);
                 }
-                "конецесли" | "endif" => {
+                4 => {
                     if !args_raw.trim().is_empty() {
                         diagnostics.error(
                             directive_span,
@@ -193,8 +216,8 @@ fn parse_condition_with_then(
     diagnostics: &mut DiagnosticBag,
 ) -> bool {
     let mut tokens = tokenize_condition(args);
-    match tokens.last().map(|word| word.to_lowercase()) {
-        Some(ref word) if word == "тогда" || word == "then" => {
+    match tokens.last().map(String::as_str) {
+        Some(word) if word_eq_ci(word, "тогда") || word_eq_ci(word, "then") => {
             tokens.pop();
         }
         _ => {
@@ -266,8 +289,7 @@ impl<'a> CondParser<'a> {
 
     fn eat_word(&mut self, names: &[&str]) -> bool {
         if let Some(word) = self.peek_word() {
-            let lower = word.to_lowercase();
-            if names.iter().any(|name| lower == name.to_lowercase()) {
+            if word_in(word, names) {
                 self.pos += 1;
                 return true;
             }
@@ -316,26 +338,24 @@ impl<'a> CondParser<'a> {
             }
             return value;
         }
-        let word = match self.peek_word() {
-            Some(word) => word.to_string(),
-            None => {
-                self.diagnostics.error(
-                    self.span,
-                    "preproc.bad_condition",
-                    "Ожидалось значение в условии директивы",
-                );
-                return false;
-            }
+        let Some(word) = self.peek_word() else {
+            self.diagnostics.error(
+                self.span,
+                "preproc.bad_condition",
+                "Ожидалось значение в условии директивы",
+            );
+            return false;
+        };
+        let value = if word_in(word, &["истина", "true"]) {
+            true
+        } else if word_in(word, &["ложь", "false"]) {
+            false
+        } else {
+            // Undefined flags evaluate to false without a diagnostic,
+            // matching `IsDefined` in the reference.
+            self.defines.get(word).unwrap_or(false)
         };
         self.pos += 1;
-        let lower = word.to_lowercase();
-        match lower.as_str() {
-            // Boolean words are an extension beyond the reference preprocessor,
-            // which only knows predefined flags. Undefined flags evaluate to
-            // false without a diagnostic, matching `IsDefined` in the reference.
-            "истина" | "true" => true,
-            "ложь" | "false" => false,
-            _ => self.defines.get(&lower).unwrap_or(false),
-        }
+        value
     }
 }

@@ -459,6 +459,19 @@ impl Runtime {
         ops::to_bool(&self.heap, value)
     }
 
+    fn member_bound_or_unknown(
+        &mut self,
+        object: Value,
+        name: &str,
+        supported: bool,
+    ) -> Result<Value, RuntimeError> {
+        if supported {
+            Ok(self.make_bound_method(object, name))
+        } else {
+            Err(RuntimeError::UnknownMember(name.to_string()))
+        }
+    }
+
     pub fn member_get(&mut self, object: Value, name: &str) -> Result<Value, RuntimeError> {
         let object_id = match object.tag() {
             ValueTag::Obj => object.as_obj().ok_or(RuntimeError::InvalidHandle)?,
@@ -471,28 +484,16 @@ impl Runtime {
         };
         match classify_object(&self.heap, object_id)? {
             ObjectKind::Array => {
-                if collections::is_array_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, collections::is_array_method(name))
             }
             ObjectKind::FixedArray => {
-                if collections::is_fixed_array_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, collections::is_fixed_array_method(name))
             }
             ObjectKind::Structure => {
                 if let Some(value) = collections::structure_get_field(&self.heap, object_id, name)? {
                     return Ok(value);
                 }
-                if collections::is_structure_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, collections::is_structure_method(name))
             }
             ObjectKind::FixedStructure => {
                 if let Some(value) =
@@ -500,39 +501,19 @@ impl Runtime {
                 {
                     return Ok(value);
                 }
-                if collections::is_fixed_structure_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, collections::is_fixed_structure_method(name))
             }
             ObjectKind::Map => {
-                if collections::is_map_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, collections::is_map_method(name))
             }
             ObjectKind::FixedMap => {
-                if collections::is_fixed_map_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, collections::is_fixed_map_method(name))
             }
             ObjectKind::JsonReader => {
-                if crate::json::is_reader_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, crate::json::is_reader_method(name))
             }
             ObjectKind::JsonWriter => {
-                if crate::json::is_writer_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, crate::json::is_writer_method(name))
             }
             ObjectKind::ValueList => {
                 if let Some(value) =
@@ -540,11 +521,7 @@ impl Runtime {
                 {
                     return Ok(value);
                 }
-                if collections::is_value_list_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, collections::is_value_list_method(name))
             }
             ObjectKind::ValueListItem => {
                 if let Some(value) =
@@ -552,11 +529,7 @@ impl Runtime {
                 {
                     return Ok(value);
                 }
-                if collections::is_value_list_item_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, collections::is_value_list_item_method(name))
             }
             ObjectKind::TypeDescription => {
                 if let Some(value) =
@@ -598,111 +571,67 @@ impl Runtime {
                 if let Some(value) = table::table_get_property(self, object_id, name)? {
                     return Ok(value);
                 }
-                if table::is_table_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, table::is_table_method(name))
             }
             ObjectKind::TableColumns => {
                 if let Some(value) = table::table_columns_get_property(self, object_id, name)? {
                     return Ok(value);
                 }
-                if table::is_table_columns_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, table::is_table_columns_method(name))
             }
             ObjectKind::TableColumn => {
                 if let Some(value) = table::table_column_get_property(self, object_id, name)? {
                     return Ok(value);
                 }
-                if table::is_table_column_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                Err(RuntimeError::UnknownMember(name.to_string()))
             }
             ObjectKind::TableRow => {
                 if let Some(value) = table::table_row_get_property(self, object_id, name)? {
                     return Ok(value);
                 }
-                if table::is_table_row_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, table::is_table_row_method(name))
             }
             ObjectKind::TableIndices => {
                 if let Some(value) = table::table_indices_member_get(self, object_id, name)? {
                     return Ok(value);
                 }
-                if table::is_table_indices_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, table::is_table_indices_method(name))
             }
             ObjectKind::TableIndex => {
                 if let Some(value) = table::table_index_member_get(self, object_id, name)? {
                     return Ok(value);
                 }
-                if table::is_table_index_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                Err(RuntimeError::UnknownMember(name.to_string()))
             }
             ObjectKind::ValueTree => {
                 if let Some(value) = tree::tree_get_property(self, object_id, name)? {
                     return Ok(value);
                 }
-                if tree::is_tree_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, tree::is_tree_method(name))
             }
             ObjectKind::TreeColumns => {
                 if let Some(value) = tree::tree_columns_get_property(self, object_id, name)? {
                     return Ok(value);
                 }
-                if tree::is_tree_columns_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, tree::is_tree_columns_method(name))
             }
             ObjectKind::TreeColumn => {
                 if let Some(value) = tree::tree_column_get_property(self, object_id, name)? {
                     return Ok(value);
                 }
-                if tree::is_tree_column_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                Err(RuntimeError::UnknownMember(name.to_string()))
             }
             ObjectKind::TreeRow => {
                 if let Some(value) = tree::tree_row_get_property(self, object_id, name)? {
                     return Ok(value);
                 }
-                if tree::is_tree_row_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, tree::is_tree_row_method(name))
             }
             ObjectKind::TreeRows => {
                 if let Some(value) = tree::tree_rows_member_get(self, object_id, name)? {
                     return Ok(value);
                 }
-                if tree::is_tree_rows_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, tree::is_tree_rows_method(name))
             }
             ObjectKind::EnumType => {
                 let (enum_name, found) = match self.heap.get(object_id)? {
@@ -729,25 +658,13 @@ impl Runtime {
             }
             ObjectKind::EnumValue => Err(RuntimeError::UnknownMember(name.to_string())),
             ObjectKind::Reflector => {
-                if is_reflector_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, is_reflector_method(name))
             }
             ObjectKind::TextWriter => {
-                if is_text_writer_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, is_text_writer_method(name))
             }
             ObjectKind::TextReader => {
-                if is_text_reader_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, is_text_reader_method(name))
             }
             ObjectKind::TextDocument => {
                 if let Some(value) = crate::text_document::get_property(self, object_id, name)? {
@@ -759,25 +676,13 @@ impl Runtime {
                 }
             }
             ObjectKind::MemoryStream => {
-                if crate::streams::is_memory_stream_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, crate::streams::is_memory_stream_method(name))
             }
             ObjectKind::BinaryData => {
-                if crate::streams::is_binary_data_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, crate::streams::is_binary_data_method(name))
             }
             ObjectKind::DataWriter => {
-                if crate::streams::is_data_writer_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                self.member_bound_or_unknown(object, name, crate::streams::is_data_writer_method(name))
             }
             ObjectKind::File => file_member_get(self, object_id, name),
             ObjectKind::RegexPattern => {
@@ -1695,8 +1600,7 @@ impl Runtime {
                         actual: args.len().to_string(),
                     });
                 }
-                let text = filesystem::path_separator();
-                Ok(self.alloc_string(&text))
+                Ok(self.alloc_string(filesystem::path_separator()))
             }
             "этофайл" | "isfile" => self.builtin_path_kind(name, &args, false),
             "этокаталог" | "isdir" => self.builtin_path_kind(name, &args, true),
@@ -2399,17 +2303,9 @@ impl Runtime {
             ValueTag::Omitted | ValueTag::Undefined | ValueTag::Null => Ok(None),
             ValueTag::Str => {
                 let raw = ops::decode_string(&self.heap, value)?;
-                let normalized = crate::ops::lower_name(raw.trim());
-                let encoding = match normalized.as_str() {
-                    "utf-8" | "utf8" => TextEncoding::Utf8,
-                    "utf8nobom" | "utf-8nobom" | "utf_8nobom" => TextEncoding::Utf8NoBom,
-                    "ansi" | "windows-1251" | "windows1251" | "cp1251" => TextEncoding::Ansi,
-                    _ => {
-                        return Err(RuntimeError::Bsl(format!(
-                            "Неизвестная кодировка текста: {raw}"
-                        )))
-                    }
-                };
+                let encoding = filesystem::text_encoding_from_name(&raw).ok_or_else(|| {
+                    RuntimeError::Bsl(format!("Неизвестная кодировка текста: {raw}"))
+                })?;
                 Ok(Some(encoding))
             }
             ValueTag::Obj => {
@@ -2419,12 +2315,7 @@ impl Runtime {
                         enum_name,
                         value_name,
                     } if enum_name.eq_ignore_ascii_case("КодировкаТекста") => {
-                        match crate::ops::lower_name(value_name).as_str() {
-                            "ansi" => Some(TextEncoding::Ansi),
-                            "utf8nobom" => Some(TextEncoding::Utf8NoBom),
-                            "utf8" => Some(TextEncoding::Utf8),
-                            _ => None,
-                        }
+                        filesystem::text_encoding_from_name(value_name)
                     }
                     _ => None,
                 };

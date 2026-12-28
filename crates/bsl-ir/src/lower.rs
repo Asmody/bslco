@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use bsl_semantics::{
@@ -79,25 +80,25 @@ fn lower_module_into(
     diagnostics: &mut DiagnosticBag,
 ) -> AirModule {
     let mut globals = Vec::new();
-    let mut global_map = HashMap::new();
+    let mut global_map: Vec<Option<GlobalId>> = vec![None; hir.symbols.len()];
     for var in &hir.vars {
         let id = globals.len() as GlobalId;
         globals.push(AirGlobal {
             name: var.name.clone(),
             symbol: var.symbol,
             annotations: var.annotations.clone(),
-            ty: AirType::Any,
             export: var.export,
             span: var.span,
         });
-        global_map.insert(var.symbol, id);
+        if let Some(slot) = global_map.get_mut(var.symbol as usize) {
+            *slot = Some(id);
+        }
     }
 
     let mut functions = Vec::new();
     let entry_id = functions.len() as FuncId;
     let entry = FunctionLowerer::new(
         hir,
-        module_name,
         "$entry",
         None,
         entry_id,
@@ -137,7 +138,6 @@ fn lower_module_into(
         let func_id = functions.len() as FuncId;
         let lowerer = FunctionLowerer::new(
             hir,
-            module_name,
             &method.name,
             Some(method.symbol),
             func_id,
@@ -276,9 +276,24 @@ struct HandlerScope {
     depth: usize,
 }
 
+#[derive(Clone, Copy)]
+struct LabelTarget {
+    block: BlockId,
+    depth: usize,
+    catch_depth: usize,
+}
+
+fn lower_label_key(name: &str) -> Cow<'_, str> {
+    if name.chars().all(|character| !character.is_uppercase()) {
+        Cow::Borrowed(name)
+    } else {
+        Cow::Owned(name.to_lowercase())
+    }
+}
+
 struct FunctionLowerer<'a> {
     hir: &'a HirModule,
-    globals: &'a HashMap<SymbolId, GlobalId>,
+    globals: &'a [Option<GlobalId>],
     diagnostics: &'a mut DiagnosticBag,
     id: FuncId,
     name: String,
@@ -287,7 +302,7 @@ struct FunctionLowerer<'a> {
     span: Span,
     current_span: Span,
     slots: Vec<AirSlot>,
-    slot_map: HashMap<SymbolId, SlotId>,
+    slot_map: Vec<Option<SlotId>>,
     params: Vec<AirParam>,
     blocks: Vec<AirBlock>,
     current: Option<BlockId>,
@@ -295,9 +310,7 @@ struct FunctionLowerer<'a> {
     temp_counter: u32,
     loop_stack: Vec<LoopTargets>,
     cleanup_stack: Vec<CleanupScope>,
-    labels: HashMap<String, BlockId>,
-    label_depths: HashMap<String, usize>,
-    label_catch_depths: HashMap<String, usize>,
+    labels: HashMap<String, LabelTarget>,
     current_handler: Option<HandlerScope>,
     catch_depth: usize,
     expr_depth: usize,
@@ -307,12 +320,11 @@ struct FunctionLowerer<'a> {
 impl<'a> FunctionLowerer<'a> {
     fn new(
         hir: &'a HirModule,
-        _module_name: &str,
         name: &str,
         symbol: Option<SymbolId>,
         id: FuncId,
         annotations: Vec<Annotation>,
-        globals: &'a HashMap<SymbolId, GlobalId>,
+        globals: &'a [Option<GlobalId>],
         diagnostics: &'a mut DiagnosticBag,
     ) -> Self {
         Self {
@@ -326,7 +338,7 @@ impl<'a> FunctionLowerer<'a> {
             span: hir.span,
             current_span: hir.span,
             slots: Vec::new(),
-            slot_map: HashMap::new(),
+            slot_map: vec![None; hir.symbols.len()],
             params: Vec::new(),
             blocks: Vec::new(),
             current: None,
@@ -335,8 +347,6 @@ impl<'a> FunctionLowerer<'a> {
             loop_stack: Vec::new(),
             cleanup_stack: Vec::new(),
             labels: HashMap::new(),
-            label_depths: HashMap::new(),
-            label_catch_depths: HashMap::new(),
             current_handler: None,
             catch_depth: 0,
             expr_depth: 0,
@@ -350,7 +360,9 @@ impl<'a> FunctionLowerer<'a> {
         self.open_entry();
         for param in params {
             let slot = self.alloc_slot(&param.name);
-            self.slot_map.insert(param.symbol, slot);
+            if let Some(entry) = self.slot_map.get_mut(param.symbol as usize) {
+                *entry = Some(slot);
+            }
             self.params.push(AirParam {
                 slot,
                 name: param.name.clone(),
@@ -436,7 +448,6 @@ impl<'a> FunctionLowerer<'a> {
         let id = self.slots.len() as SlotId;
         self.slots.push(AirSlot {
             name: name.to_string(),
-            ty: AirType::Any,
         });
         id
     }
@@ -448,10 +459,10 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn slot_for(&mut self, symbol: SymbolId) -> SlotRef {
-        if let Some(&global) = self.globals.get(&symbol) {
+        if let Some(global) = self.globals.get(symbol as usize).copied().flatten() {
             return SlotRef::Global(global);
         }
-        if let Some(&slot) = self.slot_map.get(&symbol) {
+        if let Some(slot) = self.slot_map.get(symbol as usize).copied().flatten() {
             return SlotRef::Local(slot);
         }
         let name = self
@@ -461,7 +472,9 @@ impl<'a> FunctionLowerer<'a> {
             .map(|s| s.name.clone())
             .unwrap_or_else(|| format!("sym{symbol}"));
         let slot = self.alloc_slot(&name);
-        self.slot_map.insert(symbol, slot);
+        if let Some(entry) = self.slot_map.get_mut(symbol as usize) {
+            *entry = Some(slot);
+        }
         SlotRef::Local(slot)
     }
 
@@ -512,12 +525,13 @@ impl<'a> FunctionLowerer<'a> {
     fn predeclare_labels(&mut self, stmts: &[HirStmt]) {
         let mut seen = HashMap::new();
         self.collect_labels(stmts, &mut seen, 0, 0, 0);
+        self.labels = seen;
     }
 
     fn collect_labels(
         &mut self,
         stmts: &[HirStmt],
-        seen: &mut HashMap<String, BlockId>,
+        seen: &mut HashMap<String, LabelTarget>,
         depth: usize,
         catch_depth: usize,
         recursion: usize,
@@ -535,8 +549,8 @@ impl<'a> FunctionLowerer<'a> {
         for stmt in stmts {
             match stmt {
                 HirStmt::Label { name, span } => {
-                    let key = name.to_lowercase();
-                    if seen.contains_key(&key) {
+                    let key = lower_label_key(name);
+                    if seen.contains_key(key.as_ref()) {
                         self.diag(
                             *span,
                             "air.duplicate_label",
@@ -544,10 +558,14 @@ impl<'a> FunctionLowerer<'a> {
                         );
                     } else {
                         let block = self.new_block();
-                        seen.insert(key.clone(), block);
-                        self.labels.insert(key.clone(), block);
-                        self.label_depths.insert(key.clone(), depth);
-                        self.label_catch_depths.insert(key, catch_depth);
+                        seen.insert(
+                            key.into_owned(),
+                            LabelTarget {
+                                block,
+                                depth,
+                                catch_depth,
+                            },
+                        );
                     }
                 }
                 HirStmt::If {
@@ -672,12 +690,11 @@ impl<'a> FunctionLowerer<'a> {
                 }
             }
             HirStmt::Goto { label, span } => {
-                let key = label.to_lowercase();
-                if let Some(&target) = self.labels.get(&key) {
-                    let target_depth = self.label_depths.get(&key).copied().unwrap_or(0);
+                let key = lower_label_key(label);
+                if let Some(target) = self.labels.get(key.as_ref()).copied() {
                     let current_depth = self.cleanup_stack.len();
-                    if target_depth < current_depth {
-                        let count = current_depth - target_depth;
+                    if target.depth < current_depth {
+                        let count = current_depth - target.depth;
                         let scopes: Vec<(usize, ValueId)> = self
                             .cleanup_stack
                             .iter()
@@ -691,23 +708,21 @@ impl<'a> FunctionLowerer<'a> {
                             self.push_with_unwind(AirInstr::IteratorClose { iterator }, unwind);
                         }
                     }
-                    let target_catch_depth =
-                        self.label_catch_depths.get(&key).copied().unwrap_or(0);
-                    self.emit_end_try(self.catch_depth.saturating_sub(target_catch_depth));
-                    self.set_terminator(AirTerminator::Jump(target));
+                    self.emit_end_try(self.catch_depth.saturating_sub(target.catch_depth));
+                    self.set_terminator(AirTerminator::Jump(target.block));
                 } else {
                     self.diag(*span, "air.unknown_label", format!("Неизвестная метка '{}'", label));
                 }
             }
             HirStmt::Label { name, .. } => {
-                let key = name.to_lowercase();
-                if let Some(&target) = self.labels.get(&key) {
+                let key = lower_label_key(name);
+                if let Some(target) = self.labels.get(key.as_ref()).copied() {
                     let stmt_span = self.current_span;
                     if self.current.is_some() {
-                        self.set_terminator(AirTerminator::Jump(target));
+                        self.set_terminator(AirTerminator::Jump(target.block));
                     }
-                    self.blocks[target as usize].span = stmt_span;
-                    self.switch_to(target);
+                    self.blocks[target.block as usize].span = stmt_span;
+                    self.switch_to(target.block);
                 }
             }
             HirStmt::Execute { code, .. } => {

@@ -20,7 +20,6 @@ fn valid_module() -> AirModule {
             name: "Г".to_string(),
             symbol: 0,
             annotations: vec![],
-            ty: AirType::Any,
             export: true,
             span: span(),
         }],
@@ -39,7 +38,6 @@ fn valid_module() -> AirModule {
             }],
             slots: vec![AirSlot {
                 name: "А".to_string(),
-                ty: AirType::Any,
             }],
             value_count: 3,
             entry: 0,

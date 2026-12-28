@@ -1466,11 +1466,11 @@ fn find_group<'a>(matched: &'a RegexMatch, name: &[u16]) -> Option<&'a Capture> 
         let index = parse_small_number(name)?;
         return matched.groups.get(index);
     }
-    let wanted = String::from_utf16_lossy(name).to_lowercase();
+    let wanted = String::from_utf16_lossy(name);
     matched
         .groups
         .iter()
-        .find(|group| group.name.to_lowercase() == wanted)
+        .find(|group| crate::ops::names_equal_ci(&group.name, &wanted))
 }
 
 fn parse_small_number(units: &[u16]) -> Option<usize> {
@@ -2048,11 +2048,11 @@ pub(crate) fn call_group_collection_method(
         "поимени" | "fromname" => {
             expect_method_args(name, &args, 1)?;
             let group_name = string_argument(rt, args[0])?;
-            let wanted = String::from_utf16_lossy(&group_name).to_lowercase();
+            let wanted = String::from_utf16_lossy(&group_name);
             let found = group_collection_state(&rt.heap, id)?
                 .groups
                 .iter()
-                .find(|group| group.name.to_lowercase() == wanted)
+                .find(|group| crate::ops::names_equal_ci(&group.name, &wanted))
                 .cloned();
             match found {
                 Some(group) => Ok(alloc_group(rt, group)),
@@ -2098,22 +2098,26 @@ pub(crate) fn match_collection_items(
     rt: &mut Runtime,
     id: ObjId,
 ) -> Result<Vec<Value>, RuntimeError> {
-    let matches = match_collection_state(&rt.heap, id)?.matches.clone();
-    Ok(matches
-        .into_iter()
-        .map(|matched| alloc_match(rt, matched))
-        .collect())
+    let count = match_collection_state(&rt.heap, id)?.matches.len();
+    let mut items = Vec::with_capacity(count);
+    for index in 0..count {
+        let matched = match_collection_state(&rt.heap, id)?.matches[index].clone();
+        items.push(alloc_match(rt, matched));
+    }
+    Ok(items)
 }
 
 pub(crate) fn group_collection_items(
     rt: &mut Runtime,
     id: ObjId,
 ) -> Result<Vec<Value>, RuntimeError> {
-    let groups = group_collection_state(&rt.heap, id)?.groups.clone();
-    Ok(groups
-        .into_iter()
-        .map(|group| alloc_group(rt, group))
-        .collect())
+    let count = group_collection_state(&rt.heap, id)?.groups.len();
+    let mut items = Vec::with_capacity(count);
+    for index in 0..count {
+        let group = group_collection_state(&rt.heap, id)?.groups[index].clone();
+        items.push(alloc_group(rt, group));
+    }
+    Ok(items)
 }
 
 // ---------------------------------------------------------------------------

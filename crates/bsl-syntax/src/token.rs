@@ -125,6 +125,46 @@ pub struct Token {
 }
 
 /// Maps a lower-cased identifier to a keyword token, if it is one.
+/// Unicode-aware case-insensitive comparison without allocating for ASCII
+/// or already-equal spellings.
+pub(crate) fn word_eq_ci(left: &str, right: &str) -> bool {
+    if left == right {
+        return true;
+    }
+    if left.is_ascii() && right.is_ascii() {
+        return left.eq_ignore_ascii_case(right);
+    }
+    left.chars()
+        .flat_map(char::to_lowercase)
+        .eq(right.chars().flat_map(char::to_lowercase))
+}
+
+pub(crate) fn word_in(word: &str, names: &[&str]) -> bool {
+    names.iter().any(|name| word_eq_ci(word, name))
+}
+
+/// Longest keyword in characters (`добавитьобработчик` / `addhandler` family).
+const MAX_KEYWORD_CHARS: usize = 18;
+
+/// Classifies a source identifier as a keyword without allocating a
+/// lowercase copy for ASCII identifiers or identifiers longer than any
+/// keyword.
+pub(crate) fn keyword_kind_ident(raw: &str) -> Option<TokenKind> {
+    if raw.chars().nth(MAX_KEYWORD_CHARS).is_some() {
+        return None;
+    }
+    if raw.is_ascii() {
+        let bytes = raw.as_bytes();
+        let mut lower = [0u8; MAX_KEYWORD_CHARS];
+        for (index, byte) in bytes.iter().enumerate() {
+            lower[index] = byte.to_ascii_lowercase();
+        }
+        let text = std::str::from_utf8(&lower[..bytes.len()]).ok()?;
+        return keyword_kind(text);
+    }
+    keyword_kind(&raw.to_lowercase())
+}
+
 pub fn keyword_kind(lower: &str) -> Option<TokenKind> {
     use TokenKind::*;
     match lower {

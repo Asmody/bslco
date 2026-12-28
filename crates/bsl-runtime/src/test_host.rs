@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::filesystem::temp_file_name;
-use crate::ops::{to_bool, type_name, value_to_string, values_equal};
+use crate::ops::{
+    canonical_type_name_ref, names_equal_ci, to_bool, type_name, type_name_cow,
+    value_to_string, values_equal,
+};
 use crate::{
     decode_utf16, Decimal, Heap, HeapObject, HostObject, RuntimeError, Value, ValueTag,
 };
@@ -310,10 +313,10 @@ impl HostObject for UnitTestHost {
             "проверитьтип" => {
                 let value = require_arg(name, args, 0)?;
                 let expected = require_arg(name, args, 1)?;
-                let actual = type_name(heap, value);
+                let actual = type_name_cow(heap, value);
                 let expected_name = expected_type_name(heap, expected)?;
-                let canonical = canonical_type_label(&expected_name);
-                let ok = actual.to_lowercase() == canonical.to_lowercase();
+                let canonical = canonical_type_name_ref(&expected_name);
+                let ok = names_equal_ci(actual.as_ref(), canonical.as_ref());
                 self.bump_checks();
                 if !ok {
                     let comment = match args.get(2).copied() {
@@ -326,7 +329,9 @@ impl HostObject for UnitTestHost {
                         comment
                     };
                     self.push_failure(format!(
-                        "{prefix}: ожидался '{canonical}', получен '{actual}'"
+                        "{prefix}: ожидался '{}', получен '{}'",
+                        canonical.as_ref(),
+                        actual.as_ref()
                     ));
                 }
             }
@@ -613,66 +618,6 @@ fn expected_type_name(heap: &Heap, value: Value) -> Result<String, RuntimeError>
     }
 }
 
-fn canonical_type_label(name: &str) -> String {
-    match crate::ops::lower_name(name).as_str() {
-        "string" | "строка" => "Строка".to_string(),
-        "number" | "число" => "Число".to_string(),
-        "boolean" | "булево" => "Булево".to_string(),
-        "date" | "дата" => "Дата".to_string(),
-        "undefined" | "неопределено" => "Неопределено".to_string(),
-        "null" => "Null".to_string(),
-        "array" | "массив" => "Массив".to_string(),
-        "structure" | "структура" => "Структура".to_string(),
-        "map" | "соответствие" => "Соответствие".to_string(),
-        "fixedarray" | "фиксированныймассив" => {
-            "ФиксированныйМассив".to_string()
-        }
-        "fixedstructure" | "фиксированнаяструктура" => {
-            "ФиксированнаяСтруктура".to_string()
-        }
-        "fixedmap" | "фиксированноесоответствие" => {
-            "ФиксированноеСоответствие".to_string()
-        }
-        "type" | "тип" => "Тип".to_string(),
-        "script" | "сценарий" => "Сценарий".to_string(),
-        "uuid" | "уникальныйидентификатор" => {
-            "УникальныйИдентификатор".to_string()
-        }
-        "errorinfo" | "информацияобошибке" => "ИнформацияОбОшибке".to_string(),
-        "jsonreader" | "чтениеjson" => "ЧтениеJSON".to_string(),
-        "jsonwriter" | "записьjson" => "ЗаписьJSON".to_string(),
-        "textwriter" | "записьтекста" => "ЗаписьТекста".to_string(),
-        "textreader" | "чтениетекста" => "ЧтениеТекста".to_string(),
-        "textdocument" | "текстовыйдокумент" => "ТекстовыйДокумент".to_string(),
-        "memorystream" | "потоквпамяти" => "ПотокВПамяти".to_string(),
-        "binarydata" | "двоичныеданные" => "ДвоичныеДанные".to_string(),
-        "datawriter" | "записьданных" => "ЗаписьДанных".to_string(),
-        "positioninstream" | "позициявпотоке" => "ПозицияВПотоке".to_string(),
-        "кодировкатекста" => "КодировкаТекста".to_string(),
-        "file" | "файл" => "Файл".to_string(),
-        "systeminfo" | "системнаяинформация" => "СистемнаяИнформация".to_string(),
-        "object" | "объект" => "Объект".to_string(),
-        "ref" | "ссылка" => "Ссылка".to_string(),
-        "regex" | "регулярноевыражение" => "РегулярноеВыражение".to_string(),
-        "regexmatchcollection" | "коллекциясовпаденийрегулярноговыражения" => {
-            "КоллекцияСовпаденийРегулярногоВыражения".to_string()
-        }
-        "regexmatch" | "совпадениерегулярноговыражения" => {
-            "СовпадениеРегулярногоВыражения".to_string()
-        }
-        "regexgroupcollection" | "коллекциягруппрегулярноговыражения" => {
-            "КоллекцияГруппРегулярногоВыражения".to_string()
-        }
-        "regexgroup" | "группарегулярноговыражения" => {
-            "ГруппаРегулярногоВыражения".to_string()
-        }
-        "httpсоединение" | "httpconnection" => "HTTPСоединение".to_string(),
-        "httpзапрос" | "httprequest" => "HTTPЗапрос".to_string(),
-        "httpответ" | "httpresponse" => "HTTPОтвет".to_string(),
-        _ => name.to_string(),
-    }
-}
-
 fn contains(heap: &Heap, haystack: Value, needle: Value) -> Result<bool, RuntimeError> {
     match haystack.tag() {
         ValueTag::Str => {
@@ -685,12 +630,7 @@ fn contains(heap: &Heap, haystack: Value, needle: Value) -> Result<bool, Runtime
             let Some(needle_units) = heap_string_units(heap, needle) else {
                 return Ok(false);
             };
-            if needle_units.is_empty() {
-                return Ok(true);
-            }
-            Ok(haystack_units
-                .windows(needle_units.len())
-                .any(|window| window == needle_units))
+            Ok(contains_units(haystack_units, needle_units))
         }
         ValueTag::Obj => {
             let id = haystack.as_obj().ok_or(RuntimeError::InvalidHandle)?;
@@ -708,6 +648,32 @@ fn contains(heap: &Heap, haystack: Value, needle: Value) -> Result<bool, Runtime
         }
         _ => Ok(false),
     }
+}
+
+fn contains_units(haystack: &[u16], needle: &[u16]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    let first = needle[0];
+    let last_start = haystack.len() - needle.len();
+    let mut position = 0usize;
+    while position <= last_start {
+        let Some(offset) = haystack[position..=last_start]
+            .iter()
+            .position(|unit| *unit == first)
+        else {
+            return false;
+        };
+        let start = position + offset;
+        if &haystack[start..start + needle.len()] == needle {
+            return true;
+        }
+        position = start + 1;
+    }
+    false
 }
 
 fn value_length(heap: &Heap, value: Value) -> Option<usize> {
@@ -799,7 +765,7 @@ pub fn extract_test_names(heap: &Heap, value: Value) -> Result<Vec<String>, Stri
         return Err("ПолучитьСписокТестов вернул некорректную ссылку на массив".to_string());
     };
     let items = match heap.get(object_id) {
-        Ok(HeapObject::Array(items)) => items.clone(),
+        Ok(HeapObject::Array(items)) => items.as_slice(),
         Ok(_) => {
             return Err(format!(
                 "ПолучитьСписокТестов должен вернуть Массив, получено значение типа {}",

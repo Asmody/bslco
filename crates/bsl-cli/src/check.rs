@@ -1,5 +1,5 @@
 use std::fs;
-use std::io;
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use bsl_syntax::{parse_module, Severity, SourceId, SourceText};
@@ -10,7 +10,10 @@ pub fn run_check(paths: &[String]) -> io::Result<bool> {
         collect_files(Path::new(path), &mut files)?;
     }
     files.sort();
+    files.dedup();
 
+    let stdout = io::stdout();
+    let mut out = BufWriter::new(stdout.lock());
     let mut total_errors = 0usize;
     for file in &files {
         let text = fs::read_to_string(file)?;
@@ -22,7 +25,8 @@ pub fn run_check(paths: &[String]) -> io::Result<bool> {
                 Severity::Error => "error",
                 Severity::Warning => "warning",
             };
-            println!(
+            writeln!(
+                out,
                 "{}:{}:{}: {}[{}]: {}",
                 file.display(),
                 line,
@@ -30,13 +34,14 @@ pub fn run_check(paths: &[String]) -> io::Result<bool> {
                 severity,
                 diagnostic.code,
                 diagnostic.message
-            );
+            )?;
             if diagnostic.severity == Severity::Error {
                 total_errors += 1;
             }
         }
     }
-    println!("{} files checked, {} errors", files.len(), total_errors);
+    writeln!(out, "{} files checked, {} errors", files.len(), total_errors)?;
+    out.flush()?;
     Ok(total_errors == 0)
 }
 

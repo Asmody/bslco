@@ -62,11 +62,14 @@ fn run_test(paths: &[String]) -> ExitCode {
     files.sort();
     files.dedup();
 
+    let stdout = io::stdout();
+    let mut out = io::BufWriter::new(stdout.lock());
     let mut all_ok = true;
     for file in &files {
         match bsl_conformance::run_test_file(file) {
             Ok(report) => {
-                println!(
+                let _ = writeln!(
+                    out,
                     "{}: {}/{} passed ({} checks)",
                     file.display(),
                     report.passed_tests,
@@ -74,18 +77,19 @@ fn run_test(paths: &[String]) -> ExitCode {
                     report.checks
                 );
                 for failure in &report.failures {
-                    println!("  FAIL {}: {}", failure.test, failure.message);
+                    let _ = writeln!(out, "  FAIL {}: {}", failure.test, failure.message);
                 }
                 if !report.ok() {
                     all_ok = false;
                 }
             }
             Err(error) => {
-                println!("ERROR {}: {}", file.display(), error);
+                let _ = writeln!(out, "ERROR {}: {}", file.display(), error);
                 all_ok = false;
             }
         }
     }
+    let _ = out.flush();
 
     if all_ok {
         ExitCode::SUCCESS

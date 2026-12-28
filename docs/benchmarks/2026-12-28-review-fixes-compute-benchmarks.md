@@ -14,20 +14,20 @@
 
 | Бенчмарк | OneScript, мс | bslco VM, мс | bslco AOT, мс | AOT / VM | VM / OneScript | AOT / OneScript |
 |---|---:|---:|---:|---:|---:|---:|
-| `loops` | 2438 | 1687 | 151 | 0.09x | 0.69x | 0.06x |
-| `decimal` | 277 | 184 | 79 | 0.43x | 0.66x | 0.29x |
-| `strings` | 218 | 95 | 27 | 0.28x | 0.44x | 0.12x |
-| `collections` | 117 | 61 | 32 | 0.52x | 0.52x | 0.27x |
-| `calls` | 549 | 256 | 26 | 0.10x | 0.47x | 0.05x |
-| `io` | 136 | 69 | 61 | 0.88x | 0.51x | 0.45x |
-| **Итого (сумма медиан)** | **3735** | **2352** | **376** | **0.16x** | **0.63x** | **0.10x** |
+| `loops` | 2463 | 1081 | 151 | 0.14x | 0.44x | 0.06x |
+| `decimal` | 272 | 135 | 79 | 0.59x | 0.50x | 0.29x |
+| `strings` | 217 | 59 | 26 | 0.44x | 0.27x | 0.12x |
+| `collections` | 115 | 53 | 33 | 0.62x | 0.46x | 0.29x |
+| `calls` | 547 | 174 | 26 | 0.15x | 0.32x | 0.05x |
+| `io` | 138 | 67 | 61 | 0.91x | 0.49x | 0.44x |
+| **Итого (сумма медиан)** | **3752** | **1569** | **376** | **0.24x** | **0.42x** | **0.10x** |
 
-Суммарное время сборки AOT (`bslco build`, 6 бенчмарков): **1333 мс** (1.33 с).
+Суммарное время сборки AOT (`bslco build`, 6 бенчмарков): **1340 мс** (1.34 с).
 
 ## Примечания
 
-- AOT быстрее OneScript: `loops` (0.06x), `decimal` (0.29x), `strings` (0.12x), `collections` (0.27x), `calls` (0.05x), `io` (0.45x); на паритете: —; AOT медленнее OneScript: —.
-- По сумме медиан: AOT/VM = 0.16x (AOT быстрее bslco VM: ускорение 6.26x, время AOT меньше на 84.0%), VM/OneScript = 0.63x (VM быстрее OneScript), AOT/OneScript = 0.10x (AOT быстрее OneScript).
-- Наибольшее отношение к OneScript: у VM — `loops` (0.69x), у AOT — `io` (0.45x); значение меньше 1 означает, что bslco быстрее OneScript.
-- Константы нагрузок подбирались после первых замеров в допустимом окне OneScript 100–5000 мс: `loops` 5M→11M, `calls` 200k→1M, `decimal` 200k→1M, `strings` 200k→500k, `io` 2k→20k (итоговые константы — в `benchmarks/*.os`; `collections` — 50k, 117 мс OneScript).
+- AOT быстрее OneScript: `loops` (0.06x), `decimal` (0.29x), `strings` (0.12x), `collections` (0.29x), `calls` (0.05x), `io` (0.44x); на паритете: —; AOT медленнее OneScript: —.
+- По сумме медиан: AOT/VM = 0.24x (AOT быстрее bslco VM: ускорение 4.17x, время AOT меньше на 76.0%), VM/OneScript = 0.42x (VM быстрее OneScript), AOT/OneScript = 0.10x (AOT быстрее OneScript).
+- Наибольшее отношение к OneScript: у VM — `decimal` (0.50x), у AOT — `io` (0.44x); значение меньше 1 означает, что bslco быстрее OneScript.
+- Константы нагрузок подбирались после первых замеров в допустимом окне OneScript 100–5000 мс: `loops` 5M→11M, `calls` 200k→1M, `decimal` 200k→1M, `strings` 200k→500k, `io` 2k→20k (итоговые константы — в `benchmarks/*.os`; `collections` — 50k, 115 мс OneScript).
 - AOT-режим измеримо быстрее bslco VM и OneScript по сумме медиан; стоимость AOT-сборки в замерах не учитывается (см. суммарное время `bslco build`).

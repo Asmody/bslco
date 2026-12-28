@@ -42,14 +42,11 @@ pub struct Toolchain {
 /// Search order: the `BSLCO_CLANG` environment variable, the standard Windows
 /// LLVM installation path, then `PATH`. Returns `None` when no candidate is
 /// present; callers that only need syntax validation may skip cleanly.
-pub fn find_clang() -> Option<PathBuf> {
-    if let Some(value) = std::env::var_os("BSLCO_CLANG") {
-        let path = PathBuf::from(value);
-        if path.is_file() {
-            return Some(path);
-        }
-    }
+fn env_clang_path() -> Option<PathBuf> {
+    std::env::var_os("BSLCO_CLANG").map(PathBuf::from)
+}
 
+fn find_clang_without_env() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         let mut candidates = vec![
@@ -71,6 +68,15 @@ pub fn find_clang() -> Option<PathBuf> {
         }
     }
     find_in_path(clang_executable_names())
+}
+
+pub fn find_clang() -> Option<PathBuf> {
+    if let Some(path) = env_clang_path() {
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    find_clang_without_env()
 }
 
 fn clang_executable_names() -> &'static [&'static str] {
@@ -218,8 +224,7 @@ fn push_unique(candidates: &mut Vec<PathBuf>, candidate: PathBuf) {
 }
 
 fn find_toolchain_clang() -> Result<PathBuf, LlvmBuildError> {
-    if let Some(value) = std::env::var_os("BSLCO_CLANG") {
-        let path = PathBuf::from(value);
+    if let Some(path) = env_clang_path() {
         if path.is_file() {
             return Ok(path);
         }
@@ -228,7 +233,7 @@ fn find_toolchain_clang() -> Result<PathBuf, LlvmBuildError> {
             path.display()
         )));
     }
-    if let Some(clang) = find_clang() {
+    if let Some(clang) = find_clang_without_env() {
         return Ok(clang);
     }
     Err(LlvmBuildError::Toolchain(

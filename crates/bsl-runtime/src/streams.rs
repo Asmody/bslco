@@ -197,22 +197,12 @@ pub(crate) fn call_binary_data_method(
     }
 }
 
-fn normalize_encoding_name(raw: &str) -> Option<&'static str> {
-    match crate::ops::lower_name(raw.trim()).as_str() {
-        "utf-8" | "utf8" => Some("UTF-8"),
-        "utf8nobom" | "utf-8nobom" | "utf_8nobom" => Some("UTF8NoBOM"),
-        "ansi" => Some("ANSI"),
-        "windows-1251" | "windows1251" | "cp1251" => Some("windows-1251"),
-        _ => None,
-    }
-}
-
 fn encoding_from_value(runtime: &Runtime, value: Value) -> Result<String, RuntimeError> {
     match value.tag() {
         ValueTag::Str => {
             let raw = string_value(runtime, value)?;
-            normalize_encoding_name(&raw)
-                .map(str::to_string)
+            filesystem::text_encoding_info(&raw)
+                .map(|(name, _)| name.to_string())
                 .ok_or_else(|| RuntimeError::Bsl(format!("Недопустимая кодировка текста: {raw}")))
         }
         ValueTag::Obj => {
@@ -223,8 +213,8 @@ fn encoding_from_value(runtime: &Runtime, value: Value) -> Result<String, Runtim
                 }) = runtime.heap.get(id)
                 {
                     if enum_name.eq_ignore_ascii_case("КодировкаТекста") {
-                        return normalize_encoding_name(value_name)
-                            .map(str::to_string)
+                        return filesystem::text_encoding_info(value_name)
+                            .map(|(name, _)| name.to_string())
                             .ok_or_else(|| {
                                 RuntimeError::Bsl(format!(
                                     "Недопустимая кодировка текста: {value_name}"
@@ -263,14 +253,9 @@ pub(crate) fn optional_text_encoding(
         return Ok(None);
     }
     let name = encoding_from_value(runtime, value)?;
-    match name.as_str() {
-        "UTF-8" => Ok(Some(TextEncoding::Utf8)),
-        "UTF8NoBOM" => Ok(Some(TextEncoding::Utf8NoBom)),
-        "ANSI" | "windows-1251" => Ok(Some(TextEncoding::Ansi)),
-        other => Err(RuntimeError::Bsl(format!(
-            "Недопустимая кодировка текста: {other}"
-        ))),
-    }
+    filesystem::text_encoding_from_name(&name)
+        .map(Some)
+        .ok_or_else(|| RuntimeError::Bsl(format!("Недопустимая кодировка текста: {name}")))
 }
 
 pub(crate) fn parse_bom_flag(
@@ -562,11 +547,10 @@ fn data_writer_text_encoding(
         }
     }
     match default_encoding {
-        None | Some("UTF-8") | Some("UTF8NoBOM") => Ok(TextEncoding::Utf8NoBom),
-        Some("ANSI") | Some("windows-1251") => Ok(TextEncoding::Ansi),
-        Some(other) => Err(RuntimeError::Bsl(format!(
-            "Недопустимая кодировка текста: {other}"
-        ))),
+        None => Ok(TextEncoding::Utf8NoBom),
+        Some(name) => filesystem::text_encoding_from_name(name).ok_or_else(|| {
+            RuntimeError::Bsl(format!("Недопустимая кодировка текста: {name}"))
+        }),
     }
 }
 

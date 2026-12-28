@@ -1,8 +1,8 @@
 use crate::ast::*;
-use crate::diagnostics::{Diagnostic, DiagnosticBag, Severity};
+use crate::diagnostics::{Diagnostic, DiagnosticBag};
 use crate::lexer::lex;
 use crate::source::{SourceText, Span};
-use crate::token::{Token, TokenKind};
+use crate::token::{word_in, Token, TokenKind};
 
 const PREC_OR: u8 = 1;
 const PREC_AND: u8 = 2;
@@ -543,12 +543,7 @@ pub fn parse_expression(source: &SourceText) -> (Option<Expr>, Vec<Diagnostic>) 
         );
     }
     diagnostics.extend(std::mem::take(&mut parser.diagnostics).into_vec());
-    let has_errors = diagnostics
-        .clone()
-        .into_vec()
-        .iter()
-        .any(|d| d.severity == Severity::Error);
-    let value = if has_errors { None } else { Some(expr) };
+    let value = if diagnostics.has_errors() { None } else { Some(expr) };
     (value, diagnostics.into_vec())
 }
 
@@ -1100,142 +1095,134 @@ impl<'a> Parser<'a> {
 
     fn handle_directive(&mut self, allow_module_directives: bool) {
         let token = self.bump();
-        let line = strip_directive_comment(self.source_slice(token.span)).to_string();
+        let source = self.source;
+        let line = strip_directive_comment(source.slice(token.span));
         let raw = line.trim_start_matches('#');
         let (name_raw, args) = split_first_word(raw);
-        let name = name_raw.to_lowercase();
         let args = args.trim();
-        match name.as_str() {
-            "использовать" | "use" => {
-                if !allow_module_directives || self.seen_content {
-                    self.error(
-                        token.span,
-                        "parse.import_not_at_top",
-                        "Директива #Использовать допустима только в начале модуля",
-                    );
-                } else {
-                    match parse_import_path(args) {
-                        Ok(path) => self.module_imports.push(Import {
-                            path,
-                            span: token.span,
-                        }),
-                        Err((code, message)) => self.error(token.span, code, message),
-                    }
-                }
-            }
-            "область" | "region" => {
-                let valid = if args.is_empty() {
-                    self.error(
-                        token.span,
-                        "parse.region_empty_name",
-                        "Ожидалось имя области после #Область",
-                    );
-                    false
-                } else if args.split_whitespace().count() > 1 {
-                    self.error(
-                        token.span,
-                        "parse.region_extra_arguments",
-                        "Лишние аргументы у директивы #Область",
-                    );
-                    false
-                } else if !is_valid_region_name(args) {
-                    self.error(
-                        token.span,
-                        "parse.invalid_region_name",
-                        format!("Некорректное имя области '{args}'"),
-                    );
-                    false
-                } else {
-                    true
-                };
-                if valid {
-                    let index = self.regions.len();
-                    self.regions.push(Region {
-                        name: args.to_string(),
-                        start: token.span,
-                        end: token.span,
-                    });
-                    self.region_stack.push(index);
-                }
-            }
-            "конецобласти" | "endregion" => {
-                if let Some(index) = self.region_stack.pop() {
-                    if let Some(region) = self.regions.get_mut(index) {
-                        region.end = token.span;
-                    }
-                } else {
-                    self.error(
-                        token.span,
-                        "parse.unmatched_region_end",
-                        "Директива #КонецОбласти без #Область",
-                    );
-                }
-            }
-            "native" | "stack" => {
-                if !allow_module_directives || self.seen_content {
-                    self.error(
-                        token.span,
-                        "parse.directive_not_at_top",
-                        "Директива режима выполнения допустима только в начале модуля",
-                    );
-                } else if self
-                    .module_directives
-                    .iter()
-                    .any(|directive| matches!(directive.name.as_str(), "native" | "stack"))
-                {
-                    self.error(
-                        token.span,
-                        "parse.duplicate_directive",
-                        format!("Директива #{name_raw} уже указана в модуле"),
-                    );
-                } else if !args.is_empty() {
-                    self.error(
-                        token.span,
-                        "parse.directive_extra_arguments",
-                        format!("Лишние аргументы у директивы #{name_raw}"),
-                    );
-                } else {
-                    self.module_directives.push(ModuleDirective {
-                        name: name.clone(),
-                        span: token.span,
-                    });
-                }
-            }
-            "обходимое" | "traversable" => {
-                if !allow_module_directives || self.seen_content {
-                    self.error(
-                        token.span,
-                        "parse.directive_not_at_top",
-                        "Директива #Обходимое допустима только в начале модуля",
-                    );
-                } else {
-                    self.module_directives.push(ModuleDirective {
-                        name: name.clone(),
-                        span: token.span,
-                    });
-                }
-            }
-            "итератор" | "iterator" => {
-                if !allow_module_directives || self.seen_content {
-                    self.error(
-                        token.span,
-                        "parse.directive_not_at_top",
-                        "Директива #Итератор допустима только в начале модуля",
-                    );
-                } else {
-                    self.module_directives.push(ModuleDirective {
-                        name: name.clone(),
-                        span: token.span,
-                    });
-                }
-            }
-            _ => {
+        if word_in(name_raw, &["использовать", "use"]) {
+            if !allow_module_directives || self.seen_content {
                 self.error(
                     token.span,
-                    "parse.unknown_directive",
-                    format!("Неизвестная директива #{}", name_raw),
+                    "parse.import_not_at_top",
+                    "Директива #Использовать допустима только в начале модуля",
+                );
+            } else {
+                match parse_import_path(args) {
+                    Ok(path) => self.module_imports.push(Import {
+                        path,
+                        span: token.span,
+                    }),
+                    Err((code, message)) => self.error(token.span, code, message),
+                }
+            }
+        } else if word_in(name_raw, &["область", "region"]) {
+            let valid = if args.is_empty() {
+                self.error(
+                    token.span,
+                    "parse.region_empty_name",
+                    "Ожидалось имя области после #Область",
+                );
+                false
+            } else if args.split_whitespace().count() > 1 {
+                self.error(
+                    token.span,
+                    "parse.region_extra_arguments",
+                    "Лишние аргументы у директивы #Область",
+                );
+                false
+            } else if !is_valid_region_name(args) {
+                self.error(
+                    token.span,
+                    "parse.invalid_region_name",
+                    format!("Некорректное имя области '{args}'"),
+                );
+                false
+            } else {
+                true
+            };
+            if valid {
+                let index = self.regions.len();
+                self.regions.push(Region {
+                    name: args.to_string(),
+                    start: token.span,
+                    end: token.span,
+                });
+                self.region_stack.push(index);
+            }
+        } else if word_in(name_raw, &["конецобласти", "endregion"]) {
+            if let Some(index) = self.region_stack.pop() {
+                if let Some(region) = self.regions.get_mut(index) {
+                    region.end = token.span;
+                }
+            } else {
+                self.error(
+                    token.span,
+                    "parse.unmatched_region_end",
+                    "Директива #КонецОбласти без #Область",
                 );
             }
+        } else if word_in(name_raw, &["native", "stack"]) {
+            if !allow_module_directives || self.seen_content {
+                self.error(
+                    token.span,
+                    "parse.directive_not_at_top",
+                    "Директива режима выполнения допустима только в начале модуля",
+                );
+            } else if self
+                .module_directives
+                .iter()
+                .any(|directive| matches!(directive.name.as_str(), "native" | "stack"))
+            {
+                self.error(
+                    token.span,
+                    "parse.duplicate_directive",
+                    format!("Директива #{name_raw} уже указана в модуле"),
+                );
+            } else if !args.is_empty() {
+                self.error(
+                    token.span,
+                    "parse.directive_extra_arguments",
+                    format!("Лишние аргументы у директивы #{name_raw}"),
+                );
+            } else {
+                self.module_directives.push(ModuleDirective {
+                    name: name_raw.to_lowercase(),
+                    span: token.span,
+                });
+            }
+        } else if word_in(name_raw, &["обходимое", "traversable"]) {
+            if !allow_module_directives || self.seen_content {
+                self.error(
+                    token.span,
+                    "parse.directive_not_at_top",
+                    "Директива #Обходимое допустима только в начале модуля",
+                );
+            } else {
+                self.module_directives.push(ModuleDirective {
+                    name: name_raw.to_lowercase(),
+                    span: token.span,
+                });
+            }
+        } else if word_in(name_raw, &["итератор", "iterator"]) {
+            if !allow_module_directives || self.seen_content {
+                self.error(
+                    token.span,
+                    "parse.directive_not_at_top",
+                    "Директива #Итератор допустима только в начале модуля",
+                );
+            } else {
+                self.module_directives.push(ModuleDirective {
+                    name: name_raw.to_lowercase(),
+                    span: token.span,
+                });
+            }
+        } else {
+            self.error(
+                token.span,
+                "parse.unknown_directive",
+                format!("Неизвестная директива #{}", name_raw),
+            );
         }
     }
 

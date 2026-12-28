@@ -76,11 +76,12 @@ fn fold_constants_and_branches(function: &mut AirFunction) -> bool {
                 _ => None,
             };
             if let Some((dest, value)) = folded {
+                // Folded constants still decode literals at runtime, so keep
+                // the original unwind target instead of silently discarding it.
                 op.instr = AirInstr::Const {
                     dest,
                     value: value.clone(),
                 };
-                op.unwind = None;
                 constants.insert(dest, value);
                 changed = true;
             }

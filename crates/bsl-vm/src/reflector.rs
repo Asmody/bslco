@@ -29,11 +29,11 @@ pub(crate) fn call_reflector_method(
     name: &str,
     args: &[Value],
 ) -> Result<Value, crate::vm::StepError> {
-    let args = match vm.runtime_mut().deref_args(args) {
+    let args = match vm.runtime_mut().deref_args_cow(args) {
         Ok(args) => args,
         Err(error) => return Err(vm.runtime_step_error(error)),
     };
-    match name.to_lowercase().as_str() {
+    match bsl_runtime::ops::lower_name(name).as_str() {
         "получитьтаблицуметодов" => {
             if args.len() != 1 {
                 return Err(vm.bsl_message_error(format!(

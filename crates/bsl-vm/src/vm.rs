@@ -97,6 +97,42 @@ pub(crate) enum StepError {
     Internal(String),
 }
 
+struct InstrArgs {
+    stack: [Value; 8],
+    heap: Vec<Value>,
+    len: usize,
+}
+
+impl InstrArgs {
+    fn new(regs: &[Value], arg_regs: &[u32]) -> Self {
+        let mut stack = [Value::undefined(); 8];
+        let mut heap = Vec::new();
+        if arg_regs.len() <= stack.len() {
+            for (slot, reg) in stack.iter_mut().zip(arg_regs.iter()) {
+                *slot = regs[*reg as usize];
+            }
+        } else {
+            heap.reserve(arg_regs.len());
+            for reg in arg_regs {
+                heap.push(regs[*reg as usize]);
+            }
+        }
+        Self {
+            stack,
+            heap,
+            len: arg_regs.len(),
+        }
+    }
+
+    fn as_slice(&self) -> &[Value] {
+        if self.len <= self.stack.len() {
+            &self.stack[..self.len]
+        } else {
+            &self.heap
+        }
+    }
+}
+
 pub struct Vm {
     program: VmProgram,
     runtime: Runtime,
@@ -567,57 +603,168 @@ impl Vm {
         }
     }
 
-    fn execute_step(
+    fn execute_load_const(
         &mut self,
         frame_index: usize,
         pc: Pc,
-        instruction: &BytecodeInstr,
+        dest: u32,
+        const_index: u32,
     ) -> Result<StepOutcome, StepError> {
         let current_module = self.frames[frame_index].module;
-        match instruction {
-            BytecodeInstr::LoadConst { dest, const_index } => {
-                let func_id = self.frames[frame_index].func_id;
-                let cached = self
-                    .constant_cache
-                    .get(current_module as usize)
-                    .and_then(|module| module.get(func_id as usize))
-                    .and_then(|function| function.get(*const_index as usize))
-                    .copied()
-                    .flatten();
-                let value = match cached {
-                    Some(value) => value,
-                    None => {
-                        let constant = {
-                            let frame = &self.frames[frame_index];
-                            self.program
-                                .module(frame.module)
-                                .and_then(|module| {
-                                    module.bytecode.functions.get(frame.func_id as usize)
-                                })
-                                .and_then(|function| function.constants.get(*const_index as usize))
-                                .cloned()
-                        };
-                        let Some(constant) = constant else {
-                            return Err(StepError::Internal(format!(
-                                "Константа {const_index} не найдена"
-                            )));
-                        };
-                        let value = self.decode_const(&constant)?;
-                        if let Some(slot) = self
-                            .constant_cache
-                            .get_mut(current_module as usize)
-                            .and_then(|module| module.get_mut(func_id as usize))
-                            .and_then(|function| function.get_mut(*const_index as usize))
-                        {
-                            *slot = Some(value);
-                        }
-                        value
-                    }
+
+        let func_id = self.frames[frame_index].func_id;
+        let cached = self
+            .constant_cache
+            .get(current_module as usize)
+            .and_then(|module| module.get(func_id as usize))
+            .and_then(|function| function.get(const_index as usize))
+            .copied()
+            .flatten();
+        let value = match cached {
+            Some(value) => value,
+            None => {
+                let constant = {
+                    let frame = &self.frames[frame_index];
+                    self.program
+                        .module(frame.module)
+                        .and_then(|module| {
+                            module.bytecode.functions.get(frame.func_id as usize)
+                        })
+                        .and_then(|function| function.constants.get(const_index as usize))
+                        .cloned()
                 };
-                self.frames[frame_index].regs[*dest as usize] = value;
-                self.advance(frame_index, pc);
-                Ok(StepOutcome::Continue)
-            }
+                let Some(constant) = constant else {
+                    return Err(StepError::Internal(format!(
+                        "Константа {const_index} не найдена"
+                    )));
+                };
+                let value = self.decode_const(&constant)?;
+                if let Some(slot) = self
+                    .constant_cache
+                    .get_mut(current_module as usize)
+                    .and_then(|module| module.get_mut(func_id as usize))
+                    .and_then(|function| function.get_mut(const_index as usize))
+                {
+                    *slot = Some(value);
+    }
+                value
+    }
+        };
+        self.frames[frame_index].regs[dest as usize] = value;
+        self.advance(frame_index, pc);
+        Ok(StepOutcome::Continue)
+    }
+    fn execute_call_instr(
+        &mut self,
+        frame_index: usize,
+        pc: Pc,
+        current_module: ModuleId,
+        dest: Option<u32>,
+        target: &BytecodeCallTarget,
+        arg_regs: &[u32],
+    ) -> Result<StepOutcome, StepError> {
+        let instr_args = InstrArgs::new(&self.frames[frame_index].regs, arg_regs);
+        let arg_values = instr_args.as_slice();
+        match target {
+            BytecodeCallTarget::Method { symbol, name } => {
+                let Some(func_id) = self.program.function_for_symbol(current_module, *symbol)
+                else {
+                    return Err(
+                        self.bsl_message_error(format!("Функция не найдена: {name}"))
+                    );
+                };
+                let inherited_this = self.frames[frame_index].this;
+                let value = self.call_function_with_this(
+                    current_module,
+                    func_id,
+                    arg_values,
+                    inherited_this,
+                )?;
+                if let Some(dest) = dest {
+                    self.frames[frame_index].regs[dest as usize] = value;
+    }
+    }
+            BytecodeCallTarget::Global { id, name } => {
+                let lower = self
+                    .global_lower_names
+                    .get(id.0 as usize)
+                    .and_then(Clone::clone);
+                let value = match lower {
+                    Some(lower) => self.call_global_lower(frame_index, &lower, arg_values)?,
+                    None => self.call_global(frame_index, name.as_ref(), arg_values)?,
+                };
+                if let Some(dest) = dest {
+                    self.frames[frame_index].regs[dest as usize] = value;
+    }
+    }
+            BytecodeCallTarget::Imported {
+                module: target_module,
+                export,
+                name,
+            } => {
+                let target_module = *target_module;
+                let export = *export;
+                self.ensure_module_ready(target_module)?;
+                let Some(func_id) = self.imported_function(target_module, export) else {
+                    return Err(
+                        self.bsl_message_error(format!("Неизвестный экспорт: {name}"))
+                    );
+                };
+                let target_this = self.default_instance(target_module)?;
+                let value = self.call_function_with_this(
+                    target_module,
+                    func_id,
+                    arg_values,
+                    Some(target_this),
+                )?;
+                if let Some(dest) = dest {
+                    self.frames[frame_index].regs[dest as usize] = value;
+    }
+    }
+            BytecodeCallTarget::Dynamic(callee_reg) => {
+                let callee = self.frames[frame_index].regs[*callee_reg as usize];
+                let value = self.invoke_dynamic_callee(frame_index, callee, arg_values)?;
+                if let Some(dest) = dest {
+                    self.frames[frame_index].regs[dest as usize] = value;
+    }
+    }
+    }
+        self.advance(frame_index, pc);
+        Ok(StepOutcome::Continue)
+    }
+    fn execute_new_instr(
+        &mut self,
+        frame_index: usize,
+        pc: Pc,
+        dest: u32,
+        type_ref: &BytecodeNewType,
+        arg_regs: &[u32],
+    ) -> Result<StepOutcome, StepError> {
+        let instr_args = InstrArgs::new(&self.frames[frame_index].regs, arg_regs);
+        let arg_values = instr_args.as_slice();
+        let dynamic_name;
+        let type_name: &str = match type_ref {
+            BytecodeNewType::Resolved { id: _, name } => name.as_ref(),
+            BytecodeNewType::Unresolved { name } => name.as_ref(),
+            BytecodeNewType::Dynamic(reg) => {
+                let type_value = self.frames[frame_index].regs[*reg as usize];
+                dynamic_name = self.decode_type_name(type_value)?;
+                &dynamic_name
+    }
+        };
+        let value = self.construct_new_object(type_name, arg_values)?;
+        self.frames[frame_index].regs[dest as usize] = value;
+        self.advance(frame_index, pc);
+        Ok(StepOutcome::Continue)
+    }
+    fn execute_slot_or_ref_instr(
+        &mut self,
+        frame_index: usize,
+        pc: Pc,
+        current_module: ModuleId,
+        instruction: &BytecodeInstr,
+    ) -> Result<StepOutcome, StepError> {
+        match instruction {
             BytecodeInstr::LoadSlot { dest, slot } => {
                 let result = match slot {
                     SlotRef::Local(index) => self.read_local_slot(frame_index, *index as usize),
@@ -707,6 +854,123 @@ impl Vm {
                 }
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
+            }
+            _ => unreachable!("non slot/ref instruction"),
+        }
+    }
+
+    fn execute_iterator_instr(
+        &mut self,
+        frame_index: usize,
+        pc: Pc,
+        instruction: &BytecodeInstr,
+    ) -> Result<StepOutcome, StepError> {
+        match instruction {
+            BytecodeInstr::IteratorCreate { dest, collection } => {
+                let collection_value = self.frames[frame_index].regs[*collection as usize];
+                let value = if self.is_script_instance(collection_value) {
+                    self.call_instance_method_by_name(
+                        collection_value,
+                        "ПолучитьИтератор",
+                        &[],
+                        false,
+                    )?
+                } else {
+                    match self.runtime.alloc_iterator(collection_value) {
+                        Ok(value) => value,
+                        Err(error) => return Err(self.runtime_step_error(error)),
+                    }
+                };
+                self.frames[frame_index].regs[*dest as usize] = value;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::IteratorNext {
+                value_dest,
+                done_dest,
+                iterator,
+            } => {
+                let iterator_value = self.frames[frame_index].regs[*iterator as usize];
+                let (value, done) = if self.is_script_instance(iterator_value) {
+                    let has_next = self.call_instance_method_by_name(
+                        iterator_value,
+                        "Следующий",
+                        &[],
+                        false,
+                    )?;
+                    let flag = match self.runtime.to_bool(has_next) {
+                        Ok(flag) => flag,
+                        Err(error) => return Err(self.runtime_step_error(error)),
+                    };
+                    if flag {
+                        let value = self.call_instance_method_by_name(
+                            iterator_value,
+                            "ТекущийЭлемент",
+                            &[],
+                            false,
+                        )?;
+                        (value, false)
+                    } else {
+                        (Value::undefined(), true)
+                    }
+                } else {
+                    match self.runtime.iterator_next(iterator_value) {
+                        Ok(result) => result,
+                        Err(error) => return Err(self.runtime_step_error(error)),
+                    }
+                };
+                self.frames[frame_index].regs[*value_dest as usize] = value;
+                self.frames[frame_index].regs[*done_dest as usize] = Value::bool(done);
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::IteratorClose { iterator } => {
+                let iterator_value = self.frames[frame_index].regs[*iterator as usize];
+                if !self.is_script_instance(iterator_value) {
+                    if let Err(error) = self.runtime.iterator_close(iterator_value) {
+                        return Err(self.runtime_step_error(error));
+                    }
+                }
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            _ => unreachable!("non iterator instruction"),
+        }
+    }
+
+    fn execute_step(
+        &mut self,
+        frame_index: usize,
+        pc: Pc,
+        instruction: &BytecodeInstr,
+    ) -> Result<StepOutcome, StepError> {
+        match instruction {
+            BytecodeInstr::LoadSlot { .. }
+            | BytecodeInstr::StoreSlot { .. }
+            | BytecodeInstr::RefMakeSlot { .. }
+            | BytecodeInstr::RefMakeMember { .. }
+            | BytecodeInstr::RefMakeIndex { .. }
+            | BytecodeInstr::RefGet { .. }
+            | BytecodeInstr::RefSet { .. } => {
+                let current_module = self.frames[frame_index].module;
+                return self.execute_slot_or_ref_instr(
+                    frame_index,
+                    pc,
+                    current_module,
+                    instruction,
+                );
+            }
+            BytecodeInstr::IteratorCreate { .. }
+            | BytecodeInstr::IteratorNext { .. }
+            | BytecodeInstr::IteratorClose { .. } => {
+                return self.execute_iterator_instr(frame_index, pc, instruction);
+            }
+            _ => {}
+        }
+        let current_module = self.frames[frame_index].module;
+        match instruction {
+            BytecodeInstr::LoadConst { dest, const_index } => {
+                self.execute_load_const(frame_index, pc, *dest, *const_index)
             }
             BytecodeInstr::This { dest } => {
                 let this = self.frames[frame_index].this.unwrap_or(Value::undefined());
@@ -897,129 +1161,24 @@ impl Vm {
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
             }
-            BytecodeInstr::Call {
-                dest,
-                target,
-                args: arg_regs,
-            } => {
-                let mut stack_args = [Value::undefined(); 8];
-                let mut heap_args: Vec<Value> = Vec::new();
-                let arg_values: &[Value] = if arg_regs.len() <= stack_args.len() {
-                    let regs = &self.frames[frame_index].regs;
-                    for (slot, reg) in stack_args.iter_mut().zip(arg_regs.iter()) {
-                        *slot = regs[*reg as usize];
-                    }
-                    &stack_args[..arg_regs.len()]
-                } else {
-                    heap_args.reserve(arg_regs.len());
-                    let regs = &self.frames[frame_index].regs;
-                    for reg in arg_regs.iter() {
-                        heap_args.push(regs[*reg as usize]);
-                    }
-                    &heap_args
-                };
-                match target {
-                    BytecodeCallTarget::Method { symbol, name } => {
-                        let Some(func_id) = self.program.function_for_symbol(current_module, *symbol)
-                        else {
-                            return Err(
-                                self.bsl_message_error(format!("Функция не найдена: {name}"))
-                            );
-                        };
-                        let inherited_this = self.frames[frame_index].this;
-                        let value = self.call_function_with_this(
-                            current_module,
-                            func_id,
-                            arg_values,
-                            inherited_this,
-                        )?;
-                        if let Some(dest) = dest {
-                            self.frames[frame_index].regs[*dest as usize] = value;
-                        }
-                    }
-                    BytecodeCallTarget::Global { id, name } => {
-                        let lower = self
-                            .global_lower_names
-                            .get(id.0 as usize)
-                            .and_then(Clone::clone);
-                        let value = match lower {
-                            Some(lower) => self.call_global_lower(frame_index, &lower, arg_values)?,
-                            None => self.call_global(frame_index, name.as_ref(), arg_values)?,
-                        };
-                        if let Some(dest) = dest {
-                            self.frames[frame_index].regs[*dest as usize] = value;
-                        }
-                    }
-                    BytecodeCallTarget::Imported {
-                        module: target_module,
-                        export,
-                        name,
-                    } => {
-                        let target_module = *target_module;
-                        let export = *export;
-                        self.ensure_module_ready(target_module)?;
-                        let Some(func_id) = self.imported_function(target_module, export) else {
-                            return Err(
-                                self.bsl_message_error(format!("Неизвестный экспорт: {name}"))
-                            );
-                        };
-                        let target_this = self.default_instance(target_module)?;
-                        let value = self.call_function_with_this(
-                            target_module,
-                            func_id,
-                            arg_values,
-                            Some(target_this),
-                        )?;
-                        if let Some(dest) = dest {
-                            self.frames[frame_index].regs[*dest as usize] = value;
-                        }
-                    }
-                    BytecodeCallTarget::Dynamic(callee_reg) => {
-                        let callee = self.frames[frame_index].regs[*callee_reg as usize];
-                        let value = self.invoke_dynamic_callee(frame_index, callee, arg_values)?;
-                        if let Some(dest) = dest {
-                            self.frames[frame_index].regs[*dest as usize] = value;
-                        }
-                    }
-                }
-                self.advance(frame_index, pc);
-                Ok(StepOutcome::Continue)
+            BytecodeInstr::Call { dest, target, args: arg_regs } => {
+                self.execute_call_instr(
+                    frame_index,
+                    pc,
+                    current_module,
+                    *dest,
+                    target,
+                    arg_regs.as_ref(),
+                )
             }
-            BytecodeInstr::New {
-                dest,
-                type_ref,
-                args: arg_regs,
-            } => {
-                let mut stack_args = [Value::undefined(); 8];
-                let mut heap_args: Vec<Value> = Vec::new();
-                let arg_values: &[Value] = if arg_regs.len() <= stack_args.len() {
-                    let regs = &self.frames[frame_index].regs;
-                    for (slot, reg) in stack_args.iter_mut().zip(arg_regs.iter()) {
-                        *slot = regs[*reg as usize];
-                    }
-                    &stack_args[..arg_regs.len()]
-                } else {
-                    heap_args.reserve(arg_regs.len());
-                    let regs = &self.frames[frame_index].regs;
-                    for reg in arg_regs.iter() {
-                        heap_args.push(regs[*reg as usize]);
-                    }
-                    &heap_args
-                };
-                let dynamic_name;
-                let type_name: &str = match &type_ref {
-                    BytecodeNewType::Resolved { id: _, name } => name.as_ref(),
-                    BytecodeNewType::Unresolved { name } => name.as_ref(),
-                    BytecodeNewType::Dynamic(reg) => {
-                        let type_value = self.frames[frame_index].regs[*reg as usize];
-                        dynamic_name = self.decode_type_name(type_value)?;
-                        &dynamic_name
-                    }
-                };
-                let value = self.construct_new_object(type_name, arg_values)?;
-                self.frames[frame_index].regs[*dest as usize] = value;
-                self.advance(frame_index, pc);
-                Ok(StepOutcome::Continue)
+            BytecodeInstr::New { dest, type_ref, args: arg_regs } => {
+                self.execute_new_instr(
+                    frame_index,
+                    pc,
+                    *dest,
+                    type_ref,
+                    arg_regs.as_ref(),
+                )
             }
             BytecodeInstr::Execute { code } => {
                 let code_value = self.frames[frame_index].regs[*code as usize];
@@ -1034,74 +1193,6 @@ impl Vm {
             BytecodeInstr::RemoveHandler { .. } => Err(self.runtime_step_error(
                 RuntimeError::Unsupported("УдалитьОбработчик".to_string()),
             )),
-            BytecodeInstr::IteratorCreate { dest, collection } => {
-                let collection_value = self.frames[frame_index].regs[*collection as usize];
-                let value = if self.is_script_instance(collection_value) {
-                    self.call_instance_method_by_name(
-                        collection_value,
-                        "ПолучитьИтератор",
-                        &[],
-                        false,
-                    )?
-                } else {
-                    match self.runtime.alloc_iterator(collection_value) {
-                        Ok(value) => value,
-                        Err(error) => return Err(self.runtime_step_error(error)),
-                    }
-                };
-                self.frames[frame_index].regs[*dest as usize] = value;
-                self.advance(frame_index, pc);
-                Ok(StepOutcome::Continue)
-            }
-            BytecodeInstr::IteratorNext {
-                value_dest,
-                done_dest,
-                iterator,
-            } => {
-                let iterator_value = self.frames[frame_index].regs[*iterator as usize];
-                let (value, done) = if self.is_script_instance(iterator_value) {
-                    let has_next = self.call_instance_method_by_name(
-                        iterator_value,
-                        "Следующий",
-                        &[],
-                        false,
-                    )?;
-                    let flag = match self.runtime.to_bool(has_next) {
-                        Ok(flag) => flag,
-                        Err(error) => return Err(self.runtime_step_error(error)),
-                    };
-                    if flag {
-                        let value = self.call_instance_method_by_name(
-                            iterator_value,
-                            "ТекущийЭлемент",
-                            &[],
-                            false,
-                        )?;
-                        (value, false)
-                    } else {
-                        (Value::undefined(), true)
-                    }
-                } else {
-                    match self.runtime.iterator_next(iterator_value) {
-                        Ok(result) => result,
-                        Err(error) => return Err(self.runtime_step_error(error)),
-                    }
-                };
-                self.frames[frame_index].regs[*value_dest as usize] = value;
-                self.frames[frame_index].regs[*done_dest as usize] = Value::bool(done);
-                self.advance(frame_index, pc);
-                Ok(StepOutcome::Continue)
-            }
-            BytecodeInstr::IteratorClose { iterator } => {
-                let iterator_value = self.frames[frame_index].regs[*iterator as usize];
-                if !self.is_script_instance(iterator_value) {
-                    if let Err(error) = self.runtime.iterator_close(iterator_value) {
-                        return Err(self.runtime_step_error(error));
-                    }
-                }
-                self.advance(frame_index, pc);
-                Ok(StepOutcome::Continue)
-            }
             BytecodeInstr::CatchException { dest } => {
                 let value = {
                     let frame = &mut self.frames[frame_index];
@@ -1180,6 +1271,7 @@ impl Vm {
             BytecodeInstr::Unreachable => Err(StepError::Internal(
                 "Достигнута недостижимая инструкция".to_string(),
             )),
+            _ => unreachable!("instruction handled by group dispatch"),
         }
     }
 

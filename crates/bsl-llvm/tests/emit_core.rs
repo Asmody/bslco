@@ -6,7 +6,7 @@ use std::process::Command;
 use bsl_abi::{AbiType, AOT_VM_ONLY_GLOBALS, HELPERS};
 use bsl_ir::{
     lower_module, lower_program, AirBlock, AirCallTarget, AirConst, AirFunction, AirGlobal,
-    AirInstr, AirModule, AirNewType, AirOp, AirSlot, AirTerminator, AirType, SlotRef,
+    AirInstr, AirModule, AirNewType, AirOp, AirSlot, AirTerminator, SlotRef,
 };
 use bsl_llvm::{
     emit_program_core, emit_program_core_with_script_path,
@@ -864,7 +864,6 @@ fn ref_ops_and_this_are_emitted() {
             name: "Г".to_string(),
             symbol: 0,
             annotations: Vec::new(),
-            ty: AirType::Any,
             export: false,
             span: Span::default(),
         }],
@@ -876,7 +875,6 @@ fn ref_ops_and_this_are_emitted() {
             params: Vec::new(),
             slots: vec![AirSlot {
                 name: "Л".to_string(),
-                ty: AirType::Any,
             }],
             value_count: 7,
             entry: 0,

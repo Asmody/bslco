@@ -44,21 +44,19 @@ pub fn empty_error_info() -> ErrorInfoState {
 pub fn source_line_at(source: &str, offset: usize) -> (u32, String) {
     let bytes = source.as_bytes();
     let offset = offset.min(bytes.len());
-    let line_start = bytes[..offset]
-        .iter()
-        .rposition(|&byte| byte == b'\n')
-        .map(|index| index + 1)
-        .unwrap_or(0);
+    let mut line = 1u32;
+    let mut line_start = 0usize;
+    for (index, &byte) in bytes[..offset].iter().enumerate() {
+        if byte == b'\n' {
+            line += 1;
+            line_start = index + 1;
+        }
+    }
     let line_end = bytes[offset..]
         .iter()
         .position(|&byte| byte == b'\n')
         .map(|index| offset + index)
         .unwrap_or(bytes.len());
-    let line = bytes[..offset]
-        .iter()
-        .filter(|&&byte| byte == b'\n')
-        .count() as u32
-        + 1;
     let mut line_text = String::from_utf8_lossy(&bytes[line_start..line_end]).into_owned();
     if line_text.ends_with('\r') {
         line_text.pop();
@@ -110,7 +108,7 @@ pub fn short_description(heap: &Heap, value: Value) -> String {
             {
                 if let Some((_, description)) = fields
                     .iter()
-                    .find(|(key, _)| key.to_lowercase() == "описание")
+                    .find(|(key, _)| crate::ops::lower_name(key).as_str() == "описание")
                 {
                     return ops::value_to_string(heap, *description).unwrap_or_default();
                 }

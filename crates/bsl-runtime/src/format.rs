@@ -143,11 +143,15 @@ fn parse_segment(segment: &str, directives: &mut HashMap<String, Directive>) {
         None => (&chars[..], None),
     };
     let key: String = key_chars.iter().collect();
-    let key = key.trim().to_lowercase();
-    if key.is_empty() {
+    let lower = crate::ops::lower_name(key.trim());
+    if lower.is_empty() {
         return;
     }
-    let key = if key == "l" { "л".to_string() } else { key };
+    let key = if lower.as_str() == "l" {
+        "л".to_string()
+    } else {
+        lower.into_owned()
+    };
     let value = raw_value.map(|raw| decode_quoted_value(&raw));
     directives.insert(key, Directive { value });
 }

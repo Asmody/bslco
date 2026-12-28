@@ -32,8 +32,10 @@ pub struct SourceText {
 
 impl SourceText {
     pub fn new(id: SourceId, name: impl Into<String>, text: impl Into<String>) -> Self {
-        let raw = text.into();
-        let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw).to_string();
+        let mut text = text.into();
+        if text.starts_with('\u{feff}') {
+            text.drain(.. '\u{feff}'.len_utf8());
+        }
         let mut line_starts = vec![0];
         for (index, byte) in text.bytes().enumerate() {
             if byte == b'\n' {

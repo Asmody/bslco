@@ -122,20 +122,12 @@ pub(crate) fn is_table_columns_method(name: &str) -> bool {
     )
 }
 
-pub(crate) fn is_table_column_method(_name: &str) -> bool {
-    false
-}
-
 pub(crate) fn is_table_row_method(name: &str) -> bool {
     name_in(name, &["получить", "владелец"])
 }
 
 pub(crate) fn is_table_indices_method(name: &str) -> bool {
     name_in(name, &["добавить", "удалить", "количество", "очистить"])
-}
-
-pub(crate) fn is_table_index_method(_name: &str) -> bool {
-    false
 }
 
 fn table_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a ValueTableState, RuntimeError> {
@@ -2045,13 +2037,17 @@ fn copy_row_values(
             HashMap::with_capacity(source_columns.len());
         for (index, handle) in source_columns.iter().enumerate() {
             let column_id = handle.as_obj().ok_or(RuntimeError::InvalidHandle)?;
-            let name = column_state(&runtime.heap, column_id)?.name.to_lowercase();
+            let name = crate::ops::lower_name(&column_state(&runtime.heap, column_id)?.name)
+                .into_owned();
             source_names.entry(name).or_insert(index);
         }
         let mut result = Vec::with_capacity(target_columns.len());
         for handle in target_columns {
             let target_id = handle.as_obj().ok_or(RuntimeError::InvalidHandle)?;
-            let target_name = column_state(&runtime.heap, target_id)?.name.to_lowercase();
+            let target_name = crate::ops::lower_name(
+                &column_state(&runtime.heap, target_id)?.name,
+            )
+            .into_owned();
             let target_type = column_state(&runtime.heap, target_id)?.type_desc;
             if let Some(index) = source_names.get(&target_name).copied() {
                 let source_handle = source_columns

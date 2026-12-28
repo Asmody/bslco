@@ -7,7 +7,9 @@ use bsl_syntax::{
 use crate::hir::*;
 use crate::link::{ExportInfo, ExportKind, ModuleExports};
 use crate::module_graph::ModuleId;
-use crate::registry::{ContextRegistry, GlobalFunctionId, GlobalPropertyId};
+use crate::registry::{
+    lower_name_cow, names_equal, ContextRegistry, GlobalFunctionId, GlobalPropertyId,
+};
 use crate::symbols::{ParamInfo, SymbolId, SymbolKind, SymbolTable};
 
 pub struct BindResult {
@@ -210,10 +212,10 @@ impl<'a> Binder<'a> {
     }
 
     fn validate_module_directives(&mut self, ast: &Module) {
-        let iterator_directive = ast.module_directives.iter().find(|directive| {
-            let name = directive.name.to_lowercase();
-            name == "итератор" || name == "iterator"
-        });
+        let iterator_directive = ast
+            .module_directives
+            .iter()
+            .find(|directive| names_equal(&directive.name, "итератор") || names_equal(&directive.name, "iterator"));
         let Some(directive) = iterator_directive else {
             return;
         };
@@ -334,15 +336,15 @@ impl<'a> Binder<'a> {
     }
 
     fn ensure_implicit_local(&mut self, ident: &Ident, locals: &mut HashMap<String, SymbolId>) {
-        let key = ident.name.to_lowercase();
-        if locals.contains_key(&key)
-            || self.module_vars.contains_key(&key)
-            || key == "этотобъект"
+        let key = lower_name_cow(&ident.name);
+        if locals.contains_key(key.as_ref())
+            || self.module_vars.contains_key(key.as_ref())
+            || key.as_ref() == "этотобъект"
         {
             return;
         }
         let id = self.symbols.add(&ident.name, SymbolKind::LocalVar, false, ident.span, None);
-        locals.insert(key, id);
+        locals.insert(key.into_owned(), id);
     }
 
     fn resolve_name(
@@ -350,21 +352,21 @@ impl<'a> Binder<'a> {
         name: &str,
         locals: &HashMap<String, SymbolId>,
     ) -> Option<NameBinding> {
-        let key = name.to_lowercase();
-        if let Some(&symbol) = locals.get(&key) {
+        let key = lower_name_cow(name);
+        if let Some(&symbol) = locals.get(key.as_ref()) {
             let kind = self.symbols.get(symbol).kind;
             return Some(NameBinding::Symbol(symbol, kind));
         }
-        if let Some(&symbol) = self.module_vars.get(&key) {
+        if let Some(&symbol) = self.module_vars.get(key.as_ref()) {
             return Some(NameBinding::Symbol(symbol, SymbolKind::ModuleVar));
         }
-        if let Some(&symbol) = self.module_methods.get(&key) {
+        if let Some(&symbol) = self.module_methods.get(key.as_ref()) {
             return Some(NameBinding::Symbol(symbol, SymbolKind::ModuleMethod));
         }
-        if let Some(&module) = self.context.module_objects.get(&key) {
+        if let Some(&module) = self.context.module_objects.get(key.as_ref()) {
             return Some(NameBinding::ImportedModule(module, name.to_string()));
         }
-        if key == "этотобъект" {
+        if key.as_ref() == "этотобъект" {
             return Some(NameBinding::This);
         }
         if let Some(function) = self.registry.find_global_function(name) {
@@ -376,15 +378,19 @@ impl<'a> Binder<'a> {
         None
     }
 
-    fn find_export_of_kind(&self, module: ModuleId, name: &str, kind: ExportKind) -> Option<ExportInfo> {
+    fn find_export_of_kind(
+        &self,
+        module: ModuleId,
+        name: &str,
+        kind: ExportKind,
+    ) -> Option<&ExportInfo> {
         self.context
             .exports
             .iter()
             .find(|m| m.module == module)?
             .exports
             .iter()
-            .find(|e| e.kind == kind && e.name.to_lowercase() == name.to_lowercase())
-            .cloned()
+            .find(|e| e.kind == kind && names_equal(&e.name, name))
     }
 
     fn bind_ident(&mut self, ident: &Ident, locals: &HashMap<String, SymbolId>) -> HirExpr {
@@ -539,14 +545,17 @@ impl<'a> Binder<'a> {
         if let Expr::Member { object, name, .. } = callee {
             if let Expr::Ident(ident) = object.as_ref() {
                 if let Some(module) = self.resolve_import_module(ident, locals) {
-                    if let Some(export) = self.find_export_of_kind(module, &name.name, ExportKind::Method) {
-                        self.check_arity(span, &name.name, &export.params, args.len());
+                    let method_export = self
+                        .find_export_of_kind(module, &name.name, ExportKind::Method)
+                        .map(|export| (export.id, export.params.clone()));
+                    if let Some((export_id, export_params)) = method_export {
+                        self.check_arity(span, &name.name, &export_params, args.len());
                         target = Some(HirCallTarget::ImportedMethod {
                             module,
-                            export: export.id,
+                            export: export_id,
                             name: name.name.clone(),
                         });
-                        params = Some(export.params.clone());
+                        params = Some(export_params);
                     } else if self.find_export_of_kind(module, &name.name, ExportKind::Var).is_some() {
                         self.diag(
                             name.span,
@@ -560,8 +569,8 @@ impl<'a> Binder<'a> {
 
         if target.is_none() {
             if let Expr::Ident(ident) = callee {
-                let key = ident.name.to_lowercase();
-                if let Some(&symbol) = self.module_methods.get(&key) {
+                let key = lower_name_cow(&ident.name);
+                if let Some(&symbol) = self.module_methods.get(key.as_ref()) {
                     let method_params = self.symbols.get(symbol).params.clone().unwrap_or_default();
                     self.check_arity(span, &ident.name, &method_params, args.len());
                     target = Some(HirCallTarget::Method { symbol, name: ident.name.clone() });
@@ -664,8 +673,8 @@ impl<'a> Binder<'a> {
 
     fn bind_handler(&mut self, expr: &Expr, locals: &HashMap<String, SymbolId>) -> HirExpr {
         if let Expr::Ident(ident) = expr {
-            let key = ident.name.to_lowercase();
-            if let Some(&symbol) = self.module_methods.get(&key) {
+            let key = lower_name_cow(&ident.name);
+            if let Some(&symbol) = self.module_methods.get(key.as_ref()) {
                 return HirExpr::MethodRef {
                     symbol,
                     name: ident.name.clone(),
@@ -809,10 +818,10 @@ impl<'a> Binder<'a> {
             Stmt::Var(decl) => {
                 let mut symbols = Vec::new();
                 for name in &decl.names {
-                    let key = name.name.to_lowercase();
-                    if let Some(&symbol) = locals.get(&key) {
+                    let key = lower_name_cow(&name.name);
+                    if let Some(&symbol) = locals.get(key.as_ref()) {
                         symbols.push(symbol);
-                    } else if let Some(&symbol) = self.module_vars.get(&key) {
+                    } else if let Some(&symbol) = self.module_vars.get(key.as_ref()) {
                         symbols.push(symbol);
                     }
                 }
@@ -875,13 +884,26 @@ impl<'a> Binder<'a> {
                 body: self.bind_statements(body, locals),
                 span: *span,
             }),
-            Stmt::For { counter, from, to, body, span } => Some(HirStmt::For {
-                counter: self.bind_lvalue(counter, locals),
-                from: self.bind_expr(from, locals),
-                to: self.bind_expr(to, locals),
-                body: self.bind_statements(body, locals),
-                span: *span,
-            }),
+            Stmt::For { counter, from, to, body, span } => {
+                let counter = match counter {
+                    Expr::Ident(_) => self.bind_lvalue(counter, locals),
+                    _ => {
+                        self.diag(
+                            counter.span(),
+                            "sem.for_counter_not_variable",
+                            "Счётчик цикла Для должен быть переменной",
+                        );
+                        self.bind_expr(counter, locals)
+                    }
+                };
+                Some(HirStmt::For {
+                    counter,
+                    from: self.bind_expr(from, locals),
+                    to: self.bind_expr(to, locals),
+                    body: self.bind_statements(body, locals),
+                    span: *span,
+                })
+            }
             Stmt::ForEach { var, collection, body, span } => {
                 let var_expr = Expr::Ident(var.clone());
                 Some(HirStmt::ForEach {

@@ -365,10 +365,10 @@ pub fn utc_from_local_ticks(ticks: i64) -> i64 {
 
 /// Returns the current UTC instant truncated to whole seconds as naive ticks.
 pub fn now_utc_seconds_ticks() -> i64 {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
-        .unwrap_or(0);
+    let seconds = match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(duration) => i64::try_from(duration.as_secs()).unwrap_or(i64::MAX),
+        Err(error) => -i64::try_from(error.duration().as_secs()).unwrap_or(i64::MAX),
+    };
     seconds.saturating_mul(TICKS_PER_SECOND)
 }
 

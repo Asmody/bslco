@@ -126,9 +126,9 @@ pub(crate) fn xml_value(
         )));
     }
     let text = ops::decode_string(&runtime.heap, text_value)?;
-    match canonical.to_lowercase().as_str() {
+    match ops::lower_name(&canonical).as_str() {
         "строка" => Ok(text_value),
-        "булево" => match text.trim().to_lowercase().as_str() {
+        "булево" => match ops::lower_name(text.trim()).as_str() {
             "true" => Ok(Value::bool(true)),
             "false" => Ok(Value::bool(false)),
             _ => Err(xml_error(format!(
@@ -203,7 +203,7 @@ fn parse_xml_enum(
     enum_name: &str,
     text: &str,
 ) -> Result<(&'static str, &'static str), RuntimeError> {
-    let normalized = text.trim().to_lowercase();
+    let normalized = ops::lower_name(text.trim());
     match crate::ops::lower_name(enum_name).as_str() {
         "допустимыйзнак" => match normalized.as_str() {
             "любой" | "any" => Ok(("ДопустимыйЗнак", "Любой")),

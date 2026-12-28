@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -279,12 +279,9 @@ fn take_new_failures(
     test: &str,
     out: &mut Vec<TestFailure>,
 ) -> bool {
-    let messages: Vec<String> = {
-        let state = state.borrow();
-        state.failures[before..].to_vec()
-    };
+    let mut state = state.borrow_mut();
     let mut any = false;
-    for message in messages {
+    for message in state.failures.drain(before..) {
         out.push(TestFailure {
             test: test.to_string(),
             message,
@@ -300,10 +297,11 @@ fn format_trace(message: &str, trace: &[TraceFrame]) -> String {
     }
     let mut formatted = message.to_string();
     for frame in trace {
-        formatted.push_str(&format!(
+        let _ = write!(
+            formatted,
             "\n    в {} (модуль {}, pc {})",
             frame.function, frame.module, frame.pc
-        ));
+        );
     }
     formatted
 }

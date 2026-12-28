@@ -6,6 +6,8 @@
 //! appends deterministic `AOT-FAIL`/`AOT-REPORT` lines to the captured output.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 
@@ -81,12 +83,9 @@ fn collect_new_failures(
     test: &str,
     failures: &mut Vec<Failure>,
 ) -> bool {
-    let messages: Vec<String> = {
-        let state = state.borrow();
-        state.failures.get(before..).unwrap_or(&[]).to_vec()
-    };
+    let mut state = state.borrow_mut();
     let mut any = false;
-    for message in messages {
+    for message in state.failures.drain(before..) {
         failures.push(Failure {
             test: test.to_string(),
             message,
@@ -120,13 +119,14 @@ pub(crate) unsafe fn run_test_module(rt: *mut Rt, exports: &[NativeExport]) -> S
     }
     let mut cleanup = RunnerCleanup { rt, state: None };
 
-    let mut export_names_lower = Vec::with_capacity(exports.len());
-    for export in exports {
+    let mut export_indices: HashMap<String, usize> = HashMap::with_capacity(exports.len());
+    for (index, export) in exports.iter().enumerate() {
         let name = match read_export_name(export) {
             Ok(name) => name,
             Err(message) => return record_internal(rt, message),
         };
-        export_names_lower.push(name.to_lowercase());
+        let lower = crate::ops::lower_name(&name).into_owned();
+        export_indices.entry(lower).or_insert(index);
     }
 
     let state = Rc::new(RefCell::new(UnitTestState::default()));
@@ -148,10 +148,7 @@ pub(crate) unsafe fn run_test_module(rt: *mut Rt, exports: &[NativeExport]) -> S
         aot.test_roots.push(assert_host);
     }
 
-    let Some(list_index) = export_names_lower
-        .iter()
-        .position(|name| name == LIST_EXPORT_NAME_LOWER)
-    else {
+    let Some(&list_index) = export_indices.get(LIST_EXPORT_NAME_LOWER) else {
         return record_internal(
             rt,
             format!("В таблице экспортов не найден метод '{LIST_EXPORT_NAME}'"),
@@ -214,10 +211,7 @@ pub(crate) unsafe fn run_test_module(rt: *mut Rt, exports: &[NativeExport]) -> S
         state.borrow_mut().current_test = Some(name.clone());
         let before = state.borrow().failures.len();
         let lower = crate::ops::lower_name(name);
-        let Some(export_index) = export_names_lower
-            .iter()
-            .position(|export_name| export_name == lower.as_str())
-        else {
+        let Some(&export_index) = export_indices.get(lower.as_ref()) else {
             return record_internal(
                 rt,
                 format!("В таблице экспортов не найден метод '{name}'"),
@@ -268,15 +262,13 @@ pub(crate) unsafe fn run_test_module(rt: *mut Rt, exports: &[NativeExport]) -> S
     let passed_tests = total_tests - failed_tests;
     let mut report = String::new();
     for failure in &failures {
-        report.push_str("AOT-FAIL ");
-        report.push_str(&failure.test);
-        report.push_str(": ");
-        report.push_str(&normalize_message(&failure.message));
-        report.push('\n');
+        let message = normalize_message(&failure.message);
+        let _ = writeln!(report, "AOT-FAIL {}: {}", failure.test, message);
     }
-    report.push_str(&format!(
-        "AOT-REPORT total={total_tests} passed={passed_tests} failed={failed_tests} checks={checks}\n"
-    ));
+    let _ = writeln!(
+        report,
+        "AOT-REPORT total={total_tests} passed={passed_tests} failed={failed_tests} checks={checks}"
+    );
     {
         let aot = &mut *rt.cast::<AotRuntime>();
         aot.append_output(&report);

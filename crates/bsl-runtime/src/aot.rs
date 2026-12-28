@@ -1687,7 +1687,7 @@ pub extern "C-unwind" fn bsl_call_builtin(
         let cached = match aot.builtin_names.get(&name_key) {
             Some(cached) if cached.hash == name_hash => cached.clone(),
             _ => {
-                let lower: Rc<str> = Rc::from(name.to_lowercase());
+                let lower: Rc<str> = crate::ops::lower_name(name).into_owned().into();
                 let cached = BuiltinCallInfo {
                     hash: name_hash,
                     id: crate::builtins::lookup_builtin(&lower),

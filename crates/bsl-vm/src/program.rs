@@ -25,6 +25,7 @@ pub struct VmModule {
     pub id: ModuleId,
     pub name: String,
     pub bytecode: BytecodeModule,
+    pub entry_function: FuncId,
     pub exports: Vec<VmExport>,
     pub exports_by_lower: HashMap<String, usize>,
     pub symbol_functions: HashMap<SymbolId, FuncId>,
@@ -43,15 +44,8 @@ pub struct VmProgram {
     pub module_paths: Vec<Option<PathBuf>>,
     /// Entry/start scenario path metadata used by `СтартовыйСценарий()`.
     pub start_script_path: Option<PathBuf>,
-}
-
-fn names_equal(left: &str, right: &str) -> bool {
-    if left == right || left.eq_ignore_ascii_case(right) {
-        return true;
-    }
-    left.chars()
-        .flat_map(char::to_lowercase)
-        .eq(right.chars().flat_map(char::to_lowercase))
+    /// Lowercase module-name index for O(1) `module_by_name` lookups.
+    pub module_by_lower: HashMap<String, ModuleId>,
 }
 
 impl VmProgram {
@@ -69,6 +63,7 @@ impl VmProgram {
             });
         }
         let mut modules = Vec::with_capacity(bytecodes.len());
+        let mut module_by_lower = HashMap::with_capacity(bytecodes.len());
         for (index, bytecode) in bytecodes.into_iter().enumerate() {
             let id = index as ModuleId;
             if let Err(errors) = bytecode.validate() {
@@ -149,19 +144,24 @@ impl VmProgram {
                 }
                 global_symbols.insert(global.symbol, global_index as GlobalId);
             }
-            let has_entry = bytecode
+            let entry_function = bytecode
                 .functions
                 .iter()
-                .any(|function| function.name == "$entry");
-            if !has_entry {
+                .find(|function| function.name == "$entry")
+                .map(|function| function.id);
+            let Some(entry_function) = entry_function else {
                 return Err(VmBuildError {
                     message: format!("Модуль '{name}' не содержит функции входа $entry"),
                 });
-            }
+            };
+            module_by_lower
+                .entry(bsl_runtime::ops::lower_name(&name).into_owned())
+                .or_insert(id);
             modules.push(VmModule {
                 id,
                 name,
                 bytecode,
+                entry_function,
                 exports,
                 exports_by_lower,
                 symbol_functions,
@@ -180,6 +180,7 @@ impl VmProgram {
             modules,
             module_paths,
             start_script_path: None,
+            module_by_lower,
         })
     }
 
@@ -213,8 +214,10 @@ impl VmProgram {
     pub fn push_dynamic_module(&mut self, mut module: VmModule) -> ModuleId {
         let id = self.modules.len() as ModuleId;
         module.id = id;
+        let lower = bsl_runtime::ops::lower_name(&module.name).into_owned();
         self.modules.push(module);
         self.module_paths.push(None);
+        self.module_by_lower.entry(lower).or_insert(id);
         id
     }
 
@@ -223,10 +226,8 @@ impl VmProgram {
     }
 
     pub fn module_by_name(&self, name: &str) -> Option<ModuleId> {
-        self.modules
-            .iter()
-            .find(|module| names_equal(&module.name, name))
-            .map(|module| module.id)
+        let lower = bsl_runtime::ops::lower_name(name);
+        self.module_by_lower.get(lower.as_ref()).copied()
     }
 
     pub fn export(&self, module: ModuleId, id: ExportId) -> Option<&VmExport> {
@@ -248,15 +249,6 @@ impl VmProgram {
     }
 
     pub fn entry_function(&self, module: ModuleId) -> FuncId {
-        let Some(module) = self.module(module) else {
-            return 0;
-        };
-        module
-            .bytecode
-            .functions
-            .iter()
-            .find(|function| function.name == "$entry")
-            .map(|function| function.id)
-            .unwrap_or(0)
+        self.module(module).map(|module| module.entry_function).unwrap_or(0)
     }
 }

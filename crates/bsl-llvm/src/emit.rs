@@ -2059,13 +2059,7 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
                 } else {
                     Some(self.consume_arg_buffer())
                 };
-                if let Some(buffer) = &buffer {
-                    self.copy_call_args(buffer, args);
-                }
-                let args_ptr = buffer
-                    .as_ref()
-                    .map(|buffer| format!("ptr %{buffer}"))
-                    .unwrap_or_else(|| "ptr null".to_string());
+                let args_ptr = self.call_args_ptr(buffer.as_deref(), args);
                 let symbol = self.strings.symbol(type_name);
                 let dest_ptr = self.value_ptr(*dest);
                 self.emit_status_invoke(
@@ -2483,6 +2477,23 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
         }
     }
 
+    fn call_args_ptr(&mut self, buffer: Option<&str>, args: &[ValueId]) -> String {
+        if let Some(buffer) = buffer {
+            self.copy_call_args(buffer, args);
+            format!("ptr %{buffer}")
+        } else {
+            "ptr null".to_string()
+        }
+    }
+
+    fn call_out_ptr(&mut self, dest: Option<ValueId>, scratch_when_none: bool) -> String {
+        match dest {
+            Some(dest) => format!("ptr {}", self.value_ptr(dest)),
+            None if scratch_when_none => "ptr %bsl.scratch".to_string(),
+            None => "ptr null".to_string(),
+        }
+    }
+
     fn emit_call(
         &mut self,
         dest: Option<ValueId>,
@@ -2504,17 +2515,8 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
                         name, self.module.name
                     )));
                 };
-                if let Some(buffer) = &buffer {
-                    self.copy_call_args(buffer, args);
-                }
-                let args_ptr = buffer
-                    .as_ref()
-                    .map(|buffer| format!("ptr %{buffer}"))
-                    .unwrap_or_else(|| "ptr null".to_string());
-                let out_ptr = match dest {
-                    Some(dest) => format!("ptr {}", self.value_ptr(dest)),
-                    None => "ptr null".to_string(),
-                };
+                let args_ptr = self.call_args_ptr(buffer.as_deref(), args);
+                let out_ptr = self.call_out_ptr(dest, false);
                 let callee = format!("@{}", function_symbol(self.module_id, target_func));
                 self.emit_status_invoke(
                     &callee,
@@ -2537,17 +2539,8 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
                     name,
                 )?;
                 self.emit_ensure_module(*module, unwind);
-                if let Some(buffer) = &buffer {
-                    self.copy_call_args(buffer, args);
-                }
-                let args_ptr = buffer
-                    .as_ref()
-                    .map(|buffer| format!("ptr %{buffer}"))
-                    .unwrap_or_else(|| "ptr null".to_string());
-                let out_ptr = match dest {
-                    Some(dest) => format!("ptr {}", self.value_ptr(dest)),
-                    None => "ptr null".to_string(),
-                };
+                let args_ptr = self.call_args_ptr(buffer.as_deref(), args);
+                let out_ptr = self.call_out_ptr(dest, false);
                 let callee = format!("@{}", function_symbol(*module, target_func));
                 self.emit_status_invoke(
                     &callee,
@@ -2558,18 +2551,9 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
                 self.emit_safepoint();
             }
             AirCallTarget::Global { id: _, name } => {
-                if let Some(buffer) = &buffer {
-                    self.copy_call_args(buffer, args);
-                }
+                let args_ptr = self.call_args_ptr(buffer.as_deref(), args);
                 let symbol = self.strings.symbol(name);
-                let args_ptr = buffer
-                    .as_ref()
-                    .map(|buffer| format!("ptr %{buffer}"))
-                    .unwrap_or_else(|| "ptr null".to_string());
-                let out_ptr = match dest {
-                    Some(dest) => format!("ptr {}", self.value_ptr(dest)),
-                    None => "ptr %bsl.scratch".to_string(),
-                };
+                let out_ptr = self.call_out_ptr(dest, true);
                 self.emit_status_invoke(
                     "@bsl_call_builtin",
                     &format!(
@@ -2584,17 +2568,8 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
             }
             AirCallTarget::Dynamic(callee) => {
                 let callee_ptr = self.value_ptr(*callee);
-                if let Some(buffer) = &buffer {
-                    self.copy_call_args(buffer, args);
-                }
-                let args_ptr = buffer
-                    .as_ref()
-                    .map(|buffer| format!("ptr %{buffer}"))
-                    .unwrap_or_else(|| "ptr null".to_string());
-                let out_ptr = match dest {
-                    Some(dest) => format!("ptr {}", self.value_ptr(dest)),
-                    None => "ptr %bsl.scratch".to_string(),
-                };
+                let args_ptr = self.call_args_ptr(buffer.as_deref(), args);
+                let out_ptr = self.call_out_ptr(dest, true);
                 self.emit_status_invoke(
                     "@bsl_call_dynamic",
                     &format!(

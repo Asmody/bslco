@@ -77,11 +77,6 @@ fn tree_column_handles(heap: &Heap, tree_id: ObjId) -> Result<Vec<Value>, Runtim
     Ok(tree_state(heap, tree_id)?.columns.clone())
 }
 
-fn column_name_of(heap: &Heap, column: Value) -> Result<String, RuntimeError> {
-    let id = column.as_obj().ok_or(RuntimeError::InvalidHandle)?;
-    Ok(column_state(heap, id)?.name.clone())
-}
-
 fn column_info(
     heap: &Heap,
     column: Value,
@@ -465,10 +460,6 @@ pub(crate) fn is_tree_columns_method(name: &str) -> bool {
         "очистить",
     ];
     NAMES.iter().any(|candidate| names_equal(name, candidate))
-}
-
-pub(crate) fn is_tree_column_method(_name: &str) -> bool {
-    false
 }
 
 pub(crate) fn is_tree_row_method(name: &str) -> bool {
@@ -1387,11 +1378,10 @@ pub(crate) fn call_tree_columns_method(
                 return Err(RuntimeError::InsufficientArguments(name.to_string()));
             }
             let position = resolve_tree_column_spec(runtime, tree_id, args[0])?;
-            let removed_column = tree_column_handles(&runtime.heap, tree_id)?
+            let _removed_column = tree_column_handles(&runtime.heap, tree_id)?
                 .get(position)
                 .copied()
                 .ok_or_else(index_range_error)?;
-            let _removed_name = column_name_of(&runtime.heap, removed_column)?;
             let row_ids = collect_row_ids(&mut runtime.heap, tree_id)?;
             {
                 let state = tree_state_mut(&mut runtime.heap, tree_id)?;

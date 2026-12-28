@@ -57,7 +57,7 @@ struct LinkedAirProgram {
 /// AOT) so both backends observe identical linked modules and AIR.
 fn compile_file_to_air(path: &Path) -> Result<LinkedAirProgram, CompileError> {
     let stdlib = stdlib_path();
-    let graph = ModuleLoader::new(vec![stdlib])
+    let mut graph = ModuleLoader::new(vec![stdlib])
         .load(path)
         .map_err(CompileError::Io)?;
     if !graph.diagnostics.is_empty() {
@@ -67,13 +67,9 @@ fn compile_file_to_air(path: &Path) -> Result<LinkedAirProgram, CompileError> {
         });
     }
     let mut module_paths = vec![PathBuf::new(); graph.modules.len()];
-    let mut module_sources = vec![None; graph.modules.len()];
     for module in &graph.modules {
         if let Some(slot) = module_paths.get_mut(module.id as usize) {
             *slot = module.path.clone();
-        }
-        if let Some(slot) = module_sources.get_mut(module.id as usize) {
-            *slot = Some(module.source.text.clone());
         }
     }
     let canonical_entry = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -96,6 +92,12 @@ fn compile_file_to_air(path: &Path) -> Result<LinkedAirProgram, CompileError> {
             stage: "bind",
             diagnostics: linked.diagnostics,
         });
+    }
+    let mut module_sources = vec![None; graph.modules.len()];
+    for module in &mut graph.modules {
+        if let Some(slot) = module_sources.get_mut(module.id as usize) {
+            *slot = Some(std::mem::take(&mut module.source.text));
+        }
     }
 
     let lowered = lower_program(&linked);

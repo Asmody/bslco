@@ -515,9 +515,19 @@ struct FileLockEntry {
 /// Logical per-runtime registry of file handles held open by text readers and
 /// writers. Exclusive accesses are checked against active handles and every
 /// owner releases its entries explicitly through the text object lifecycle.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct FileLocks {
     entries: HashMap<String, Vec<FileLockEntry>>,
+    next_prune_len: usize,
+}
+
+impl Default for FileLocks {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            next_prune_len: 64,
+        }
+    }
 }
 
 fn lock_conflicts(existing: FileLockKind, new: FileLockKind) -> bool {
@@ -548,13 +558,34 @@ impl FileLocks {
         owner: ObjId,
         kind: FileLockKind,
     ) -> Result<(), RuntimeError> {
-        self.prune_stale(heap);
         let source = sanitize_path(path);
         let key = normalize_lock_key(&source);
-        if let Some(existing) = self.entries.get(&key) {
-            if existing
+        let has_conflict = |entries: &[FileLockEntry]| {
+            entries
                 .iter()
                 .any(|entry| entry.owner != owner && lock_conflicts(entry.kind, kind))
+        };
+        if self
+            .entries
+            .get(&key)
+            .is_some_and(|entries| has_conflict(entries))
+        {
+            // Only the conflicting path needs stale-owner cleanup on the
+            // hot path; this keeps opening N distinct files O(N) instead of
+            // scanning every lock entry on every acquire.
+            let empty = if let Some(entries) = self.entries.get_mut(&key) {
+                entries.retain(|entry| heap.get(entry.owner).is_ok());
+                entries.is_empty()
+            } else {
+                false
+            };
+            if empty {
+                self.entries.remove(&key);
+            }
+            if self
+                .entries
+                .get(&key)
+                .is_some_and(|entries| has_conflict(entries))
             {
                 return Err(RuntimeError::Bsl(format!(
                     "Файл '{source}' уже открыт другим объектом"
@@ -565,6 +596,10 @@ impl FileLocks {
             .entry(key)
             .or_default()
             .push(FileLockEntry { owner, kind });
+        if self.entries.len() >= self.next_prune_len {
+            self.prune_stale(heap);
+            self.next_prune_len = self.entries.len().saturating_mul(2).max(64);
+        }
         Ok(())
     }
 
@@ -621,7 +656,12 @@ impl WildcardPattern {
             Self { chars: None }
         } else {
             Self {
-                chars: Some(pattern.to_lowercase().chars().collect()),
+                chars: Some(
+                    pattern
+                        .chars()
+                        .flat_map(char::to_lowercase)
+                        .collect(),
+                ),
             }
         }
     }
@@ -630,30 +670,34 @@ impl WildcardPattern {
         let Some(pattern) = &self.chars else {
             return true;
         };
-        let text: Vec<char> = text.to_lowercase().chars().collect();
-        let mut current = vec![false; text.len() + 1];
-        current[0] = true;
-        let mut next = vec![false; text.len() + 1];
-        for token in pattern {
-            next.fill(false);
-            if *token == '*' {
-                let mut matched = false;
-                for (index, current_value) in current.iter().enumerate() {
-                    if *current_value {
-                        matched = true;
-                    }
-                    next[index] = matched;
-                }
+        let text: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
+        let mut pattern_index = 0usize;
+        let mut text_index = 0usize;
+        let mut star_index = None;
+        let mut star_match = 0usize;
+        while text_index < text.len() {
+            if pattern_index < pattern.len()
+                && (pattern[pattern_index] == '?'
+                    || pattern[pattern_index] == text[text_index])
+            {
+                pattern_index += 1;
+                text_index += 1;
+            } else if pattern_index < pattern.len() && pattern[pattern_index] == '*' {
+                star_index = Some(pattern_index);
+                pattern_index += 1;
+                star_match = text_index;
+            } else if let Some(star) = star_index {
+                pattern_index = star + 1;
+                star_match += 1;
+                text_index = star_match;
             } else {
-                for index in 1..=text.len() {
-                    if current[index - 1] && (*token == '?' || *token == text[index - 1]) {
-                        next[index] = true;
-                    }
-                }
+                return false;
             }
-            std::mem::swap(&mut current, &mut next);
         }
-        current[text.len()]
+        while pattern_index < pattern.len() && pattern[pattern_index] == '*' {
+            pattern_index += 1;
+        }
+        pattern_index == pattern.len()
     }
 }
 
@@ -1084,8 +1128,33 @@ pub(crate) fn program_directory() -> Result<String, RuntimeError> {
     Ok(strip_trailing_separators(&text))
 }
 
-pub(crate) fn path_separator() -> String {
-    std::path::MAIN_SEPARATOR.to_string()
+pub(crate) fn path_separator() -> &'static str {
+    #[cfg(windows)]
+    {
+        "\\"
+    }
+    #[cfg(not(windows))]
+    {
+        "/"
+    }
+}
+
+/// Maps a BSL text encoding name/alias to its canonical spelling and runtime
+/// encoding enum. The name is trimmed and compared case-insensitively.
+pub(crate) fn text_encoding_info(raw: &str) -> Option<(&'static str, TextEncoding)> {
+    match crate::ops::lower_name(raw.trim()).as_str() {
+        "utf-8" | "utf8" => Some(("UTF-8", TextEncoding::Utf8)),
+        "utf8nobom" | "utf-8nobom" | "utf_8nobom" => Some(("UTF8NoBOM", TextEncoding::Utf8NoBom)),
+        "ansi" => Some(("ANSI", TextEncoding::Ansi)),
+        "windows-1251" | "windows1251" | "cp1251" => {
+            Some(("windows-1251", TextEncoding::Ansi))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn text_encoding_from_name(raw: &str) -> Option<TextEncoding> {
+    text_encoding_info(raw).map(|(_, encoding)| encoding)
 }
 
 pub(crate) fn is_file_path(raw: &str) -> bool {
