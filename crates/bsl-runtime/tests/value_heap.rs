@@ -165,10 +165,10 @@ fn deep_tracing_retains_all_children_and_frees_only_unreachable() {
         name: "Метод".to_string(),
     });
 
-    let map = heap.alloc(HeapObject::Map(vec![
+    let map = heap.alloc(HeapObject::Map(MapState::unindexed(vec![
         (Value::string(text), Value::obj(iterator)),
         (Value::int(7), Value::obj(bound)),
-    ]));
+    ])));
     let root_array = heap.alloc(HeapObject::Array(vec![
         Value::obj(struct_value),
         Value::obj(map),

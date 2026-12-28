@@ -78,9 +78,34 @@ pub enum TextWriterTarget {
     Stream(MemoryStreamState),
 }
 
+/// Shared handle to an open text file. Clones keep the same underlying file.
+#[derive(Debug, Clone)]
+pub struct SharedFileHandle {
+    inner: Rc<RefCell<std::fs::File>>,
+}
+
+impl SharedFileHandle {
+    pub fn new(file: std::fs::File) -> Self {
+        Self {
+            inner: Rc::new(RefCell::new(file)),
+        }
+    }
+
+    pub fn borrow_mut(&self) -> std::cell::RefMut<'_, std::fs::File> {
+        self.inner.borrow_mut()
+    }
+}
+
+impl PartialEq for SharedFileHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextWriterState {
     pub target: Option<TextWriterTarget>,
+    pub file: Option<SharedFileHandle>,
     pub closed: bool,
     pub encoding: TextEncoding,
     pub line_delimiter: String,
@@ -170,6 +195,59 @@ pub enum IndexKey {
     Int(i64),
     Bool(bool),
     Date(i64),
+}
+
+/// Mutable map storage: insertion-ordered entries plus a hash chain index.
+///
+/// Keys can be arbitrary BSL values (including heap strings/decimals), so the
+/// hash is computed by the runtime with [`crate::collections::map_key_hash`];
+/// equal hashes are resolved with `values_equal`.
+#[derive(Debug, Clone)]
+pub struct MapState {
+    pub entries: Vec<(Value, Value)>,
+    pub(crate) buckets: HashMap<u64, usize>,
+    pub(crate) next: Vec<Option<usize>>,
+    pub(crate) indexed: bool,
+}
+
+impl PartialEq for MapState {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+    }
+}
+
+impl Default for MapState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MapState {
+    pub fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            buckets: HashMap::new(),
+            next: Vec::new(),
+            indexed: true,
+        }
+    }
+
+    pub fn unindexed(entries: Vec<(Value, Value)>) -> Self {
+        Self {
+            entries,
+            buckets: HashMap::new(),
+            next: Vec::new(),
+            indexed: false,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -305,7 +383,7 @@ pub enum HeapObject {
     FixedArray(Vec<Value>),
     Structure(Vec<(String, Value)>),
     FixedStructure(Vec<(String, Value)>),
-    Map(Vec<(Value, Value)>),
+    Map(MapState),
     FixedMap(Vec<(Value, Value)>),
     Ref(RefTarget),
     BoundMethod { receiver: Value, name: String },
@@ -551,8 +629,8 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
                 push_value(*value);
             }
         }
-        HeapObject::Map(entries) => {
-            for (key, value) in entries {
+        HeapObject::Map(state) => {
+            for (key, value) in &state.entries {
                 push_value(*key);
                 push_value(*value);
             }

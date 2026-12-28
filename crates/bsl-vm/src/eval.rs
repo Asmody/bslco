@@ -431,7 +431,7 @@ fn eval_expr<'a>(
             } => {
                 let args = pop_args(&mut values, arg_count)?;
                 let this = vm.frame_this(frame_index);
-                let value = vm.call_function_with_this(module, func_id, args, this)?;
+                let value = vm.call_function_with_this(module, func_id, &args, this)?;
                 push_value(vm, &mut values, value);
             }
             EvalTask::GlobalCall { name, arg_count } => {

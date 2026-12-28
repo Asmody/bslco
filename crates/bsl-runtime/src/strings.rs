@@ -11,7 +11,7 @@ pub(crate) fn call_builtin(
     name: &str,
     args: &[Value],
 ) -> Option<Result<Value, RuntimeError>> {
-    let result = match name.to_lowercase().as_str() {
+    let result = match name {
         "стрначинаетсяс" | "strstartswith" => starts_with(rt, args, name),
         "стрзаканчиваетсяна" | "strendswith" => ends_with(rt, args, name),
         "стрразделить" | "strsplit" => split(rt, args, name),

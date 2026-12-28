@@ -47,6 +47,11 @@ impl Decimal {
         Decimal { mantissa: value as i128, scale: 0 }
     }
 
+    /// Returns the normalized `(mantissa, scale)` pair used for hashing.
+    pub(crate) fn normalized_parts(&self) -> (i128, u8) {
+        (self.mantissa, self.scale)
+    }
+
     pub fn from_parts(mantissa: i128, scale: u8) -> Result<Decimal, RuntimeError> {
         if scale > MAX_SCALE {
             return Err(invalid(format!(

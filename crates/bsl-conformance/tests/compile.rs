@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bsl_conformance::{compile_file, standard_registry, CompileError};
-use bsl_ir::{AirCallTarget, BytecodeInstr};
+use bsl_ir::{BytecodeCallTarget, BytecodeInstr};
 use bsl_vm::{compile_source_module, VmExportKind, VmProgram};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
@@ -112,8 +112,8 @@ fn builtin_call_with_variable_argument_targets_global() {
     for function in &program.modules[0].bytecode.functions {
         for op in &function.ops {
             if let BytecodeInstr::Call { target, .. } = &op.instr {
-                if let AirCallTarget::Global { id, name } = target {
-                    if name == "Строка" {
+                if let BytecodeCallTarget::Global { id, name } = target {
+                    if name.as_ref() == "Строка" {
                         assert_eq!(*id, expected, "global function id");
                         found = true;
                     }
@@ -141,7 +141,7 @@ fn unknown_type_identifier_is_deferred_to_runtime_resolution() {
             if let BytecodeInstr::New { type_ref, .. } = &op.instr {
                 if matches!(
                     type_ref,
-                    bsl_ir::AirNewType::Unresolved { name } if name == "НеизвестныйТип"
+                    bsl_ir::BytecodeNewType::Unresolved { name } if name.as_ref() == "НеизвестныйТип"
                 ) {
                     found = true;
                 }

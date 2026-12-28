@@ -79,8 +79,21 @@ fn fold_constants_and_branches(function: &mut AirFunction) {
     }
 }
 
+fn simple_string_literal_inner(raw: &str) -> Option<&str> {
+    let inner = raw.strip_prefix('"')?.strip_suffix('"')?;
+    if inner.contains('"') || inner.contains('\n') || inner.contains('\r') {
+        return None;
+    }
+    Some(inner)
+}
+
 fn fold_binary(op: BinaryOp, left: &AirConst, right: &AirConst) -> Option<AirConst> {
     match (op, left, right) {
+        (BinaryOp::Add, AirConst::String(a), AirConst::String(b)) => {
+            let left = simple_string_literal_inner(a)?;
+            let right = simple_string_literal_inner(b)?;
+            Some(AirConst::String(format!("\"{left}{right}\"")))
+        }
         (BinaryOp::Eq, AirConst::Bool(a), AirConst::Bool(b)) => Some(AirConst::Bool(a == b)),
         (BinaryOp::NotEq, AirConst::Bool(a), AirConst::Bool(b)) => Some(AirConst::Bool(a != b)),
         (BinaryOp::Eq, AirConst::Null, AirConst::Null) => Some(AirConst::Bool(true)),

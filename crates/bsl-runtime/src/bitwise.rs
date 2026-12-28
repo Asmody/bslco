@@ -9,7 +9,7 @@ pub(crate) fn call_builtin(
     name: &str,
     args: &[Value],
 ) -> Option<Result<Value, RuntimeError>> {
-    let result = match name.to_lowercase().as_str() {
+    let result = match name {
         "побитовоеи" => binary(&rt.heap, args, name, |left, right| left & right),
         "побитовоеине" => binary(&rt.heap, args, name, |left, right| left & !right),
         "побитовоеили" => binary(&rt.heap, args, name, |left, right| left | right),

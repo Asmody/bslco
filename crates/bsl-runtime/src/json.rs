@@ -63,7 +63,7 @@ pub(crate) fn call_builtin(
     name: &str,
     args: &[Value],
 ) -> Option<Result<Value, RuntimeError>> {
-    match name.to_lowercase().as_str() {
+    match name {
         "прочитатьjson" => Some(read_json(rt, args)),
         "записатьjson" => Some(write_json(rt, args)),
         "прочитатьдатуjson" => Some(read_date_json(rt, args)),
@@ -208,6 +208,30 @@ fn write_json_string(heap: &Heap, value: Value, out: &mut String) -> Result<(), 
     Ok(())
 }
 
+fn serialize_json_map(
+    heap: &Heap,
+    entries: &[(Value, Value)],
+    out: &mut String,
+    depth: usize,
+) -> Result<(), RuntimeError> {
+    out.push('{');
+    for (index, (key, item)) in entries.iter().enumerate() {
+        if index > 0 {
+            out.push_str(", ");
+        }
+        if key.tag() == ValueTag::Str {
+            write_json_string(heap, *key, out)?;
+        } else {
+            let key_text = ops::value_to_string(heap, *key)?;
+            write_json_quoted_text(&key_text, out);
+        }
+        out.push_str(": ");
+        serialize_json_value(heap, *item, out, depth + 1)?;
+    }
+    out.push('}');
+    Ok(())
+}
+
 fn serialize_json_value(
     heap: &Heap,
     value: Value,
@@ -254,22 +278,11 @@ fn serialize_json_value(
                     }
                     out.push('}');
                 }
-                HeapObject::Map(entries) | HeapObject::FixedMap(entries) => {
-                    out.push('{');
-                    for (index, (key, item)) in entries.iter().enumerate() {
-                        if index > 0 {
-                            out.push_str(", ");
-                        }
-                        if key.tag() == ValueTag::Str {
-                            write_json_string(heap, *key, out)?;
-                        } else {
-                            let key_text = ops::value_to_string(heap, *key)?;
-                            write_json_quoted_text(&key_text, out);
-                        }
-                        out.push_str(": ");
-                        serialize_json_value(heap, *item, out, depth + 1)?;
-                    }
-                    out.push('}');
+                HeapObject::Map(state) => {
+                    serialize_json_map(heap, &state.entries, out, depth)?;
+                }
+                HeapObject::FixedMap(entries) => {
+                    serialize_json_map(heap, entries, out, depth)?;
                 }
                 HeapObject::Array(items) | HeapObject::FixedArray(items) => {
                     out.push('[');

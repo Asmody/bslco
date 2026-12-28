@@ -39,9 +39,11 @@
 //! `ТекущийСценарий` is supported natively from script path metadata, and
 //! `bsl_new` rejects reflector construction under the static-only policy.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 pub use bsl_abi::{
     FrameDesc, NativeEntry, Rt, Status, AOT_VM_ONLY_GLOBALS, STATUS_BSL, STATUS_INTERNAL,
@@ -88,6 +90,15 @@ pub struct AotRuntime {
     pub gc_stress: bool,
     pub collections: u64,
     pub safepoints: u64,
+    /// Decoded string literals keyed by their emitted static buffer address
+    /// and byte length; cached values are GC roots.
+    const_strings: HashMap<(usize, u32), Value>,
+    /// Decoded decimal literals keyed by their emitted static buffer address
+    /// and byte length; cached values are GC roots.
+    const_decimals: HashMap<(usize, u32), Value>,
+    /// Lowercased builtin names keyed by their emitted static buffer address
+    /// and byte length, avoiding per-call allocations in AOT builtin calls.
+    builtin_names: HashMap<(usize, u32), Rc<str>>,
 }
 
 enum EnsureAction {
@@ -129,6 +140,9 @@ impl AotRuntime {
             gc_stress,
             collections: 0,
             safepoints: 0,
+            const_strings: HashMap::new(),
+            const_decimals: HashMap::new(),
+            builtin_names: HashMap::new(),
         }
     }
 
@@ -290,6 +304,8 @@ impl AotRuntime {
             roots.push(value);
         }
         roots.extend_from_slice(&self.test_roots);
+        roots.extend(self.const_strings.values().copied());
+        roots.extend(self.const_decimals.values().copied());
         roots.extend(self.runtime.named_global_roots());
         roots.extend(self.runtime.host_roots());
         roots
@@ -494,7 +510,16 @@ fn is_vm_only_builtin(lower_name: &str) -> bool {
 
 fn dispatch_builtin(aot: &mut AotRuntime, name: &str, args: &[Value]) -> Result<Value, Status> {
     let lower = name.to_lowercase();
-    match lower.as_str() {
+    dispatch_builtin_normalized(aot, name, &lower, args)
+}
+
+fn dispatch_builtin_normalized(
+    aot: &mut AotRuntime,
+    name: &str,
+    lower: &str,
+    args: &[Value],
+) -> Result<Value, Status> {
+    match lower {
         "описаниеошибки" => {
             let description = aot
                 .current_exception_value()
@@ -538,18 +563,18 @@ fn dispatch_builtin(aot: &mut AotRuntime, name: &str, args: &[Value]) -> Result<
                 );
                 return Err(aot.fail_bsl_message(message));
             }
-            let result = aot.runtime.call_builtin(name, args);
+            let result = aot.runtime.call_builtin_normalized(lower, args);
             aot.sync_runtime_output();
             match result {
                 Ok(value) => Ok(value),
                 Err(error) => Err(aot.fail_runtime(error)),
             }
         }
-        _ if is_vm_only_builtin(&lower) => Err(aot.fail_internal(format!(
+        _ if is_vm_only_builtin(lower) => Err(aot.fail_internal(format!(
             "Глобальная функция '{name}' не поддерживается в AOT-режиме"
         ))),
         _ => {
-            let result = aot.runtime.call_builtin(name, args);
+            let result = aot.runtime.call_builtin_normalized(lower, args);
             aot.sync_runtime_output();
             match result {
                 Ok(value) => Ok(value),
@@ -1053,6 +1078,11 @@ pub extern "C" fn bsl_const_string(
         if out.is_null() {
             return aot.fail_internal("Нулевой указатель out в bsl_const_string");
         }
+        let key = (raw_ptr as usize, raw_len);
+        if let Some(value) = aot.const_strings.get(&key) {
+            write_value(out, *value);
+            return STATUS_OK;
+        }
         let raw = match read_utf8(raw_ptr, raw_len) {
             Ok(raw) => raw,
             Err(message) => return aot.fail_internal(message),
@@ -1060,6 +1090,7 @@ pub extern "C" fn bsl_const_string(
         match crate::decode_string_literal(&raw) {
             Ok(text) => {
                 let value = aot.runtime.alloc_string(&text);
+                aot.const_strings.insert(key, value);
                 write_value(out, value);
                 STATUS_OK
             }
@@ -1084,6 +1115,14 @@ pub extern "C" fn bsl_const_number(
             Ok(raw) => raw,
             Err(message) => return aot.fail_internal(message),
         };
+        let key = (raw_ptr as usize, raw_len);
+        let decimal_literal = raw.contains('.') || raw.contains('e') || raw.contains('E');
+        if decimal_literal {
+            if let Some(value) = aot.const_decimals.get(&key) {
+                write_value(out, *value);
+                return STATUS_OK;
+            }
+        }
         match parse_number_literal(&raw) {
             Ok(NumberLiteral::Int(value)) => {
                 write_value(out, Value::int(value));
@@ -1091,6 +1130,7 @@ pub extern "C" fn bsl_const_number(
             }
             Ok(NumberLiteral::Decimal(decimal)) => {
                 let value = aot.runtime.alloc_decimal(decimal);
+                aot.const_decimals.insert(key, value);
                 write_value(out, value);
                 STATUS_OK
             }
@@ -1503,7 +1543,16 @@ pub extern "C" fn bsl_call_builtin(
             Ok(args) => args,
             Err(message) => return aot.fail_internal(message),
         };
-        match dispatch_builtin(aot, &name, &args) {
+        let name_key = (name_ptr as usize, name_len);
+        let lower = match aot.builtin_names.get(&name_key).cloned() {
+            Some(lower) => lower,
+            None => {
+                let lower: Rc<str> = Rc::from(name.to_lowercase());
+                aot.builtin_names.insert(name_key, lower.clone());
+                lower
+            }
+        };
+        match dispatch_builtin_normalized(aot, &name, &lower, &args) {
             Ok(value) => {
                 write_value(out, value);
                 STATUS_OK

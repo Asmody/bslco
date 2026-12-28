@@ -265,14 +265,15 @@ pub(crate) fn created_time(raw: &str) -> Option<i64> {
 
 pub(crate) const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
-/// Creates or reopens a text file for a writer. In truncate mode the file is
-/// recreated and any initial BOM bytes are written immediately; append mode
-/// preserves existing contents and never writes an initial BOM.
+/// Opens a text file for a writer and keeps the handle open for subsequent
+/// writes. In truncate mode the file is recreated and any initial BOM bytes
+/// are written immediately; append mode preserves existing contents and never
+/// writes an initial BOM.
 pub(crate) fn open_text_file_for_writer(
     raw: &str,
     append: bool,
     initial_bytes: &[u8],
-) -> Result<(), RuntimeError> {
+) -> Result<fs::File, RuntimeError> {
     let source = sanitize_path(raw);
     if source.is_empty() {
         return Err(RuntimeError::Bsl(
@@ -284,7 +285,6 @@ pub(crate) fn open_text_file_for_writer(
             .create(true)
             .append(true)
             .open(os_path(&source))
-            .map(|_| ())
             .map_err(|error| {
                 RuntimeError::Bsl(format!("Ошибка открытия файла '{source}': {error}"))
             })
@@ -297,25 +297,8 @@ pub(crate) fn open_text_file_for_writer(
                 RuntimeError::Bsl(format!("Ошибка записи в файл '{source}': {error}"))
             })?;
         }
-        Ok(())
+        Ok(file)
     }
-}
-
-pub(crate) fn write_text_bytes_append(raw: &str, bytes: &[u8]) -> Result<(), RuntimeError> {
-    let source = sanitize_path(raw);
-    if source.is_empty() {
-        return Err(RuntimeError::Bsl("Не указан путь файла".to_string()));
-    }
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(os_path(&source))
-        .map_err(|error| {
-            RuntimeError::Bsl(format!("Ошибка открытия файла '{source}': {error}"))
-        })?;
-    std::io::Write::write_all(&mut file, bytes).map_err(|error| {
-        RuntimeError::Bsl(format!("Ошибка записи в файл '{source}': {error}"))
-    })
 }
 
 /// Writes raw bytes to a file, creating or truncating it. Paths are sanitized

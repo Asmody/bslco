@@ -112,6 +112,20 @@ fn folds_ternary_with_constant_condition_and_drops_unreachable_branch() {
 }
 
 #[test]
+fn folds_simple_string_literal_concatenation() {
+    let module = optimize("Функция Ф()\n Возврат \"abc\" + \"x\" + \"def\";\n КонецФункции");
+    let ops = all_ops(&module, "Ф");
+    assert!(
+        !ops.iter().any(|i| matches!(i, AirInstr::Binary { op: bsl_syntax::BinaryOp::Add, .. })),
+        "constant string additions must be folded: {ops:?}"
+    );
+    assert!(
+        ops.iter().any(|i| matches!(i, AirInstr::Const { value: AirConst::String(raw), .. } if raw == "\"abcxdef\"")),
+        "folded string constant must be present: {ops:?}"
+    );
+}
+
+#[test]
 fn optimization_is_idempotent_and_keeps_validation() {
     let module = optimize(
         "Перем Г;\n\

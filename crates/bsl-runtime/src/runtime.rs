@@ -162,7 +162,7 @@ impl Runtime {
     }
 
     pub fn alloc_map(&mut self) -> Value {
-        let id = self.heap.alloc(HeapObject::Map(Vec::new()));
+        let id = self.heap.alloc(HeapObject::Map(crate::heap::MapState::new()));
         Value::obj(id)
     }
 
@@ -1290,6 +1290,16 @@ impl Runtime {
     }
 
     pub fn call_builtin(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+        let lower = name.to_lowercase();
+        self.call_builtin_normalized(&lower, args)
+    }
+
+    /// Calls a builtin whose name has already been converted to lowercase.
+    pub fn call_builtin_normalized(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
         let args = self.deref_args_cow(args)?;
         if let Some(result) = crate::bitwise::call_builtin(self, name, &args) {
             return result;
@@ -1306,7 +1316,7 @@ impl Runtime {
         if let Some(result) = crate::streams::call_builtin(self, name, &args) {
             return result;
         }
-        match name.to_lowercase().as_str() {
+        match name {
             "тип" => {
                 let arg = single_builtin_arg(name, &args)?;
                 if arg.tag() != ValueTag::Str {
@@ -2231,9 +2241,8 @@ impl Runtime {
                     HeapObject::Structure(fields) | HeapObject::FixedStructure(fields) => {
                         Ok(!fields.is_empty())
                     }
-                    HeapObject::Map(entries) | HeapObject::FixedMap(entries) => {
-                        Ok(!entries.is_empty())
-                    }
+                    HeapObject::Map(state) => Ok(!state.entries.is_empty()),
+                    HeapObject::FixedMap(entries) => Ok(!entries.is_empty()),
                     HeapObject::ValueList(state) => Ok(!state.items.is_empty()),
                     HeapObject::ValueTable(state) => Ok(!state.rows.is_empty()),
                     HeapObject::ValueTree(state) => Ok(!state.rows.is_empty()),
@@ -2450,6 +2459,7 @@ impl Runtime {
         owner: ObjId,
         params: &WriterOpenParams,
     ) -> Result<(), RuntimeError> {
+        let file_for_state: Option<crate::heap::SharedFileHandle>;
         let lock_owner = match &params.target {
             TextWriterTarget::File(path) => {
                 self.file_locks.acquire(
@@ -2463,19 +2473,29 @@ impl Runtime {
                 } else {
                     &[]
                 };
-                if let Err(error) =
-                    filesystem::open_text_file_for_writer(path, params.append, initial_bytes)
-                {
-                    self.file_locks.release_owner(owner);
-                    return Err(error);
-                }
+                let file = match filesystem::open_text_file_for_writer(
+                    path,
+                    params.append,
+                    initial_bytes,
+                ) {
+                    Ok(file) => file,
+                    Err(error) => {
+                        self.file_locks.release_owner(owner);
+                        return Err(error);
+                    }
+                };
+                file_for_state = Some(crate::heap::SharedFileHandle::new(file));
                 Some(owner)
             }
-            TextWriterTarget::Stream(_) => None,
+            TextWriterTarget::Stream(_) => {
+                file_for_state = None;
+                None
+            }
         };
         match self.heap.get_mut(owner)? {
             HeapObject::TextWriter(state) => {
                 state.target = Some(params.target.clone());
+                state.file = file_for_state;
                 state.closed = false;
                 state.encoding = params.encoding;
                 state.line_delimiter = params.line_delimiter.clone();
@@ -2597,6 +2617,7 @@ impl Runtime {
     fn new_text_writer_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
         let id = self.heap.alloc(HeapObject::TextWriter(TextWriterState {
             target: None,
+            file: None,
             closed: true,
             encoding: TextEncoding::Utf8NoBom,
             line_delimiter: "\n".to_string(),
@@ -3337,7 +3358,8 @@ impl Runtime {
                 ))
             }
         };
-        let id = self.heap.alloc(HeapObject::Map(entries));
+        let state = collections::build_map_state(&self.heap, entries)?;
+        let id = self.heap.alloc(HeapObject::Map(state));
         Ok(Value::obj(id))
     }
 
@@ -3388,9 +3410,8 @@ impl Runtime {
             return Ok(None);
         };
         match self.heap.get(id)? {
-            HeapObject::Map(entries) | HeapObject::FixedMap(entries) => {
-                Ok(Some(entries.clone()))
-            }
+            HeapObject::Map(state) => Ok(Some(state.entries.clone())),
+            HeapObject::FixedMap(entries) => Ok(Some(entries.clone())),
             _ => Ok(None),
         }
     }
@@ -3641,11 +3662,11 @@ fn is_text_writer_method(name: &str) -> bool {
     )
 }
 
-fn translate_line_feeds(text: &str, replacement: &str) -> String {
+fn translate_line_feeds<'a>(text: &'a str, replacement: &str) -> std::borrow::Cow<'a, str> {
     if replacement == "\n" || !text.contains('\n') {
-        return text.to_string();
+        return std::borrow::Cow::Borrowed(text);
     }
-    text.replace('\n', replacement)
+    std::borrow::Cow::Owned(text.replace('\n', replacement))
 }
 
 fn call_text_writer_method(
@@ -3684,7 +3705,16 @@ fn call_text_writer_method(
             let bytes = filesystem::encode_text(&translated, snapshot.encoding);
             match target {
                 TextWriterTarget::File(path) => {
-                    filesystem::write_text_bytes_append(&path, &bytes)?;
+                    let Some(handle) = &snapshot.file else {
+                        return Err(RuntimeError::Bsl("Файл не открыт".to_string()));
+                    };
+                    let result = {
+                        use std::io::Write;
+                        handle.borrow_mut().write_all(&bytes)
+                    };
+                    result.map_err(|error| {
+                        RuntimeError::Bsl(format!("Ошибка записи в файл '{path}': {error}"))
+                    })?;
                 }
                 TextWriterTarget::Stream(stream) => {
                     if snapshot.bom_pending {
@@ -3708,12 +3738,15 @@ fn call_text_writer_method(
         "открыть" | "open" => {
             let params = runtime.parse_text_writer_args(&args)?;
             let snapshot = text_writer_state(runtime, id)?;
-            if let Some(owner) = snapshot.lock_owner {
+            let old_lock_owner = snapshot.lock_owner;
+            drop(snapshot);
+            if let Some(owner) = old_lock_owner {
                 runtime.file_locks.release_owner(owner);
             }
             match runtime.heap.get_mut(id)? {
                 HeapObject::TextWriter(state) => {
                     state.target = None;
+                    state.file = None;
                     state.closed = true;
                     state.bom_pending = false;
                     state.lock_owner = None;
@@ -3735,12 +3768,15 @@ fn call_text_writer_method(
                 });
             }
             let snapshot = text_writer_state(runtime, id)?;
-            if let Some(owner) = snapshot.lock_owner {
+            let old_lock_owner = snapshot.lock_owner;
+            drop(snapshot);
+            if let Some(owner) = old_lock_owner {
                 runtime.file_locks.release_owner(owner);
             }
             match runtime.heap.get_mut(id)? {
                 HeapObject::TextWriter(state) => {
                     state.target = None;
+                    state.file = None;
                     state.closed = true;
                     state.bom_pending = false;
                     state.lock_owner = None;

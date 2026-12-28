@@ -33,7 +33,13 @@ fn architecture_doc_has_required_sections() {
     ] {
         assert_contains(&text, section, "docs/architecture.md");
     }
-    for needle in ["AOT/OneScript = 2.86x", "57.11x", "7.19x", "7.26x", "§7.4"] {
+    for needle in [
+        "AOT/VM = 0.72x",
+        "VM/OneScript = 0.85x",
+        "AOT/OneScript = 0.62x",
+        "§7.4",
+        "2026-12-28-compute-benchmarks.md",
+    ] {
         assert_contains(
             &text,
             needle,
@@ -75,7 +81,7 @@ fn readme_documents_v1_state_and_limitations() {
     assert_contains(&readme, "full", "README.md (deferred full profile)");
     assert_contains(
         &readme,
-        "AOT/OneScript 2.86x",
+        "AOT/OneScript 0.62x",
         "README.md (honest compute benchmark ratio)",
     );
     assert_contains(&readme, "§7.4", "README.md (DoD shortfall disclosure)");

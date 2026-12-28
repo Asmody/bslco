@@ -720,7 +720,8 @@ fn value_length(heap: &Heap, value: Value) -> Option<usize> {
                 HeapObject::Structure(fields) | HeapObject::FixedStructure(fields) => {
                     Some(fields.len())
                 }
-                HeapObject::Map(entries) | HeapObject::FixedMap(entries) => Some(entries.len()),
+                HeapObject::Map(state) => Some(state.entries.len()),
+                HeapObject::FixedMap(entries) => Some(entries.len()),
                 _ => None,
             }
         }

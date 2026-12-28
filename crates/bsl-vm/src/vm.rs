@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use bsl_ir::{
-    AirCallTarget, AirConst, AirNewType, AirParam, BytecodeInstr, BytecodeModule, FuncId, GlobalId,
-    Pc, SlotRef,
+    AirConst, AirParam, BytecodeCallTarget, BytecodeInstr, BytecodeModule, BytecodeNewType,
+    FuncId, GlobalId, Pc, SlotRef,
 };
 use bsl_runtime::{
     decode_string_literal, decode_utf16, error_info, parse_date_literal, parse_number_literal,
@@ -41,6 +42,41 @@ pub(crate) struct Frame {
     pub(crate) caught_stack: Vec<Value>,
 }
 
+#[derive(Clone, Copy)]
+struct ParamMeta {
+    slot: usize,
+    by_value: bool,
+    optional: bool,
+    default_thunk: Option<FuncId>,
+}
+
+struct FuncMeta {
+    id: FuncId,
+    register_count: usize,
+    slot_count: usize,
+    entry_pc: Pc,
+    params: Vec<ParamMeta>,
+}
+
+fn build_func_meta(function: &bsl_ir::BytecodeFunction) -> FuncMeta {
+    FuncMeta {
+        id: function.id,
+        register_count: function.register_count as usize,
+        slot_count: function.slots.len(),
+        entry_pc: function.entry_pc,
+        params: function
+            .params
+            .iter()
+            .map(|param| ParamMeta {
+                slot: param.slot as usize,
+                by_value: param.by_value,
+                optional: param.optional,
+                default_thunk: param.default_thunk,
+            })
+            .collect(),
+    }
+}
+
 enum DynamicCall {
     BoundMethod { receiver: Value, name: String },
     Callable(CallableValue),
@@ -68,12 +104,24 @@ pub struct Vm {
     globals: Vec<Vec<SlotStorage>>,
     module_states: Vec<ModuleState>,
     registry: ContextRegistry,
+    /// Canonical lowercase names of registered global functions indexed by
+    /// `GlobalFunctionId`; avoids per-call `to_lowercase` allocations.
+    global_lower_names: Vec<Option<Rc<str>>>,
     search_paths: Vec<PathBuf>,
     class_registry: HashMap<String, ModuleId>,
     default_instances: Vec<Option<Value>>,
     /// Values that must survive a safepoint while they only live in Rust
     /// locals (for example `call_export` arguments during module init).
     transient_roots: Vec<Value>,
+    /// Lazily decoded function constants: module -> function -> constant -> value.
+    /// Cached heap values are roots for GC.
+    constant_cache: Vec<Vec<Vec<Option<Value>>>>,
+    /// Lightweight per-function metadata used to set up calls without cloning
+    /// the bytecode parameter descriptors.
+    func_meta: Vec<Vec<FuncMeta>>,
+    /// Recycled call frames to avoid reallocating register/slot vectors on
+    /// every function call.
+    frame_pool: Vec<Frame>,
     start_script_path: Option<PathBuf>,
     instructions_executed: u64,
 }
@@ -90,6 +138,30 @@ impl Vm {
         let module_count = program.modules.len();
         let module_states = vec![ModuleState::Uninitialized; module_count];
         let default_instances = vec![None; module_count];
+        let constant_cache = program
+            .modules
+            .iter()
+            .map(|module| {
+                module
+                    .bytecode
+                    .functions
+                    .iter()
+                    .map(|function| vec![None; function.constants.len()])
+                    .collect()
+            })
+            .collect();
+        let func_meta = program
+            .modules
+            .iter()
+            .map(|module| {
+                module
+                    .bytecode
+                    .functions
+                    .iter()
+                    .map(build_func_meta)
+                    .collect()
+            })
+            .collect();
         let start_script_path = program.start_script_path.clone();
         Vm {
             program,
@@ -98,10 +170,14 @@ impl Vm {
             globals,
             module_states,
             registry: ContextRegistry::new(),
+            global_lower_names: Vec::new(),
             search_paths: Vec::new(),
             class_registry: HashMap::new(),
             default_instances,
             transient_roots: Vec::new(),
+            constant_cache,
+            func_meta,
+            frame_pool: Vec::new(),
             start_script_path,
             instructions_executed: 0,
         }
@@ -115,6 +191,11 @@ impl Vm {
     }
 
     pub fn set_registry(&mut self, registry: ContextRegistry) {
+        self.global_lower_names = registry
+            .global_functions()
+            .iter()
+            .map(|info| Some(Rc::<str>::from(info.name.to_lowercase())))
+            .collect();
         self.registry = registry;
     }
 
@@ -160,7 +241,7 @@ impl Vm {
         let result = match self.ensure_initialized() {
             Ok(()) => match self.default_instance(module_id) {
                 Ok(default_this) => {
-                    self.call_function_with_this(module_id, func_id, args, Some(default_this))
+                    self.call_function_with_this(module_id, func_id, &args, Some(default_this))
                 }
                 Err(error) => Err(error),
             },
@@ -257,7 +338,7 @@ impl Vm {
         }
         self.module_states[module as usize] = ModuleState::Initializing;
         let entry = self.program.entry_function(module);
-        match self.call_function(module, entry, Vec::new()) {
+        match self.call_function(module, entry, &[]) {
             Ok(_) => {
                 self.module_states[module as usize] = ModuleState::Initialized;
                 Ok(())
@@ -270,7 +351,7 @@ impl Vm {
         &mut self,
         module: ModuleId,
         func_id: FuncId,
-        args: Vec<Value>,
+        args: &[Value],
     ) -> Result<Value, StepError> {
         self.call_function_with_this(module, func_id, args, None)
     }
@@ -279,43 +360,73 @@ impl Vm {
         &mut self,
         module: ModuleId,
         func_id: FuncId,
-        args: Vec<Value>,
+        args: &[Value],
         this: Option<Value>,
     ) -> Result<Value, StepError> {
-        let (register_count, slot_count, entry_pc, params) = {
-            let Some(vm_module) = self.program.module(module) else {
+        let (register_count, slot_count, entry_pc, params_len) = {
+            let Some(metas) = self.func_meta.get(module as usize) else {
                 return Err(StepError::Internal(format!("Неизвестный модуль: {module}")));
             };
-            let Some(function) = vm_module.bytecode.functions.get(func_id as usize) else {
+            let Some(meta) = metas.get(func_id as usize) else {
+                let name = self
+                    .program
+                    .module(module)
+                    .map(|module| module.name.clone())
+                    .unwrap_or_default();
                 return Err(StepError::Internal(format!(
-                    "Неизвестная функция {func_id} в модуле '{}'",
-                    vm_module.name
+                    "Неизвестная функция {func_id} в модуле '{name}'"
                 )));
             };
-            if function.id != func_id {
+            if meta.id != func_id {
+                let name = self
+                    .program
+                    .module(module)
+                    .map(|module| module.name.clone())
+                    .unwrap_or_default();
                 return Err(StepError::Internal(format!(
-                    "Идентификатор функции {} не совпадает с {func_id} в модуле '{}'",
-                    function.id, vm_module.name
+                    "Идентификатор функции {} не совпадает с {func_id} в модуле '{name}'",
+                    meta.id
                 )));
             }
             (
-                function.register_count as usize,
-                function.slots.len(),
-                function.entry_pc,
-                function.params.clone(),
+                meta.register_count,
+                meta.slot_count,
+                meta.entry_pc,
+                meta.params.len(),
             )
         };
 
-        if args.len() > params.len() {
+        if args.len() > params_len {
             return Err(self.bsl_message_error("Слишком много фактических параметров"));
         }
-        let mut slots = vec![SlotStorage::Value(Value::undefined()); slot_count];
-        for (index, param) in params.iter().enumerate() {
-            let slot_index = param.slot as usize;
-            if slot_index >= slots.len() {
+        let mut frame = self.frame_pool.pop().unwrap_or_else(|| Frame {
+            module,
+            func_id,
+            pc: entry_pc,
+            regs: Vec::new(),
+            slots: Vec::new(),
+            this: None,
+            pending_exception: None,
+            caught_stack: Vec::new(),
+        });
+        frame.module = module;
+        frame.func_id = func_id;
+        frame.pc = entry_pc;
+        frame.this = this;
+        frame.pending_exception = None;
+        frame.caught_stack.clear();
+        frame.regs.clear();
+        frame.regs.resize(register_count, Value::undefined());
+        frame.slots.clear();
+        frame
+            .slots
+            .resize(slot_count, SlotStorage::Value(Value::undefined()));
+        for index in 0..params_len {
+            let param = self.func_meta[module as usize][func_id as usize].params[index];
+            let slot_index = param.slot;
+            if slot_index >= frame.slots.len() {
                 return Err(StepError::Internal(format!(
-                    "Некорректный слот параметра {}",
-                    param.slot
+                    "Некорректный слот параметра {slot_index}"
                 )));
             }
             let supplied = match args.get(index).copied() {
@@ -332,10 +443,10 @@ impl Vm {
                                 Ok(value) => value,
                                 Err(error) => return Err(self.runtime_step_error(error)),
                             };
-                            slots[slot_index] = SlotStorage::Value(value);
+                            frame.slots[slot_index] = SlotStorage::Value(value);
                         } else {
                             match arg.heap_obj() {
-                                Some(alias) => slots[slot_index] = SlotStorage::Alias(alias),
+                                Some(alias) => frame.slots[slot_index] = SlotStorage::Alias(alias),
                                 None => {
                                     return Err(StepError::Internal(
                                         "Некорректное значение ссылки".to_string(),
@@ -344,7 +455,7 @@ impl Vm {
                             }
                         }
                     } else {
-                        slots[slot_index] = SlotStorage::Value(arg);
+                        frame.slots[slot_index] = SlotStorage::Value(arg);
                     }
                 }
                 None => {
@@ -353,7 +464,7 @@ impl Vm {
                             Some(thunk_id) => self.eval_default_thunk(module, thunk_id)?,
                             None => Value::undefined(),
                         };
-                        slots[slot_index] = SlotStorage::Value(value);
+                        frame.slots[slot_index] = SlotStorage::Value(value);
                     } else {
                         return Err(self.bsl_message_error("Недостаточно фактических параметров"));
                     }
@@ -361,16 +472,7 @@ impl Vm {
             }
         }
 
-        self.frames.push(Frame {
-            module,
-            func_id,
-            pc: entry_pc,
-            regs: vec![Value::undefined(); register_count],
-            slots,
-            this,
-            pending_exception: None,
-            caught_stack: Vec::new(),
-        });
+        self.frames.push(frame);
 
         loop {
             let frame_index = self.frames.len() - 1;
@@ -382,7 +484,7 @@ impl Vm {
             let instruction = match self.fetch_instr(frame_module, frame_func, pc) {
                 Some(instruction) => instruction,
                 None => {
-                    self.frames.pop();
+                    self.recycle_top_frame();
                     return Err(StepError::Internal(format!(
                         "Инструкция по адресу {pc} вне диапазона функции {frame_func} модуля {frame_module}"
                     )));
@@ -391,7 +493,7 @@ impl Vm {
             match self.execute_step(frame_index, pc, instruction) {
                 Ok(StepOutcome::Continue) => {}
                 Ok(StepOutcome::Return(value)) => {
-                    self.frames.pop();
+                    self.recycle_top_frame();
                     return Ok(value);
                 }
                 Err(StepError::Bsl(mut throw)) => {
@@ -403,7 +505,7 @@ impl Vm {
                     }
                     let module_name = self.module_name(frame_module);
                     let function_name = self.function_name(frame_module, frame_func);
-                    self.frames.pop();
+                    self.recycle_top_frame();
                     throw.trace.push(TraceFrame {
                         module: module_name,
                         function: function_name,
@@ -412,10 +514,21 @@ impl Vm {
                     return Err(StepError::Bsl(throw));
                 }
                 Err(StepError::Internal(message)) => {
-                    self.frames.pop();
+                    self.recycle_top_frame();
                     return Err(StepError::Internal(message));
                 }
             }
+        }
+    }
+
+    fn recycle_top_frame(&mut self) {
+        if let Some(mut frame) = self.frames.pop() {
+            frame.regs.clear();
+            frame.slots.clear();
+            frame.caught_stack.clear();
+            frame.this = None;
+            frame.pending_exception = None;
+            self.frame_pool.push(frame);
         }
     }
 
@@ -428,20 +541,44 @@ impl Vm {
         let current_module = self.frames[frame_index].module;
         match instruction {
             BytecodeInstr::LoadConst { dest, const_index } => {
-                let constant = {
-                    let frame = &self.frames[frame_index];
-                    self.program
-                        .module(frame.module)
-                        .and_then(|module| module.bytecode.functions.get(frame.func_id as usize))
-                        .and_then(|function| function.constants.get(const_index as usize))
-                        .cloned()
+                let func_id = self.frames[frame_index].func_id;
+                let cached = self
+                    .constant_cache
+                    .get(current_module as usize)
+                    .and_then(|module| module.get(func_id as usize))
+                    .and_then(|function| function.get(const_index as usize))
+                    .copied()
+                    .flatten();
+                let value = match cached {
+                    Some(value) => value,
+                    None => {
+                        let constant = {
+                            let frame = &self.frames[frame_index];
+                            self.program
+                                .module(frame.module)
+                                .and_then(|module| {
+                                    module.bytecode.functions.get(frame.func_id as usize)
+                                })
+                                .and_then(|function| function.constants.get(const_index as usize))
+                                .cloned()
+                        };
+                        let Some(constant) = constant else {
+                            return Err(StepError::Internal(format!(
+                                "Константа {const_index} не найдена"
+                            )));
+                        };
+                        let value = self.decode_const(&constant)?;
+                        if let Some(slot) = self
+                            .constant_cache
+                            .get_mut(current_module as usize)
+                            .and_then(|module| module.get_mut(func_id as usize))
+                            .and_then(|function| function.get_mut(const_index as usize))
+                        {
+                            *slot = Some(value);
+                        }
+                        value
+                    }
                 };
-                let Some(constant) = constant else {
-                    return Err(StepError::Internal(format!(
-                        "Константа {const_index} не найдена"
-                    )));
-                };
-                let value = self.decode_const(&constant)?;
                 self.frames[frame_index].regs[dest as usize] = value;
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
@@ -579,7 +716,7 @@ impl Vm {
                 let value = self.runtime.alloc_callable(CallableValue::ModuleMethod {
                     module: current_module,
                     symbol,
-                    name,
+                    name: name.to_string(),
                 });
                 self.frames[frame_index].regs[dest as usize] = value;
                 self.advance(frame_index, pc);
@@ -588,7 +725,7 @@ impl Vm {
             BytecodeInstr::GlobalFunctionRef { dest, id, name } => {
                 let value = self.runtime.alloc_callable(CallableValue::Builtin {
                     id: id.0,
-                    name,
+                    name: name.to_string(),
                 });
                 self.frames[frame_index].regs[dest as usize] = value;
                 self.advance(frame_index, pc);
@@ -625,16 +762,22 @@ impl Vm {
                 self.ensure_module_ready(target_module)?;
                 let export_info = self.program.export(target_module, export).cloned();
                 let Some(export_info) = export_info else {
-                    return Err(self.runtime_step_error(RuntimeError::UnknownMember(name)));
+                    return Err(
+                        self.runtime_step_error(RuntimeError::UnknownMember(name.to_string()))
+                    );
                 };
                 if export_info.kind != VmExportKind::Var {
-                    return Err(self.runtime_step_error(RuntimeError::UnknownMember(name)));
+                    return Err(
+                        self.runtime_step_error(RuntimeError::UnknownMember(name.to_string()))
+                    );
                 }
                 let global_id = export_info
                     .target_symbol
                     .and_then(|symbol| self.global_for_symbol(target_module, symbol));
                 let Some(global_id) = global_id else {
-                    return Err(self.runtime_step_error(RuntimeError::UnknownMember(name)));
+                    return Err(
+                        self.runtime_step_error(RuntimeError::UnknownMember(name.to_string()))
+                    );
                 };
                 let value = match self
                     .read_global_storage(target_module, global_id as usize)
@@ -655,7 +798,7 @@ impl Vm {
                 let value = self.runtime.alloc_callable(CallableValue::ExportMethod {
                     module,
                     export: export.0,
-                    name,
+                    name: name.to_string(),
                 });
                 self.frames[frame_index].regs[dest as usize] = value;
                 self.advance(frame_index, pc);
@@ -722,12 +865,24 @@ impl Vm {
                 target,
                 args: arg_regs,
             } => {
-                let arg_values: Vec<Value> = {
+                let mut stack_args = [Value::undefined(); 8];
+                let mut heap_args: Vec<Value> = Vec::new();
+                let arg_values: &[Value] = if arg_regs.len() <= stack_args.len() {
                     let regs = &self.frames[frame_index].regs;
-                    arg_regs.iter().map(|reg| regs[*reg as usize]).collect()
+                    for (slot, reg) in stack_args.iter_mut().zip(arg_regs.iter()) {
+                        *slot = regs[*reg as usize];
+                    }
+                    &stack_args[..arg_regs.len()]
+                } else {
+                    heap_args.reserve(arg_regs.len());
+                    let regs = &self.frames[frame_index].regs;
+                    for reg in arg_regs.iter() {
+                        heap_args.push(regs[*reg as usize]);
+                    }
+                    &heap_args
                 };
                 match target {
-                    AirCallTarget::Method { symbol, name } => {
+                    BytecodeCallTarget::Method { symbol, name } => {
                         let Some(func_id) = self.program.function_for_symbol(current_module, symbol)
                         else {
                             return Err(
@@ -745,13 +900,20 @@ impl Vm {
                             self.frames[frame_index].regs[dest as usize] = value;
                         }
                     }
-                    AirCallTarget::Global { id: _, name } => {
-                        let value = self.call_global(frame_index, &name, &arg_values)?;
+                    BytecodeCallTarget::Global { id, name } => {
+                        let lower = self
+                            .global_lower_names
+                            .get(id.0 as usize)
+                            .and_then(Clone::clone);
+                        let value = match lower {
+                            Some(lower) => self.call_global_lower(frame_index, &lower, arg_values)?,
+                            None => self.call_global(frame_index, name.as_ref(), arg_values)?,
+                        };
                         if let Some(dest) = dest {
                             self.frames[frame_index].regs[dest as usize] = value;
                         }
                     }
-                    AirCallTarget::Imported {
+                    BytecodeCallTarget::Imported {
                         module: target_module,
                         export,
                         name,
@@ -773,9 +935,9 @@ impl Vm {
                             self.frames[frame_index].regs[dest as usize] = value;
                         }
                     }
-                    AirCallTarget::Dynamic(callee_reg) => {
+                    BytecodeCallTarget::Dynamic(callee_reg) => {
                         let callee = self.frames[frame_index].regs[callee_reg as usize];
-                        let value = self.invoke_dynamic_callee(frame_index, callee, &arg_values)?;
+                        let value = self.invoke_dynamic_callee(frame_index, callee, arg_values)?;
                         if let Some(dest) = dest {
                             self.frames[frame_index].regs[dest as usize] = value;
                         }
@@ -789,19 +951,33 @@ impl Vm {
                 type_ref,
                 args: arg_regs,
             } => {
-                let arg_values: Vec<Value> = {
+                let mut stack_args = [Value::undefined(); 8];
+                let mut heap_args: Vec<Value> = Vec::new();
+                let arg_values: &[Value] = if arg_regs.len() <= stack_args.len() {
                     let regs = &self.frames[frame_index].regs;
-                    arg_regs.iter().map(|reg| regs[*reg as usize]).collect()
+                    for (slot, reg) in stack_args.iter_mut().zip(arg_regs.iter()) {
+                        *slot = regs[*reg as usize];
+                    }
+                    &stack_args[..arg_regs.len()]
+                } else {
+                    heap_args.reserve(arg_regs.len());
+                    let regs = &self.frames[frame_index].regs;
+                    for reg in arg_regs.iter() {
+                        heap_args.push(regs[*reg as usize]);
+                    }
+                    &heap_args
                 };
-                let type_name = match type_ref {
-                    AirNewType::Resolved { id: _, name } => name,
-                    AirNewType::Unresolved { name } => name,
-                    AirNewType::Dynamic(reg) => {
-                        let type_value = self.frames[frame_index].regs[reg as usize];
-                        self.decode_type_name(type_value)?
+                let dynamic_name;
+                let type_name: &str = match &type_ref {
+                    BytecodeNewType::Resolved { id: _, name } => name.as_ref(),
+                    BytecodeNewType::Unresolved { name } => name.as_ref(),
+                    BytecodeNewType::Dynamic(reg) => {
+                        let type_value = self.frames[frame_index].regs[*reg as usize];
+                        dynamic_name = self.decode_type_name(type_value)?;
+                        &dynamic_name
                     }
                 };
-                let value = self.construct_new_object(&type_name, &arg_values)?;
+                let value = self.construct_new_object(type_name, arg_values)?;
                 self.frames[frame_index].regs[dest as usize] = value;
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
@@ -1100,12 +1276,33 @@ impl Vm {
             };
             match instruction {
                 BytecodeInstr::LoadConst { dest, const_index } => {
-                    let Some(constant) = constants.get(const_index as usize) else {
-                        return Err(StepError::Internal(format!(
-                            "Константа {const_index} не найдена в thunk {thunk_id}"
-                        )));
+                    let cached = self
+                        .constant_cache
+                        .get(module as usize)
+                        .and_then(|module| module.get(thunk_id as usize))
+                        .and_then(|function| function.get(const_index as usize))
+                        .copied()
+                        .flatten();
+                    let value = match cached {
+                        Some(value) => value,
+                        None => {
+                            let Some(constant) = constants.get(const_index as usize) else {
+                                return Err(StepError::Internal(format!(
+                                    "Константа {const_index} не найдена в thunk {thunk_id}"
+                                )));
+                            };
+                            let value = self.decode_const(constant)?;
+                            if let Some(slot) = self
+                                .constant_cache
+                                .get_mut(module as usize)
+                                .and_then(|module| module.get_mut(thunk_id as usize))
+                                .and_then(|function| function.get_mut(const_index as usize))
+                            {
+                                *slot = Some(value);
+                            }
+                            value
+                        }
                     };
-                    let value = self.decode_const(constant)?;
                     let Some(register) = regs.get_mut(dest as usize) else {
                         return Err(StepError::Internal(format!(
                             "Регистр {dest} вне диапазона thunk {thunk_id}"
@@ -1562,7 +1759,7 @@ impl Vm {
                 .alloc_script_instance(module, type_name, Some(vec![Value::undefined(); globals_len]));
         let root_start = self.transient_roots.len();
         self.transient_roots.push(instance);
-        let result = self.call_function_with_this(module, ctor, args.to_vec(), Some(instance));
+        let result = self.call_function_with_this(module, ctor, args, Some(instance));
         self.transient_roots.truncate(root_start);
         result?;
         Ok(instance)
@@ -1603,7 +1800,7 @@ impl Vm {
                 }
             }
         };
-        self.call_function_with_this(module, func_id, args.to_vec(), Some(instance))
+        self.call_function_with_this(module, func_id, args, Some(instance))
     }
 
     fn read_instance_global_raw(
@@ -1890,7 +2087,7 @@ impl Vm {
         self.transient_roots.push(string_arg);
         self.transient_roots.push(flag_arg);
         let call_result =
-            self.call_function_with_this(module, func_id, vec![string_arg, flag_arg], Some(instance));
+            self.call_function_with_this(module, func_id, &[string_arg, flag_arg], Some(instance));
         if let Err(error) = call_result {
             self.transient_roots.truncate(root_start);
             return Err(error);
@@ -1922,7 +2119,16 @@ impl Vm {
         args: &[Value],
     ) -> Result<Value, StepError> {
         let lower = name.to_lowercase();
-        match lower.as_str() {
+        self.call_global_lower(frame_index, &lower, args)
+    }
+
+    pub(crate) fn call_global_lower(
+        &mut self,
+        frame_index: usize,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, StepError> {
+        match name {
             "описаниеошибки" => {
                 let description = match self.current_error_value(frame_index) {
                     Some(value) => error_info::rich_description(&self.runtime.heap, value),
@@ -1950,7 +2156,7 @@ impl Vm {
                         return self.render_script_instance(arg);
                     }
                 }
-                self.runtime_call_builtin(name, args)
+                self.runtime_call_builtin_lower(name, args)
             }
             "подключитьсценарий" => self.call_connect_script(frame_index, name, args),
             "загрузитьсценарий" => self.call_load_script(frame_index, name, args),
@@ -1962,14 +2168,14 @@ impl Vm {
             "объединитьпути" => self.call_join_paths(name, args),
             "подробноепредставлениеошибки" | "краткоепредставлениеошибки" => {
                 self.expect_arg_count(name, args, 1)?;
-                self.runtime_call_builtin(name, args)
+                self.runtime_call_builtin_lower(name, args)
             }
             "вычислить" | "eval" => {
                 self.expect_arg_count(name, args, 1)?;
                 let source = self.eval_source_text(args[0], name)?;
                 self.eval_expression_text(frame_index, &source)
             }
-            _ => self.runtime_call_builtin(name, args),
+            _ => self.runtime_call_builtin_lower(name, args),
         }
     }
 
@@ -2271,7 +2477,7 @@ impl Vm {
                     } else {
                         Some(self.default_instance(module)?)
                     };
-                    self.call_function_with_this(module, func_id, args.to_vec(), inherited_this)
+                    self.call_function_with_this(module, func_id, args, inherited_this)
                 }
                 CallableValue::ExportMethod {
                     module,
@@ -2283,15 +2489,28 @@ impl Vm {
                         return Err(self.bsl_message_error(format!("Неизвестный экспорт: {name}")));
                     };
                     let target_this = self.default_instance(module)?;
-                    self.call_function_with_this(module, func_id, args.to_vec(), Some(target_this))
+                    self.call_function_with_this(module, func_id, args, Some(target_this))
                 }
-                CallableValue::Builtin { id: _, name } => self.call_global(frame_index, &name, args),
+                CallableValue::Builtin { id, name } => {
+                    let lower = self
+                        .global_lower_names
+                        .get(id as usize)
+                        .and_then(Clone::clone);
+                    match lower {
+                        Some(lower) => self.call_global_lower(frame_index, &lower, args),
+                        None => self.call_global(frame_index, &name, args),
+                    }
+                }
             },
         }
     }
 
-    fn runtime_call_builtin(&mut self, name: &str, args: &[Value]) -> Result<Value, StepError> {
-        match self.runtime.call_builtin(name, args) {
+    fn runtime_call_builtin_lower(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, StepError> {
+        match self.runtime.call_builtin_normalized(name, args) {
             Ok(value) => Ok(value),
             Err(error) => Err(self.runtime_step_error(error)),
         }
@@ -2356,7 +2575,7 @@ impl Vm {
                 args.len()
             )));
         }
-        self.runtime_call_builtin("ОбъединитьПути", args)
+        self.runtime_call_builtin_lower("объединитьпути", args)
     }
 
     fn call_current_script(
@@ -2476,6 +2695,32 @@ impl Vm {
             }
             let global_count = module.bytecode.globals.len();
             let new_id = self.program.push_dynamic_module(module);
+            let function_constants = self
+                .program
+                .module(new_id)
+                .map(|module| {
+                    module
+                        .bytecode
+                        .functions
+                        .iter()
+                        .map(|function| vec![None; function.constants.len()])
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.constant_cache.push(function_constants);
+            let function_meta = self
+                .program
+                .module(new_id)
+                .map(|module| {
+                    module
+                        .bytecode
+                        .functions
+                        .iter()
+                        .map(build_func_meta)
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.func_meta.push(function_meta);
             self.globals.push(vec![
                 SlotStorage::Value(Value::undefined());
                 global_count
@@ -2580,6 +2825,13 @@ impl Vm {
         for value in &self.transient_roots {
             roots.push(*value);
         }
+        for module_constants in &self.constant_cache {
+            for function_constants in module_constants {
+                for value in function_constants.iter().flatten() {
+                    roots.push(*value);
+                }
+            }
+        }
         roots
     }
 
@@ -2640,7 +2892,7 @@ fn remap_bytecode_module_ids(bytecode: &mut BytecodeModule, base: ModuleId) {
                     *module += base;
                 }
                 BytecodeInstr::Call {
-                    target: AirCallTarget::Imported { module, .. },
+                    target: BytecodeCallTarget::Imported { module, .. },
                     ..
                 } => {
                     *module += base;

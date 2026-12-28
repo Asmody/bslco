@@ -15,7 +15,7 @@ pub(crate) fn call_builtin(
     name: &str,
     args: &[Value],
 ) -> Option<Result<Value, RuntimeError>> {
-    let result = match name.to_lowercase().as_str() {
+    let result = match name {
         "окр" | "round" => round(rt, args, name),
         "log" => unary(rt, args, name, |value| {
             if value > 0.0 {

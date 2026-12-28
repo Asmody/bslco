@@ -50,7 +50,7 @@ pub(crate) fn call_builtin(
     name: &str,
     args: &[Value],
 ) -> Option<Result<Value, RuntimeError>> {
-    match name.to_lowercase().as_str() {
+    match name {
         "base64строка" | "base64string" => Some(base64_string_builtin(runtime, args)),
         "base64значение" | "base64value" => Some(base64_value_builtin(runtime, args)),
         "получитьдвоичныеданныеизстроки" | "getbinarydatafromstring" => {

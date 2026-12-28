@@ -65,7 +65,7 @@ fn link_lower_optimize_encode_end_to_end() {
     let p = main_bc.functions.iter().find(|f| f.name == "П").unwrap();
     assert!(p.ops.iter().any(|op| matches!(
         &op.instr,
-        BytecodeInstr::Call { target: AirCallTarget::Imported { name, .. }, .. } if name == "Один"
+        BytecodeInstr::Call { target: BytecodeCallTarget::Imported { name, .. }, .. } if name.as_ref() == "Один"
     )));
     assert!(
         p.params.iter().any(|param| param.default_thunk.is_some()),

@@ -7,8 +7,8 @@ pub mod validate;
 
 pub use air::*;
 pub use bytecode::{
-    encode_module, BytecodeFunction, BytecodeInstr, BytecodeModule, BytecodeOp,
-    BytecodeValidationError, ExceptionHandler, LineSpan, Pc, Reg,
+    encode_module, BytecodeCallTarget, BytecodeFunction, BytecodeInstr, BytecodeModule,
+    BytecodeNewType, BytecodeOp, BytecodeValidationError, ExceptionHandler, LineSpan, Pc, Reg,
 };
 pub use disasm::disassemble_module;
 pub use lower::{lower_module, lower_program, LowerResult, ProgramLowerResult};

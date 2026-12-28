@@ -1108,7 +1108,8 @@ pub(crate) fn request_member_get(
                     (key, value)
                 })
                 .collect();
-            let map_id = runtime.heap.alloc(HeapObject::Map(entries));
+            let state = crate::collections::build_map_state(&runtime.heap, entries)?;
+            let map_id = runtime.heap.alloc(HeapObject::Map(state));
             Value::obj(map_id)
         }
         _ => return Ok(None),
@@ -1269,7 +1270,8 @@ pub(crate) fn response_member_get(
                     (key, value)
                 })
                 .collect();
-            let map_id = runtime.heap.alloc(HeapObject::Map(entries));
+            let state = crate::collections::build_map_state(&runtime.heap, entries)?;
+            let map_id = runtime.heap.alloc(HeapObject::Map(state));
             Value::obj(map_id)
         }
         _ => return Ok(None),

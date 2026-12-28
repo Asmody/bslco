@@ -251,8 +251,17 @@ def build_markdown(rows, iters, oscript_arg, bslco_arg, build_total_ms, out_arg)
         else:
             slower.append(entry)
     rows_by_id = {row["id"]: row for row in rows}
-    io_row = rows_by_id.get("io")
     collections_row = rows_by_id.get("collections")
+
+    def slowest(engine_key):
+        candidates = [
+            (row[engine_key] / row["OneScript"], row["id"])
+            for row in rows
+            if row["OneScript"]
+        ]
+        if not candidates:
+            return None
+        return max(candidates)
 
     lines.append("## Примечания")
     lines.append("")
@@ -260,27 +269,27 @@ def build_markdown(rows, iters, oscript_arg, bslco_arg, build_total_ms, out_arg)
         f"- AOT быстрее OneScript: {', '.join(faster) or '—'}; на паритете: "
         f"{', '.join(parity) or '—'}; AOT медленнее OneScript: {', '.join(slower) or '—'}."
     )
+    aot_vs_os_phrase = (
+        "AOT быстрее OneScript"
+        if total_aot < total_os
+        else "AOT медленнее OneScript"
+    )
+    vm_vs_os_phrase = (
+        "VM быстрее OneScript" if total_vm < total_os else "VM медленнее OneScript"
+    )
     lines.append(
         f"- По сумме медиан: AOT/VM = {format_ratio(total_aot, total_vm)} "
         f"(AOT быстрее bslco VM: ускорение {speedup:.2f}x, время AOT меньше на {reduction:.1f}%), "
-        f"VM/OneScript = {format_ratio(total_vm, total_os)}, "
-        f"AOT/OneScript = {format_ratio(total_aot, total_os)} (AOT в целом медленнее OneScript)."
+        f"VM/OneScript = {format_ratio(total_vm, total_os)} ({vm_vs_os_phrase}), "
+        f"AOT/OneScript = {format_ratio(total_aot, total_os)} ({aot_vs_os_phrase})."
     )
-    if io_row is not None:
+    worst_vm = slowest("bslco VM")
+    worst_aot = slowest("bslco AOT")
+    if worst_vm is not None and worst_aot is not None:
         lines.append(
-            f"- `io` на паритете {format_ratio(io_row['bslco AOT'], io_row['bslco VM'])} "
-            "только между bslco VM и AOT "
-            f"(VM/OneScript = {format_ratio(io_row['bslco VM'], io_row['OneScript'])}, "
-            f"AOT/OneScript = {format_ratio(io_row['bslco AOT'], io_row['OneScript'])} "
-            "— оба медленнее OneScript)."
-        )
-    if collections_row is not None:
-        lines.append(
-            f"- `collections` медленнее OneScript в "
-            f"{format_ratio(collections_row['bslco VM'], collections_row['OneScript'])} (VM) "
-            f"и {format_ratio(collections_row['bslco AOT'], collections_row['OneScript'])} (AOT); "
-            "`collections` и `io` ограничены runtime bslco: `collections` — линейный "
-            "`Соответствие.Получить`, `io` — паритет VM/AOT."
+            f"- Наибольшее отношение к OneScript: у VM — `{worst_vm[1]}` "
+            f"({worst_vm[0]:.2f}x), у AOT — `{worst_aot[1]}` ({worst_aot[0]:.2f}x); "
+            "значение меньше 1 означает, что bslco быстрее OneScript."
         )
     collections_note = (
         f"`collections` — 50k, {format_value(collections_row['OneScript'])} мс OneScript"
@@ -292,14 +301,11 @@ def build_markdown(rows, iters, oscript_arg, bslco_arg, build_total_ms, out_arg)
         "100–5000 мс: `loops` 5M→11M, `calls` 200k→1M, `decimal` 200k→1M, `strings` 200k→500k, "
         f"`io` 2k→20k (итоговые константы — в `benchmarks/*.os`; {collections_note})."
     )
-    lines.append(
-        "- Соответствие DoD спецификации §7.4 («AOT показывает измеримый выигрыш над референсной "
-        "стековой ВМ на compute-бенчмарках») выполнено частично: AOT измеримо быстрее bslco VM "
-        f"по сумме медиан ({format_ratio(total_aot, total_vm)}), но медленнее OneScript в целом "
-        f"({format_ratio(total_aot, total_os)}). План M5 переформулировал критерий приёмки как "
-        "«AOT измеримо быстрее VM на compute-наборе»; это принятое отклонение M5, оптимизация "
-        "runtime/`Соответствие`/`io` — пост-v1 работа."
-    )
+    if total_aot < total_vm and total_aot < total_os:
+        lines.append(
+            "- AOT-режим измеримо быстрее bslco VM и OneScript по сумме медиан; "
+            "стоимость AOT-сборки в замерах не учитывается (см. суммарное время `bslco build`)."
+        )
     lines.append("")
     return "\n".join(lines)
 

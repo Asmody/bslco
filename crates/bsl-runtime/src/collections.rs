@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use crate::decimal::Decimal;
 use crate::error::RuntimeError;
 use crate::heap::{
-    DateQualifiersState, Heap, HeapObject, NumberQualifiersState, StringQualifiersState,
+    DateQualifiersState, Heap, HeapObject, MapState, NumberQualifiersState, StringQualifiersState,
     TypeDescriptionState, ValueListItemState, ValueListState,
 };
 use crate::ops::{
@@ -517,26 +517,200 @@ pub(crate) fn call_fixed_structure_method(
     }
 }
 
-fn map_entries<'a>(
-    heap: &'a Heap,
-    id: ObjId,
-) -> Result<&'a Vec<(Value, Value)>, RuntimeError> {
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+fn hash_bytes(state: &mut u64, bytes: &[u8]) {
+    for byte in bytes {
+        *state ^= u64::from(*byte);
+        *state = state.wrapping_mul(FNV_PRIME);
+    }
+}
+
+fn hash_u64(state: &mut u64, value: u64) {
+    hash_bytes(state, &value.to_le_bytes());
+}
+
+/// Computes a hash consistent with BSL value equality (`values_equal`).
+///
+/// Equal values always produce equal hashes: integers and integral decimals
+/// share the integer hash, string/type/enum comparisons fold case-insensitively,
+/// and other objects hash by identity.
+pub(crate) fn map_key_hash(heap: &Heap, key: Value) -> Result<u64, RuntimeError> {
+    let mut hash = FNV_OFFSET;
+    match key.tag() {
+        ValueTag::Undefined => hash_bytes(&mut hash, &[1]),
+        ValueTag::Null => hash_bytes(&mut hash, &[2]),
+        ValueTag::Omitted => hash_bytes(&mut hash, &[3]),
+        ValueTag::EmptyDate => hash_bytes(&mut hash, &[4]),
+        ValueTag::Bool => {
+            hash_bytes(&mut hash, &[5]);
+            hash_bytes(&mut hash, &[u8::from(key.as_bool().unwrap_or(false))]);
+        }
+        ValueTag::Int => {
+            hash_bytes(&mut hash, &[6]);
+            hash_u64(&mut hash, key.as_int().unwrap_or(0) as u64);
+        }
+        ValueTag::Decimal => {
+            let decimal = decimal_from_value(heap, key)?;
+            let (mantissa, scale) = decimal.normalized_parts();
+            if scale == 0 && mantissa >= i128::from(i64::MIN) && mantissa <= i128::from(i64::MAX) {
+                hash_bytes(&mut hash, &[6]);
+                hash_u64(&mut hash, mantissa as i64 as u64);
+            } else {
+                hash_bytes(&mut hash, &[7]);
+                hash_bytes(&mut hash, &mantissa.to_le_bytes());
+                hash_bytes(&mut hash, &[scale]);
+            }
+        }
+        ValueTag::Str => {
+            let units = crate::ops::string_units(heap, key)?;
+            hash_bytes(&mut hash, &[8]);
+            hash_u64(&mut hash, units.len() as u64);
+            for unit in units {
+                hash_bytes(&mut hash, &unit.to_le_bytes());
+            }
+        }
+        ValueTag::Date => {
+            hash_bytes(&mut hash, &[9]);
+            hash_u64(&mut hash, key.as_date_ticks().unwrap_or(0) as u64);
+        }
+        ValueTag::Obj => {
+            let id = key.as_obj().ok_or(RuntimeError::InvalidHandle)?;
+            match heap.get(id)? {
+                HeapObject::Type { name } => {
+                    hash_bytes(&mut hash, &[10]);
+                    let canonical = canonical_type_name(name).to_lowercase();
+                    hash_bytes(&mut hash, canonical.as_bytes());
+                }
+                HeapObject::Uuid { bytes } => {
+                    hash_bytes(&mut hash, &[11]);
+                    hash_bytes(&mut hash, bytes);
+                }
+                HeapObject::BinaryData(state) => {
+                    hash_bytes(&mut hash, &[12]);
+                    hash_u64(&mut hash, state.data.len() as u64);
+                    hash_bytes(&mut hash, &state.data);
+                }
+                HeapObject::EnumValue {
+                    enum_name,
+                    value_name,
+                } => {
+                    hash_bytes(&mut hash, &[13]);
+                    let enum_lower = enum_name.to_lowercase();
+                    let value_lower = value_name.to_lowercase();
+                    hash_bytes(&mut hash, enum_lower.as_bytes());
+                    hash_bytes(&mut hash, &[0]);
+                    hash_bytes(&mut hash, value_lower.as_bytes());
+                }
+                _ => {
+                    hash_bytes(&mut hash, &[14]);
+                    hash_u64(&mut hash, u64::from(id.index));
+                    hash_u64(&mut hash, u64::from(id.generation));
+                }
+            }
+        }
+        ValueTag::Ref => {
+            let id = key.heap_obj().ok_or(RuntimeError::InvalidHandle)?;
+            hash_bytes(&mut hash, &[14]);
+            hash_u64(&mut hash, u64::from(id.index));
+            hash_u64(&mut hash, u64::from(id.generation));
+        }
+    }
+    Ok(hash)
+}
+
+/// Builds an indexed mutable map from entries, preserving insertion order
+/// (and collapsing duplicate equal keys like repeated `Вставить`).
+pub(crate) fn build_map_state(
+    heap: &Heap,
+    entries: Vec<(Value, Value)>,
+) -> Result<MapState, RuntimeError> {
+    let mut state = MapState::new();
+    state.entries.reserve(entries.len());
+    state.next.reserve(entries.len());
+    state.buckets.reserve(entries.len());
+    for (key, value) in entries {
+        let hash = map_key_hash(heap, key)?;
+        let mut existing = None;
+        let mut cursor = state.buckets.get(&hash).copied();
+        while let Some(index) = cursor {
+            if values_equal(heap, state.entries[index].0, key)? {
+                existing = Some(index);
+                break;
+            }
+            cursor = state.next[index];
+        }
+        match existing {
+            Some(index) => state.entries[index].1 = value,
+            None => {
+                let index = state.entries.len();
+                state.entries.push((key, value));
+                let previous = state.buckets.insert(hash, index);
+                state.next.push(previous);
+            }
+        }
+    }
+    Ok(state)
+}
+
+fn map_entries<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a [(Value, Value)], RuntimeError> {
     match heap.get(id)? {
-        HeapObject::Map(entries) | HeapObject::FixedMap(entries) => Ok(entries),
+        HeapObject::Map(state) => Ok(&state.entries),
+        HeapObject::FixedMap(entries) => Ok(entries),
         _ => Err(RuntimeError::InvalidOperand(
             "Ожидалось соответствие".to_string(),
         )),
     }
 }
 
-fn map_position(heap: &Heap, id: ObjId, key: Value) -> Result<Option<usize>, RuntimeError> {
-    let entries = map_entries(heap, id)?;
-    for (position, (existing, _)) in entries.iter().enumerate() {
-        if values_equal(heap, *existing, key)? {
-            return Ok(Some(position));
+fn map_position_with_hash(
+    heap: &Heap,
+    id: ObjId,
+    key: Value,
+    hash: u64,
+) -> Result<Option<usize>, RuntimeError> {
+    match heap.get(id)? {
+        HeapObject::Map(state) if state.indexed => {
+            let mut cursor = state.buckets.get(&hash).copied();
+            while let Some(index) = cursor {
+                if values_equal(heap, state.entries[index].0, key)? {
+                    return Ok(Some(index));
+                }
+                cursor = state.next[index];
+            }
+            Ok(None)
         }
+        HeapObject::Map(state) => {
+            for (position, (existing, _)) in state.entries.iter().enumerate() {
+                if values_equal(heap, *existing, key)? {
+                    return Ok(Some(position));
+                }
+            }
+            Ok(None)
+        }
+        HeapObject::FixedMap(entries) => {
+            for (position, (existing, _)) in entries.iter().enumerate() {
+                if values_equal(heap, *existing, key)? {
+                    return Ok(Some(position));
+                }
+            }
+            Ok(None)
+        }
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидалось соответствие".to_string(),
+        )),
     }
-    Ok(None)
+}
+
+fn map_position(
+    heap: &Heap,
+    id: ObjId,
+    key: Value,
+) -> Result<(Option<usize>, u64), RuntimeError> {
+    let hash = map_key_hash(heap, key)?;
+    let position = map_position_with_hash(heap, id, key, hash)?;
+    Ok((position, hash))
 }
 
 pub(crate) fn map_find(
@@ -544,7 +718,7 @@ pub(crate) fn map_find(
     id: ObjId,
     key: Value,
 ) -> Result<Option<Value>, RuntimeError> {
-    match map_position(heap, id, key)? {
+    match map_position(heap, id, key)?.0 {
         Some(position) => {
             let entries = map_entries(heap, id)?;
             Ok(Some(entries[position].1))
@@ -564,18 +738,57 @@ pub(crate) fn fixed_map_index_get(
     }
 }
 
+fn rebuild_map_index(heap: &mut Heap, id: ObjId) -> Result<(), RuntimeError> {
+    let hashes = {
+        match heap.get(id)? {
+            HeapObject::Map(state) => {
+                if !state.indexed {
+                    return Ok(());
+                }
+                let mut hashes = Vec::with_capacity(state.entries.len());
+                for (key, _) in &state.entries {
+                    hashes.push(map_key_hash(heap, *key)?);
+                }
+                hashes
+            }
+            _ => return Ok(()),
+        }
+    };
+    match heap.get_mut(id)? {
+        HeapObject::Map(state) => {
+            state.buckets.clear();
+            state.next.clear();
+            state.buckets.reserve(hashes.len());
+            state.next.reserve(hashes.len());
+            for (index, hash) in hashes.into_iter().enumerate() {
+                let previous = state.buckets.insert(hash, index);
+                state.next.push(previous);
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn map_set(
     heap: &mut Heap,
     id: ObjId,
     key: Value,
     value: Value,
 ) -> Result<(), RuntimeError> {
-    let position = map_position(heap, id, key)?;
+    let (position, hash) = map_position(heap, id, key)?;
     match heap.get_mut(id)? {
-        HeapObject::Map(entries) => {
+        HeapObject::Map(state) => {
             match position {
-                Some(position) => entries[position].1 = value,
-                None => entries.push((key, value)),
+                Some(position) => state.entries[position].1 = value,
+                None => {
+                    let index = state.entries.len();
+                    state.entries.push((key, value));
+                    if state.indexed {
+                        let previous = state.buckets.insert(hash, index);
+                        state.next.push(previous);
+                    }
+                }
             }
             Ok(())
         }
@@ -608,17 +821,21 @@ pub(crate) fn call_map_method(
         "удалить" => {
             expect_args(name, args, 1)?;
             let key = runtime.deref_value(args[0])?;
-            let position = map_position(&runtime.heap, map_id, key)?;
-            let entries = match runtime.heap.get_mut(map_id)? {
-                HeapObject::Map(entries) => entries,
-                _ => {
-                    return Err(RuntimeError::InvalidOperand(
-                        "Ожидалось соответствие".to_string(),
-                    ))
-                }
-            };
+            let position = map_position(&runtime.heap, map_id, key)?.0;
             if let Some(position) = position {
-                entries.remove(position);
+                match runtime.heap.get_mut(map_id)? {
+                    HeapObject::Map(state) => {
+                        state.entries.remove(position);
+                        state.buckets.clear();
+                        state.next.clear();
+                    }
+                    _ => {
+                        return Err(RuntimeError::InvalidOperand(
+                            "Ожидалось соответствие".to_string(),
+                        ))
+                    }
+                }
+                rebuild_map_index(&mut runtime.heap, map_id)?;
             }
             Ok(Value::undefined())
         }
@@ -629,15 +846,17 @@ pub(crate) fn call_map_method(
         }
         "очистить" => {
             expect_args(name, args, 0)?;
-            let entries = match runtime.heap.get_mut(map_id)? {
-                HeapObject::Map(entries) => entries,
+            let state = match runtime.heap.get_mut(map_id)? {
+                HeapObject::Map(state) => state,
                 _ => {
                     return Err(RuntimeError::InvalidOperand(
                         "Ожидалось соответствие".to_string(),
                     ))
                 }
             };
-            entries.clear();
+            state.entries.clear();
+            state.buckets.clear();
+            state.next.clear();
             Ok(Value::undefined())
         }
         _ => Err(RuntimeError::UnknownMethod(name.to_string())),
