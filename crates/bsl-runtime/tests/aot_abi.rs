@@ -2369,3 +2369,37 @@ fn located_raise_creates_error_info_rich_descriptions_and_cause_semantics() {
     bsl_frame_pop(rt);
     free_rt(rt);
 }
+
+#[test]
+fn aot_const_caches_validate_reused_buffer_contents() {
+    let rt = new_rt(0);
+
+    let mut raw = b"\"aaa\"".to_vec();
+    let mut out = Value::undefined();
+    assert_eq!(
+        bsl_const_string(rt, raw.as_ptr(), raw.len() as u32, &mut out),
+        STATUS_OK
+    );
+    assert_eq!(text(rt, out), "aaa");
+    raw.copy_from_slice(b"\"bbb\"");
+    assert_eq!(
+        bsl_const_string(rt, raw.as_ptr(), raw.len() as u32, &mut out),
+        STATUS_OK
+    );
+    assert_eq!(text(rt, out), "bbb");
+
+    let mut number = b"100".to_vec();
+    assert_eq!(
+        bsl_const_number(rt, number.as_ptr(), number.len() as u32, &mut out),
+        STATUS_OK
+    );
+    assert_eq!(out.as_int(), Some(100));
+    number.copy_from_slice(b"200");
+    assert_eq!(
+        bsl_const_number(rt, number.as_ptr(), number.len() as u32, &mut out),
+        STATUS_OK
+    );
+    assert_eq!(out.as_int(), Some(200));
+
+    free_rt(rt);
+}

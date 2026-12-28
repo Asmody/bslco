@@ -35,7 +35,17 @@ pub(crate) fn is_memory_stream_method(name: &str) -> bool {
 }
 
 pub(crate) fn is_data_writer_method(name: &str) -> bool {
-    matches!(crate::ops::lower_name(name).as_str(), "записать" | "write")
+    matches!(
+        crate::ops::lower_name(name).as_str(),
+        "записать"
+            | "write"
+            | "записатьсимволы"
+            | "writechars"
+            | "записатьстроку"
+            | "writeline"
+            | "закрыть"
+            | "close"
+    )
 }
 
 pub(crate) fn is_binary_data_method(name: &str) -> bool {
@@ -535,6 +545,31 @@ pub(crate) fn call_memory_stream_method(
     }
 }
 
+fn data_writer_text_encoding(
+    runtime: &Runtime,
+    default_encoding: Option<&str>,
+    argument: Option<Value>,
+) -> Result<TextEncoding, RuntimeError> {
+    if let Some(value) = argument {
+        if !matches!(
+            value.tag(),
+            ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+        ) {
+            let parsed = optional_text_encoding(runtime, Some(value))?;
+            return parsed.ok_or_else(|| {
+                RuntimeError::Bsl("Недопустимая кодировка текста".to_string())
+            });
+        }
+    }
+    match default_encoding {
+        None | Some("UTF-8") | Some("UTF8NoBOM") => Ok(TextEncoding::Utf8NoBom),
+        Some("ANSI") | Some("windows-1251") => Ok(TextEncoding::Ansi),
+        Some(other) => Err(RuntimeError::Bsl(format!(
+            "Недопустимая кодировка текста: {other}"
+        ))),
+    }
+}
+
 pub(crate) fn call_data_writer_method(
     runtime: &mut Runtime,
     id: ObjId,
@@ -548,6 +583,49 @@ pub(crate) fn call_data_writer_method(
             expect_exact_arg_count(name, &args, 1)?;
             let data = binary_data_slice(runtime, args[0])?;
             write_bytes(&state.stream, data)?;
+            Ok(Value::undefined())
+        }
+        "записатьсимволы" | "writechars" => {
+            expect_arg_range(name, &args, 1, 2)?;
+            let text = string_value(runtime, args[0])?;
+            let encoding = data_writer_text_encoding(
+                runtime,
+                state.encoding.as_deref(),
+                args.get(1).copied(),
+            )?;
+            let bytes = filesystem::encode_text(&text, encoding);
+            write_bytes(&state.stream, &bytes)?;
+            Ok(Value::undefined())
+        }
+        "записатьстроку" | "writeline" => {
+            expect_arg_range(name, &args, 1, 3)?;
+            let text = string_value(runtime, args[0])?;
+            let encoding = data_writer_text_encoding(
+                runtime,
+                state.encoding.as_deref(),
+                args.get(1).copied(),
+            )?;
+            let splitter = match args.get(2).copied() {
+                None => "\r\n".to_string(),
+                Some(value)
+                    if matches!(
+                        value.tag(),
+                        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+                    ) =>
+                {
+                    "\r\n".to_string()
+                }
+                Some(value) => string_value(runtime, value)?,
+            };
+            let mut bytes = filesystem::encode_text(&text, encoding);
+            bytes.extend_from_slice(&filesystem::encode_text(&splitter, encoding));
+            write_bytes(&state.stream, &bytes)?;
+            Ok(Value::undefined())
+        }
+        "закрыть" | "close" => {
+            expect_exact_arg_count(name, &args, 0)?;
+            // The writer uses the shared underlying stream directly and leaves
+            // it open; closing is idempotent and preserves the stream position.
             Ok(Value::undefined())
         }
         _ => Err(RuntimeError::UnknownMethod(name.to_string())),

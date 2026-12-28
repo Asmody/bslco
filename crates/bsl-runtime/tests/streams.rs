@@ -480,3 +480,68 @@ fn stream_constructors_and_methods_validate_arguments() {
         "Ожидался тип 0 аргументов, получен 1"
     );
 }
+
+#[test]
+fn data_writer_text_methods_honor_default_and_override_encoding() {
+    let mut rt = Runtime::new();
+    rt.install_standard_globals();
+
+    let stream = rt.new_object("ПотокВПамяти", &[]).unwrap();
+    let writer = rt
+        .new_object("ЗаписьДанных", &[stream])
+        .expect("ЗаписьДанных default");
+    let text = s(&mut rt, "Hello");
+    rt.call_method(writer, "ЗаписатьСимволы", &[text]).unwrap();
+    let line = s(&mut rt, "Мир");
+    rt.call_method(writer, "ЗаписатьСтроку", &[line]).unwrap();
+    let state = match rt.heap.get(stream.as_obj().unwrap()).unwrap() {
+        HeapObject::MemoryStream(state) => state.clone(),
+        other => panic!("expected MemoryStream, got {other:?}"),
+    };
+    let mut expected = b"Hello".to_vec();
+    expected.extend_from_slice("Мир".as_bytes());
+    expected.extend_from_slice(b"\r\n");
+    assert_eq!(&state.inner.borrow().data, &expected);
+
+    let cp_stream = rt.new_object("ПотокВПамяти", &[]).unwrap();
+    let cp_encoding = s(&mut rt, "windows-1251");
+    let cp_writer = rt
+        .new_object("ЗаписьДанных", &[cp_stream, cp_encoding])
+        .expect("ЗаписьДанных cp1251");
+    let russian = s(&mut rt, "Привет");
+    rt.call_method(cp_writer, "ЗаписатьСимволы", &[russian])
+        .unwrap();
+    let cp_state = match rt.heap.get(cp_stream.as_obj().unwrap()).unwrap() {
+        HeapObject::MemoryStream(state) => state.clone(),
+        other => panic!("expected MemoryStream, got {other:?}"),
+    };
+    assert_eq!(
+        &cp_state.inner.borrow().data,
+        &[0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2]
+    );
+
+    // Explicit method encoding overrides the writer default; custom splitter is honored.
+    let utf8 = s(&mut rt, "UTF-8");
+    let newline = s(&mut rt, "\n");
+    let line = s(&mut rt, "ok");
+    rt.call_method(cp_writer, "ЗаписатьСтроку", &[line, utf8, newline])
+        .unwrap();
+    let bytes = cp_state.inner.borrow().data.clone();
+    assert!(bytes.ends_with(b"ok\n"));
+
+    let invalid = s(&mut rt, "unknown-encoding");
+    let line = s(&mut rt, "x");
+    let error = rt
+        .call_method(cp_writer, "ЗаписатьСимволы", &[line, invalid])
+        .expect_err("invalid encoding must fail");
+    assert!(error.to_string().contains("Недопустимая кодировка"));
+    let bad_line = Value::int(1);
+    assert!(rt.call_method(cp_writer, "ЗаписатьСтроку", &[bad_line]).is_err());
+    rt.call_method(writer, "Закрыть", &[]).unwrap();
+    rt.call_method(writer, "Закрыть", &[]).unwrap();
+    assert_eq!(
+        rt.call_method(stream, "Размер", &[]).unwrap().as_int(),
+        Some(expected.len() as i64),
+        "closing DataWriter leaves the shared stream open"
+    );
+}

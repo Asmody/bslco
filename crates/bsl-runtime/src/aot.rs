@@ -95,14 +95,14 @@ pub struct AotRuntime {
     pub safepoints: u64,
     /// Decoded string literals keyed by their emitted static buffer address
     /// and byte length; cached values are GC roots.
-    const_strings: HashMap<(usize, u32), Value>,
+    const_strings: HashMap<(usize, u32), ConstCacheEntry>,
     /// Decoded numeric literals (both inline `Int` and heap `Decimal`) keyed
     /// by their emitted static buffer address and byte length; cached values
     /// are GC roots.
-    const_decimals: HashMap<(usize, u32), Value>,
+    const_decimals: HashMap<(usize, u32), ConstCacheEntry>,
     /// Decoded date literals keyed by their emitted static buffer address and
     /// byte length.
-    const_dates: HashMap<(usize, u32), Value>,
+    const_dates: HashMap<(usize, u32), ConstCacheEntry>,
     /// Lowercased builtin names keyed by their emitted static buffer address
     /// and byte length, avoiding per-call allocations in AOT builtin calls.
     builtin_names: HashMap<(usize, u32), BuiltinCallInfo>,
@@ -110,8 +110,41 @@ pub struct AotRuntime {
 
 #[derive(Clone)]
 struct BuiltinCallInfo {
+    hash: u64,
     lower: Rc<str>,
     id: Option<crate::builtins::BuiltinId>,
+}
+
+#[derive(Clone, Copy)]
+struct ConstCacheEntry {
+    hash: u64,
+    value: Value,
+}
+
+fn bytes_hash(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64 ^ (bytes.len() as u64);
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in &mut chunks {
+        let mut word = [0u8; 8];
+        word.copy_from_slice(chunk);
+        hash ^= u64::from_le_bytes(word);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    for &byte in chunks.remainder() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn raw_bytes<'a>(ptr: *const u8, len: u32) -> Result<&'a [u8], String> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if ptr.is_null() {
+        return Err("Нулевой указатель строки".to_string());
+    }
+    Ok(unsafe { std::slice::from_raw_parts(ptr, len as usize) })
 }
 
 enum EnsureAction {
@@ -318,9 +351,9 @@ impl AotRuntime {
             roots.push(value);
         }
         roots.extend_from_slice(&self.test_roots);
-        roots.extend(self.const_strings.values().copied());
-        roots.extend(self.const_decimals.values().copied());
-        roots.extend(self.const_dates.values().copied());
+        roots.extend(self.const_strings.values().map(|entry| entry.value));
+        roots.extend(self.const_decimals.values().map(|entry| entry.value));
+        roots.extend(self.const_dates.values().map(|entry| entry.value));
         roots.extend(self.runtime.named_global_roots());
         roots.extend(self.runtime.host_roots());
         roots.extend(self.runtime.type_cache_roots());
@@ -1149,19 +1182,28 @@ pub extern "C-unwind" fn bsl_const_string(
         if out.is_null() {
             return aot.fail_internal("Нулевой указатель out в bsl_const_string");
         }
-        let key = (raw_ptr as usize, raw_len);
-        if let Some(value) = aot.const_strings.get(&key) {
-            write_value(out, *value);
-            return STATUS_OK;
-        }
-        let raw = match read_utf8(raw_ptr, raw_len) {
-            Ok(raw) => raw,
+        let bytes = match raw_bytes(raw_ptr, raw_len) {
+            Ok(bytes) => bytes,
             Err(message) => return aot.fail_internal(message),
         };
-        match crate::decode_string_literal(&raw) {
+        let hash = bytes_hash(bytes);
+        let key = (raw_ptr as usize, raw_len);
+        if let Some(entry) = aot.const_strings.get(&key) {
+            if entry.hash == hash {
+                write_value(out, entry.value);
+                return STATUS_OK;
+            }
+        }
+        let raw = match std::str::from_utf8(bytes) {
+            Ok(raw) => raw,
+            Err(error) => {
+                return aot.fail_internal(format!("Некорректная UTF-8 строка: {error}"))
+            }
+        };
+        match crate::decode_string_literal(raw) {
             Ok(text) => {
                 let value = aot.runtime.alloc_string(&text);
-                aot.const_strings.insert(key, value);
+                aot.const_strings.insert(key, ConstCacheEntry { hash, value });
                 write_value(out, value);
                 STATUS_OK
             }
@@ -1182,25 +1224,34 @@ pub extern "C-unwind" fn bsl_const_number(
         if out.is_null() {
             return aot.fail_internal("Нулевой указатель out в bsl_const_number");
         }
-        let raw = match borrow_utf8(raw_ptr, raw_len) {
-            Ok(raw) => raw,
+        let bytes = match raw_bytes(raw_ptr, raw_len) {
+            Ok(bytes) => bytes,
             Err(message) => return aot.fail_internal(message),
         };
+        let hash = bytes_hash(bytes);
         let key = (raw_ptr as usize, raw_len);
-        if let Some(value) = aot.const_decimals.get(&key) {
-            write_value(out, *value);
-            return STATUS_OK;
+        if let Some(entry) = aot.const_decimals.get(&key) {
+            if entry.hash == hash {
+                write_value(out, entry.value);
+                return STATUS_OK;
+            }
         }
+        let raw = match std::str::from_utf8(bytes) {
+            Ok(raw) => raw,
+            Err(error) => {
+                return aot.fail_internal(format!("Некорректная UTF-8 строка: {error}"))
+            }
+        };
         match parse_number_literal(raw) {
             Ok(NumberLiteral::Int(value)) => {
                 let value = Value::int(value);
-                aot.const_decimals.insert(key, value);
+                aot.const_decimals.insert(key, ConstCacheEntry { hash, value });
                 write_value(out, value);
                 STATUS_OK
             }
             Ok(NumberLiteral::Decimal(decimal)) => {
                 let value = aot.runtime.alloc_decimal(decimal);
-                aot.const_decimals.insert(key, value);
+                aot.const_decimals.insert(key, ConstCacheEntry { hash, value });
                 write_value(out, value);
                 STATUS_OK
             }
@@ -1221,25 +1272,34 @@ pub extern "C-unwind" fn bsl_const_date(
         if out.is_null() {
             return aot.fail_internal("Нулевой указатель out в bsl_const_date");
         }
-        let key = (raw_ptr as usize, raw_len);
-        if let Some(value) = aot.const_dates.get(&key) {
-            write_value(out, *value);
-            return STATUS_OK;
-        }
-        let raw = match borrow_utf8(raw_ptr, raw_len) {
-            Ok(raw) => raw,
+        let bytes = match raw_bytes(raw_ptr, raw_len) {
+            Ok(bytes) => bytes,
             Err(message) => return aot.fail_internal(message),
+        };
+        let hash = bytes_hash(bytes);
+        let key = (raw_ptr as usize, raw_len);
+        if let Some(entry) = aot.const_dates.get(&key) {
+            if entry.hash == hash {
+                write_value(out, entry.value);
+                return STATUS_OK;
+            }
+        }
+        let raw = match std::str::from_utf8(bytes) {
+            Ok(raw) => raw,
+            Err(error) => {
+                return aot.fail_internal(format!("Некорректная UTF-8 строка: {error}"))
+            }
         };
         match parse_date_literal(raw) {
             Ok(DateLiteral::Empty) => {
                 let value = Value::empty_date();
-                aot.const_dates.insert(key, value);
+                aot.const_dates.insert(key, ConstCacheEntry { hash, value });
                 write_value(out, value);
                 STATUS_OK
             }
             Ok(DateLiteral::Date(seconds)) => {
                 let value = Value::date(seconds);
-                aot.const_dates.insert(key, value);
+                aot.const_dates.insert(key, ConstCacheEntry { hash, value });
                 write_value(out, value);
                 STATUS_OK
             }
@@ -1622,12 +1682,14 @@ pub extern "C-unwind" fn bsl_call_builtin(
             Ok(args) => args,
             Err(message) => return aot.fail_internal(message),
         };
+        let name_hash = bytes_hash(name.as_bytes());
         let name_key = (name_ptr as usize, name_len);
-        let cached = match aot.builtin_names.get(&name_key).cloned() {
-            Some(cached) => cached,
-            None => {
+        let cached = match aot.builtin_names.get(&name_key) {
+            Some(cached) if cached.hash == name_hash => cached.clone(),
+            _ => {
                 let lower: Rc<str> = Rc::from(name.to_lowercase());
                 let cached = BuiltinCallInfo {
+                    hash: name_hash,
                     id: crate::builtins::lookup_builtin(&lower),
                     lower,
                 };
