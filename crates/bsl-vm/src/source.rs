@@ -7,7 +7,7 @@ use bsl_ir::{
 };
 use bsl_semantics::{bind_module, ContextRegistry, ExportId, HirModule, ModuleId};
 use bsl_syntax::{
-    parse_module, Diagnostic, Expr, Ident, Module, SourceId, SourceText, Stmt, VarDecl,
+    parse_module, Diagnostic, Expr, Ident, Module, Severity, SourceId, SourceText, Stmt, VarDecl,
 };
 
 use crate::program::{VmExport, VmExportKind, VmModule, VmProgram};
@@ -107,13 +107,19 @@ fn add_implicit_module_vars(module: &mut Module) {
     }
 }
 
+fn has_error(diagnostics: &[Diagnostic]) -> bool {
+    diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity == Severity::Error)
+}
+
 fn parse_source_module(
     source_text: &str,
     module_name: &str,
 ) -> Result<Module, SourceCompileError> {
     let source = SourceText::new(SourceId(0), module_name, source_text);
     let mut parsed = parse_module(&source);
-    if !parsed.diagnostics.is_empty() {
+    if has_error(&parsed.diagnostics) {
         return Err(SourceCompileError::Diagnostics {
             stage: "parse",
             diagnostics: parsed.diagnostics,
@@ -132,7 +138,7 @@ fn bind_source_module(
     registry: &ContextRegistry,
 ) -> Result<HirModule, SourceCompileError> {
     let bound = bind_module(module, registry);
-    if !bound.diagnostics.is_empty() {
+    if has_error(&bound.diagnostics) {
         return Err(SourceCompileError::Diagnostics {
             stage: "bind",
             diagnostics: bound.diagnostics,
@@ -146,7 +152,7 @@ fn lower_source_module(
     module_name: &str,
 ) -> Result<bsl_ir::AirModule, SourceCompileError> {
     let lowered = lower_module(module, module_name);
-    if !lowered.diagnostics.is_empty() {
+    if has_error(&lowered.diagnostics) {
         return Err(SourceCompileError::Diagnostics {
             stage: "lower",
             diagnostics: lowered.diagnostics,
@@ -192,11 +198,22 @@ fn assemble_module(
     source_text: Option<String>,
 ) -> Result<VmModule, SourceCompileError> {
     let mut symbol_functions = HashMap::new();
+    let mut functions_by_lower = HashMap::new();
     for function in &bytecode.functions {
         if let Some(symbol) = function.symbol {
             symbol_functions.insert(symbol, function.id);
         }
+        if !function.name.starts_with('$') {
+            functions_by_lower
+                .entry(function.name.to_lowercase())
+                .or_insert(function.id);
+        }
     }
+    let exports_by_lower = exports
+        .iter()
+        .enumerate()
+        .map(|(index, export)| (export.name.to_lowercase(), index))
+        .collect();
     let mut global_symbols = HashMap::new();
     for (index, global) in bytecode.globals.iter().enumerate() {
         let global_id = u32::try_from(index).map_err(|_| {
@@ -211,7 +228,9 @@ fn assemble_module(
         name: module_name.to_string(),
         bytecode,
         exports,
+        exports_by_lower,
         symbol_functions,
+        functions_by_lower,
         global_symbols,
         module_objects: HashMap::new(),
         source_text,

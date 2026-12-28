@@ -1194,3 +1194,35 @@ fn tree_detached_rows_keep_alignment_after_column_mutations() {
     let retained = call(&mut rt, retained_children, "Получить", &[Value::int(0)]);
     assert_eq!(retained, c1);
 }
+
+#[test]
+fn tree_prunes_collected_detached_rows_from_all_rows() {
+    let mut rt = Runtime::new();
+    let tree = new_tree(&mut rt);
+    add_column(&mut rt, tree, "A");
+    let root_rows = rows(&mut rt, tree);
+    for _ in 0..4 {
+        add_row(&mut rt, root_rows);
+    }
+    for _ in 0..4 {
+        let row = call(&mut rt, root_rows, "Получить", &[Value::int(0)]);
+        call(&mut rt, root_rows, "Удалить", &[row]);
+    }
+    let tree_id = tree.as_obj().unwrap();
+    let before = match rt.heap.get(tree_id).unwrap() {
+        HeapObject::ValueTree(state) => state.all_rows.len(),
+        _ => panic!("expected tree"),
+    };
+    assert_eq!(before, 4);
+    // Detached rows are no longer GC roots; once collected, column operations
+    // compact all_rows while still retaining live detached rows.
+    assert!(rt.heap.collect(&[tree]) > 0);
+    let cols = columns(&mut rt, tree);
+    let name = s(&mut rt, "B");
+    call(&mut rt, cols, "Добавить", &[name]);
+    let after = match rt.heap.get(tree_id).unwrap() {
+        HeapObject::ValueTree(state) => state.all_rows.len(),
+        _ => panic!("expected tree"),
+    };
+    assert_eq!(after, 0);
+}

@@ -112,7 +112,7 @@ impl HostObject for UnitTestHost {
         name: &str,
         args: &[Value],
     ) -> Result<Value, RuntimeError> {
-        let lower = name.to_lowercase();
+        let lower = crate::ops::lower_name(name);
         match lower.as_str() {
             "проверить" | "проверитьистину" => {
                 let arg = require_arg(name, args, 0)?;
@@ -378,7 +378,7 @@ impl HostObject for AssertRootHost {
         name: &str,
         args: &[Value],
     ) -> Result<Value, RuntimeError> {
-        match name.to_lowercase().as_str() {
+        match crate::ops::lower_name(name).as_str() {
             "что" => {
                 let value = require_arg(name, args, 0)?;
                 let message = match args.get(1).copied() {
@@ -459,7 +459,7 @@ impl HostObject for AssertionHost {
         name: &str,
         args: &[Value],
     ) -> Result<Value, RuntimeError> {
-        match name.to_lowercase().as_str() {
+        match crate::ops::lower_name(name).as_str() {
             "не_" => {
                 self.spawned = Some(Box::new(AssertionHost {
                     state: self.state.clone(),
@@ -614,7 +614,7 @@ fn expected_type_name(heap: &Heap, value: Value) -> Result<String, RuntimeError>
 }
 
 fn canonical_type_label(name: &str) -> String {
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "string" | "строка" => "Строка".to_string(),
         "number" | "число" => "Число".to_string(),
         "boolean" | "булево" => "Булево".to_string(),
@@ -720,7 +720,7 @@ fn value_length(heap: &Heap, value: Value) -> Option<usize> {
                 HeapObject::Structure(fields) | HeapObject::FixedStructure(fields) => {
                     Some(fields.len())
                 }
-                HeapObject::Map(state) => Some(state.entries.len()),
+                HeapObject::Map(state) => Some(state.len()),
                 HeapObject::FixedMap(entries) => Some(entries.len()),
                 _ => None,
             }

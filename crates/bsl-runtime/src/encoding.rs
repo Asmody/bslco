@@ -62,10 +62,19 @@ fn base64_value(byte: u8) -> Option<u8> {
 /// ignored; invalid characters, malformed lengths and misplaced or trailing
 /// padding are rejected with a BSL error.
 pub fn base64_decode(text: &str) -> Result<Vec<u8>, RuntimeError> {
-    let bytes: Vec<u8> = text
-        .bytes()
-        .filter(|byte| !is_base64_whitespace(*byte))
-        .collect();
+    let filtered: Option<Vec<u8>> = if text.bytes().any(is_base64_whitespace) {
+        Some(
+            text.bytes()
+                .filter(|byte| !is_base64_whitespace(*byte))
+                .collect(),
+        )
+    } else {
+        None
+    };
+    let bytes: &[u8] = match &filtered {
+        Some(filtered) => filtered.as_slice(),
+        None => text.as_bytes(),
+    };
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
@@ -134,9 +143,6 @@ pub fn parse_uuid(text: &str) -> Result<[u8; 16], RuntimeError> {
             continue;
         }
         let value = hex_value(byte).ok_or_else(|| invalid_uuid(text))?;
-        if count >= digits.len() {
-            return Err(invalid_uuid(text));
-        }
         digits[count] = value;
         count += 1;
     }
@@ -204,6 +210,9 @@ pub fn url_encode(text: &str, mode: UrlEncodingMode) -> String {
 /// U+FFFD instead of failing.
 pub fn url_decode(text: &str) -> String {
     let bytes = text.as_bytes();
+    if !bytes.contains(&b'%') {
+        return text.to_string();
+    }
     let mut output = Vec::with_capacity(bytes.len());
     let mut pos = 0usize;
     while pos < bytes.len() {
@@ -219,5 +228,8 @@ pub fn url_decode(text: &str) -> String {
         output.push(bytes[pos]);
         pos += 1;
     }
-    String::from_utf8_lossy(&output).into_owned()
+    match String::from_utf8(output) {
+        Ok(decoded) => decoded,
+        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+    }
 }

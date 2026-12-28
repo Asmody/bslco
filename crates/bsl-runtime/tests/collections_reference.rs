@@ -1718,3 +1718,166 @@ fn structure_mutations_validate_keys_and_allow_keywords_and_unicode() {
     }
     assert_eq!(count(&mut rt, receiver), 0);
 }
+
+#[test]
+fn objects_in_collections_are_aliases_and_survive_gc_through_structure() {
+    let mut rt = Runtime::new();
+    let array = new_obj!(rt, "Массив").unwrap();
+    let structure = new_obj!(rt, "Структура").unwrap();
+    let key = s(&mut rt, "м");
+    call!(rt, structure, "Вставить", key, array).unwrap();
+
+    call!(rt, array, "Добавить", Value::int(123)).unwrap();
+    let through_structure = rt.member_get(structure, "м").expect("structure value");
+    assert_eq!(through_structure.as_obj(), array.as_obj());
+    assert_eq!(
+        rt.index_get(through_structure, Value::int(0))
+            .unwrap()
+            .as_int(),
+        Some(123)
+    );
+
+    call!(rt, through_structure, "Добавить", Value::int(456)).unwrap();
+    assert_eq!(count(&mut rt, array), 2);
+    assert_eq!(
+        rt.index_get(array, Value::int(1)).unwrap().as_int(),
+        Some(456)
+    );
+
+    // GC must keep the array alive while only the structure references it.
+    let mut gc_rt = Runtime::new();
+    let holder = new_obj!(gc_rt, "Структура").unwrap();
+    let object = new_obj!(gc_rt, "Массив").unwrap();
+    let key = s(&mut gc_rt, "м");
+    call!(gc_rt, holder, "Вставить", key, object).unwrap();
+    call!(gc_rt, object, "Добавить", Value::int(42)).unwrap();
+    let object_id = object.as_obj().expect("object id");
+    assert_eq!(gc_rt.heap.collect(&[holder]), 1);
+    let recovered = gc_rt.member_get(holder, "м").expect("holder value");
+    assert_eq!(recovered.as_obj(), Some(object_id));
+    assert_eq!(
+        gc_rt.index_get(recovered, Value::int(0)).unwrap().as_int(),
+        Some(42)
+    );
+
+    // ValueList stores the same object reference, not a copy.
+    let list = new_obj!(gc_rt, "СписокЗначений").unwrap();
+    let item = call!(gc_rt, list, "Добавить", recovered).expect("list add");
+    let item_value = gc_rt.member_get(item, "Значение").expect("item value");
+    assert_eq!(item_value.as_obj(), Some(object_id));
+    call!(gc_rt, item_value, "Добавить", Value::int(99)).unwrap();
+    assert_eq!(count(&mut gc_rt, recovered), 2);
+}
+
+#[test]
+fn structure_keys_are_identifier_validated_and_case_insensitive() {
+    let mut rt = Runtime::new();
+    let structure = new_obj!(rt, "Структура", s(&mut rt, "а"), Value::int(1)).unwrap();
+    member_set!(rt, structure, "А", Value::int(123)).unwrap();
+    assert_eq!(count(&mut rt, structure), 1);
+    assert_eq!(rt.member_get(structure, "а").unwrap().as_int(), Some(123));
+    assert_eq!(rt.member_get(structure, "А").unwrap().as_int(), Some(123));
+    match rt.heap.get(structure.as_obj().unwrap()).unwrap() {
+        HeapObject::Structure(fields) => {
+            assert_eq!(fields.len(), 1);
+            assert_eq!(fields[0].0, "а");
+        }
+        other => panic!("expected Structure, got {other:?}"),
+    }
+
+    call!(
+        rt,
+        structure,
+        "Вставить",
+        s(&mut rt, "А"),
+        Value::int(456)
+    )
+    .unwrap();
+    assert_eq!(count(&mut rt, structure), 1);
+    assert_eq!(rt.member_get(structure, "а").unwrap().as_int(), Some(456));
+    let uppercase_key = s(&mut rt, "А");
+    index_set!(rt, structure, uppercase_key, Value::int(789)).unwrap();
+    let uppercase_key = s(&mut rt, "А");
+    assert_eq!(
+        index_get!(rt, structure, uppercase_key).unwrap().as_int(),
+        Some(789)
+    );
+
+    call!(rt, structure, "Удалить", s(&mut rt, "А")).unwrap();
+    assert_eq!(count(&mut rt, structure), 0);
+    assert!(rt.member_get(structure, "а").is_err());
+
+    let invalid_structure = new_obj!(rt, "Структура").unwrap();
+    for invalid in ["1а", "а б", ""] {
+        let key = s(&mut rt, invalid);
+        assert!(
+            call!(rt, invalid_structure, "Вставить", key, Value::int(1)).is_err(),
+            "invalid structure key {invalid:?} must be rejected"
+        );
+    }
+    for invalid in ["1а", "а б"] {
+        let key = s(&mut rt, invalid);
+        assert!(
+            new_obj!(rt, "Структура", key).is_err(),
+            "invalid constructor key {invalid:?} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn map_removals_compaction_reinsertions_and_snapshot_are_consistent() {
+    let mut rt = Runtime::new();
+    let map = new_obj!(rt, "Соответствие").unwrap();
+    for index in 0..200 {
+        let key = s(&mut rt, &format!("k{index}"));
+        call!(rt, map, "Вставить", key, Value::int(index)).unwrap();
+    }
+    assert_eq!(count(&mut rt, map), 200);
+    for index in (0..200).step_by(2) {
+        call!(rt, map, "Удалить", s(&mut rt, &format!("k{index}"))).unwrap();
+    }
+    assert_eq!(count(&mut rt, map), 100);
+    for index in 0..200 {
+        let key = s(&mut rt, &format!("k{index}"));
+        let value = call!(rt, map, "Получить", key).unwrap();
+        if index % 2 == 0 {
+            assert_eq!(value.tag(), ValueTag::Undefined, "removed key {index}");
+        } else {
+            assert_eq!(value.as_int(), Some(index), "live key {index}");
+        }
+    }
+    // Reinsert removed keys and force repeated remove/insert compaction cycles.
+    for index in (0..200).step_by(2) {
+        let key = s(&mut rt, &format!("k{index}"));
+        call!(rt, map, "Вставить", key, Value::int(index)).unwrap();
+    }
+    assert_eq!(count(&mut rt, map), 200);
+    for index in 200..500 {
+        let key = s(&mut rt, &format!("k{index}"));
+        call!(rt, map, "Вставить", key, Value::int(index)).unwrap();
+    }
+    for index in 200..500 {
+        call!(rt, map, "Удалить", s(&mut rt, &format!("k{index}"))).unwrap();
+    }
+    assert_eq!(count(&mut rt, map), 200);
+    let fixed_map = new_obj!(rt, "ФиксированноеСоответствие", map).unwrap();
+    assert_eq!(count(&mut rt, fixed_map), 200);
+    call!(rt, map, "Удалить", s(&mut rt, "k1")).unwrap();
+    assert_eq!(count(&mut rt, map), 199);
+    assert_eq!(count(&mut rt, fixed_map), 200);
+    let key = s(&mut rt, "k1");
+    assert_eq!(call!(rt, fixed_map, "Получить", key).unwrap().as_int(), Some(1));
+    let key = s(&mut rt, "k1");
+    assert_eq!(call!(rt, map, "Получить", key).unwrap().tag(), ValueTag::Undefined);
+
+    // Object keys are compared by identity, object values stay aliased.
+    let object_key = new_obj!(rt, "Массив").unwrap();
+    let other_object_key = new_obj!(rt, "Массив").unwrap();
+    let payload = new_obj!(rt, "Массив").unwrap();
+    call!(rt, map, "Вставить", object_key, payload).unwrap();
+    call!(rt, map, "Вставить", other_object_key, Value::int(2)).unwrap();
+    let stored = call!(rt, map, "Получить", object_key).unwrap();
+    assert_eq!(stored.as_obj(), payload.as_obj());
+    call!(rt, stored, "Добавить", Value::int(5)).unwrap();
+    assert_eq!(count(&mut rt, payload), 1);
+}

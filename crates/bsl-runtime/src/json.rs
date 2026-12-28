@@ -40,7 +40,7 @@ pub(crate) fn new_writer(rt: &mut Runtime, args: &[Value]) -> Result<Value, Runt
 
 pub(crate) fn is_writer_method(name: &str) -> bool {
     matches!(
-        name.to_lowercase().as_str(),
+        crate::ops::lower_name(name).as_str(),
         "установитьстроку" | "закрыть"
     )
 }
@@ -55,7 +55,7 @@ pub(crate) fn new_reader(rt: &mut Runtime) -> Value {
 }
 
 pub(crate) fn is_reader_method(name: &str) -> bool {
-    matches!(name.to_lowercase().as_str(), "установитьстроку" | "закрыть")
+    matches!(crate::ops::lower_name(name).as_str(), "установитьстроку" | "закрыть")
 }
 
 pub(crate) fn call_builtin(
@@ -94,7 +94,7 @@ pub(crate) fn call_writer_method(
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "установитьстроку" => {
             if !args.is_empty() {
                 return Err(RuntimeError::Bsl(
@@ -202,20 +202,60 @@ fn write_json_quoted_text(text: &str, out: &mut String) {
     out.push('"');
 }
 
+fn write_json_units(units: &[u16], out: &mut String) {
+    out.push('"');
+    let mut index = 0usize;
+    while index < units.len() {
+        let unit = units[index];
+        if unit < 0x80 {
+            index += 1;
+            match unit as u8 {
+                b'"' => out.push_str("\\\""),
+                b'\\' => out.push_str("\\\\"),
+                0x08 => out.push_str("\\b"),
+                0x0C => out.push_str("\\f"),
+                b'\n' => out.push_str("\\n"),
+                b'\r' => out.push_str("\\r"),
+                b'\t' => out.push_str("\\t"),
+                byte if byte < 0x20 => {
+                    const HEX: &[u8; 16] = b"0123456789abcdef";
+                    out.push_str("\\u00");
+                    out.push(HEX[(byte >> 4) as usize] as char);
+                    out.push(HEX[(byte & 0x0f) as usize] as char);
+                }
+                byte => out.push(byte as char),
+            }
+        } else if (0xD800..=0xDBFF).contains(&unit)
+            && index + 1 < units.len()
+            && (0xDC00..=0xDFFF).contains(&units[index + 1])
+        {
+            let code_point = 0x10000
+                + (((unit as u32) - 0xD800) << 10)
+                + ((units[index + 1] as u32) - 0xDC00);
+            out.push(char::from_u32(code_point).unwrap_or('\u{FFFD}'));
+            index += 2;
+        } else {
+            out.push(char::from_u32(unit as u32).unwrap_or('\u{FFFD}'));
+            index += 1;
+        }
+    }
+    out.push('"');
+}
+
 fn write_json_string(heap: &Heap, value: Value, out: &mut String) -> Result<(), RuntimeError> {
-    let text = ops::decode_string(heap, value)?;
-    write_json_quoted_text(&text, out);
+    let units = ops::string_units(heap, value)?;
+    write_json_units(units, out);
     Ok(())
 }
 
-fn serialize_json_map(
+fn serialize_json_map<'a>(
     heap: &Heap,
-    entries: &[(Value, Value)],
+    entries: impl Iterator<Item = &'a (Value, Value)>,
     out: &mut String,
     depth: usize,
 ) -> Result<(), RuntimeError> {
     out.push('{');
-    for (index, (key, item)) in entries.iter().enumerate() {
+    for (index, (key, item)) in entries.enumerate() {
         if index > 0 {
             out.push_str(", ");
         }
@@ -279,10 +319,10 @@ fn serialize_json_value(
                     out.push('}');
                 }
                 HeapObject::Map(state) => {
-                    serialize_json_map(heap, &state.entries, out, depth)?;
+                    serialize_json_map(heap, state.live_entries(), out, depth)?;
                 }
                 HeapObject::FixedMap(entries) => {
-                    serialize_json_map(heap, entries, out, depth)?;
+                    serialize_json_map(heap, entries.iter(), out, depth)?;
                 }
                 HeapObject::Array(items) | HeapObject::FixedArray(items) => {
                     out.push('[');
@@ -454,35 +494,48 @@ fn read_json(rt: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
         as_map,
         date_names,
     };
-    let (source, start_pos, closed) = match rt.heap.get(id)? {
+    // Move the document buffer out of the heap slot for the duration of the
+    // parse instead of cloning the whole UTF-16 source on every call, then
+    // restore it even if parsing raises a BSL error.
+    let (source, start_pos, closed) = match rt.heap.get_mut(id)? {
         HeapObject::JsonReader {
             source,
             pos,
             closed,
-        } => (source.clone(), *pos, *closed),
+        } => (std::mem::take(source), *pos, *closed),
         _ => return Err(RuntimeError::Bsl("Ожидался объект ЧтениеJSON".to_string())),
     };
-    if closed {
-        return Err(RuntimeError::Bsl("ЧтениеJSON закрыто".to_string()));
-    }
-    let mut parser = JsonParser {
-        source: &source,
-        pos: start_pos,
-        depth: 0,
+    let outcome = if closed {
+        Err(RuntimeError::Bsl("ЧтениеJSON закрыто".to_string()))
+    } else {
+        let mut parser = JsonParser {
+            source: &source,
+            pos: start_pos,
+            depth: 0,
+        };
+        (|| {
+            if start_pos > 0 {
+                parser.skip_trivia()?;
+                if parser.peek() == Some(COMMA) {
+                    parser.pos += 1;
+                }
+            }
+            let value = parser.parse_value(rt, &options)?;
+            Ok((value, parser.pos))
+        })()
     };
-    if start_pos > 0 {
-        parser.skip_trivia()?;
-        if parser.peek() == Some(COMMA) {
-            parser.pos += 1;
+    if let Ok(HeapObject::JsonReader {
+        source: slot,
+        pos,
+        ..
+    }) = rt.heap.get_mut(id)
+    {
+        *slot = source;
+        if let Ok((_, final_pos)) = &outcome {
+            *pos = *final_pos;
         }
     }
-    let value = parser.parse_value(rt, &options)?;
-    let final_pos = parser.pos;
-    match rt.heap.get_mut(id)? {
-        HeapObject::JsonReader { pos, .. } => *pos = final_pos,
-        _ => return Err(RuntimeError::Bsl("Ожидался объект ЧтениеJSON".to_string())),
-    }
-    Ok(value)
+    outcome.map(|(value, _)| value)
 }
 
 pub(crate) fn call_reader_method(
@@ -491,7 +544,7 @@ pub(crate) fn call_reader_method(
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "установитьстроку" => {
             if args.len() != 1 {
                 return Err(json_error(
@@ -762,7 +815,7 @@ impl<'a> JsonParser<'a> {
     fn parse_string_units(&mut self) -> Result<Vec<u16>, RuntimeError> {
         // Current unit is the opening quote.
         self.pos += 1;
-        let mut units = Vec::new();
+        let mut units = Vec::with_capacity(16);
         loop {
             let unit = self
                 .peek()
@@ -849,12 +902,18 @@ impl<'a> JsonParser<'a> {
     }
 
     fn parse_keyword(&mut self, word: &str, value: Value) -> Result<Value, RuntimeError> {
-        let word_units: Vec<u16> = word.encode_utf16().collect();
-        let end = self.pos + word_units.len();
+        let word_bytes = word.as_bytes();
+        let end = self.pos + word_bytes.len();
         let matched = self
             .source
             .get(self.pos..end)
-            .map(|slice| slice == word_units.as_slice())
+            .map(|slice| {
+                slice.len() == word_bytes.len()
+                    && slice
+                        .iter()
+                        .zip(word_bytes)
+                        .all(|(unit, byte)| *unit == u16::from(*byte))
+            })
             .unwrap_or(false);
         if !matched {
             return Err(json_error(format!("недопустимый литерал, ожидалось {word}")));
@@ -916,6 +975,35 @@ impl<'a> JsonParser<'a> {
         if let Some(next) = self.peek() {
             if is_word_unit(next) || matches!(next, 0x2E | 0x2B | 0x2D) {
                 return Err(json_error("недопустимый символ после числа"));
+            }
+        }
+        if !has_fraction && !has_exponent {
+            let negative = self.source[start] == 0x2D;
+            let digits_start = start + usize::from(negative);
+            let mut value: i64 = 0;
+            let mut overflow = false;
+            for &unit in &self.source[digits_start..self.pos] {
+                let digit = i64::from(unit - 0x30);
+                match value
+                    .checked_mul(10)
+                    .and_then(|current| current.checked_add(digit))
+                {
+                    Some(next) => value = next,
+                    None => {
+                        overflow = true;
+                        break;
+                    }
+                }
+            }
+            if !overflow {
+                let signed = if negative {
+                    value.checked_neg()
+                } else {
+                    Some(value)
+                };
+                if let Some(integer) = signed {
+                    return Ok(Value::int(integer));
+                }
             }
         }
         let mut token = String::with_capacity(self.pos - start);

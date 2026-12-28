@@ -16,7 +16,7 @@ pub enum AirType {
     Date,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AirConst {
     Undefined,
     Null,

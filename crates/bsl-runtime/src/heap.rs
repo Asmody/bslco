@@ -27,6 +27,10 @@ pub enum RefTarget {
 pub struct IteratorState {
     pub items: Vec<Value>,
     pub index: usize,
+    /// Immutable source collection referenced by the iterator (e.g. FixedArray).
+    pub source: Option<Value>,
+    /// Element count captured at iterator creation for `source` iterators.
+    pub length: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -39,12 +43,23 @@ pub struct ValueListItemState {
     pub owner: Option<ObjId>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct ValueListState {
     pub items: Vec<Value>,
     pub next_id: u64,
     pub type_desc: Option<Value>,
     pub available_values: Option<Value>,
+    /// Parsed immutable view of `type_desc`, invalidated when it changes.
+    pub(crate) type_desc_cache: Option<Rc<crate::collections::TypeDescriptionData>>,
+}
+
+impl PartialEq for ValueListState {
+    fn eq(&self, other: &Self) -> bool {
+        self.items == other.items
+            && self.next_id == other.next_id
+            && self.type_desc == other.type_desc
+            && self.available_values == other.available_values
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -183,7 +198,7 @@ pub struct TextDocumentState {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeDescriptionState {
-    pub types: Vec<String>,
+    pub types: Rc<Vec<String>>,
     pub number_qualifiers: Value,
     pub string_qualifiers: Value,
     pub date_qualifiers: Value,
@@ -193,6 +208,7 @@ pub struct TypeDescriptionState {
 pub enum IndexKey {
     Str(Vec<u16>),
     Int(i64),
+    Decimal(i128, u8),
     Bool(bool),
     Date(i64),
 }
@@ -204,15 +220,20 @@ pub enum IndexKey {
 /// equal hashes are resolved with `values_equal`.
 #[derive(Debug, Clone)]
 pub struct MapState {
-    pub entries: Vec<(Value, Value)>,
+    /// Append-only storage with tombstones (`alive[i] == false`). Deleting an
+    /// entry unlinks its bucket chain in O(1) and marks the slot dead; the
+    /// vector is compacted amortized when tombstones dominate.
+    pub(crate) entries: Vec<(Value, Value)>,
+    pub(crate) alive: Vec<bool>,
+    pub(crate) hashes: Vec<u64>,
     pub(crate) buckets: HashMap<u64, usize>,
     pub(crate) next: Vec<Option<usize>>,
-    pub(crate) indexed: bool,
+    pub(crate) len: usize,
 }
 
 impl PartialEq for MapState {
     fn eq(&self, other: &Self) -> bool {
-        self.entries == other.entries
+        self.len == other.len && self.live_entries().eq(other.live_entries())
     }
 }
 
@@ -226,27 +247,99 @@ impl MapState {
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
+            alive: Vec::new(),
+            hashes: Vec::new(),
             buckets: HashMap::new(),
             next: Vec::new(),
-            indexed: true,
+            len: 0,
         }
     }
 
-    pub fn unindexed(entries: Vec<(Value, Value)>) -> Self {
-        Self {
-            entries,
-            buckets: HashMap::new(),
-            next: Vec::new(),
-            indexed: false,
-        }
+    /// Iterates live entries in insertion order, skipping tombstones.
+    pub fn live_entries(&self) -> impl Iterator<Item = &(Value, Value)> + '_ {
+        self.entries
+            .iter()
+            .zip(self.alive.iter())
+            .filter_map(|(entry, alive)| alive.then_some(entry))
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.len == 0
+    }
+
+    pub(crate) fn push_new(&mut self, key: Value, value: Value, hash: u64) {
+        let index = self.entries.len();
+        self.entries.push((key, value));
+        self.alive.push(true);
+        self.hashes.push(hash);
+        let previous = self.buckets.insert(hash, index);
+        self.next.push(previous);
+        self.len += 1;
+    }
+
+    pub(crate) fn remove_slot(&mut self, slot: usize) {
+        let hash = self.hashes[slot];
+        let head = self.buckets.get(&hash).copied();
+        if head == Some(slot) {
+            match self.next[slot] {
+                Some(next) => {
+                    self.buckets.insert(hash, next);
+                }
+                None => {
+                    self.buckets.remove(&hash);
+                }
+            }
+        } else {
+            let mut cursor = head;
+            while let Some(index) = cursor {
+                if self.next[index] == Some(slot) {
+                    self.next[index] = self.next[slot];
+                    break;
+                }
+                cursor = self.next[index];
+            }
+        }
+        self.alive[slot] = false;
+        self.hashes[slot] = 0;
+        self.next[slot] = None;
+        self.len -= 1;
+        if self.len == 0 {
+            self.entries.clear();
+            self.alive.clear();
+            self.hashes.clear();
+            self.buckets.clear();
+            self.next.clear();
+        } else if self.entries.len() >= self.len.saturating_mul(2).saturating_add(16) {
+            self.compact();
+        }
+    }
+
+    fn compact(&mut self) {
+        let mut entries = Vec::with_capacity(self.len);
+        let mut alive = Vec::with_capacity(self.len);
+        let mut hashes = Vec::with_capacity(self.len);
+        let mut buckets = HashMap::with_capacity(self.len);
+        let mut next = Vec::with_capacity(self.len);
+        for (slot, entry) in self.entries.iter().enumerate() {
+            if !self.alive[slot] {
+                continue;
+            }
+            let new_index = entries.len();
+            entries.push(*entry);
+            alive.push(true);
+            let hash = self.hashes[slot];
+            hashes.push(hash);
+            next.push(buckets.insert(hash, new_index));
+        }
+        self.entries = entries;
+        self.alive = alive;
+        self.hashes = hashes;
+        self.buckets = buckets;
+        self.next = next;
     }
 }
 
@@ -254,9 +347,15 @@ impl MapState {
 pub struct ValueTableState {
     pub columns: Vec<Value>,
     pub rows: Vec<Value>,
+    /// All rows ever created for the table (including detached rows), used to
+    /// keep row cell vectors aligned when columns are inserted/removed/moved.
+    /// Not a GC root: detached unreachable rows can still be collected.
+    pub all_rows: Vec<Value>,
     pub columns_collection: Option<Value>,
     pub indices_collection: Option<Value>,
     pub indices: Vec<Value>,
+    /// Lower-case column name -> index cache; invalidated on column mutations.
+    pub column_name_cache: RefCell<Option<HashMap<String, usize>>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -276,7 +375,8 @@ pub struct TableColumnState {
 pub struct TableRowState {
     pub owner: ObjId,
     pub index: usize,
-    pub cells: HashMap<ObjId, Value>,
+    /// Cell values aligned with the owning table's `columns` vector.
+    pub cells: Vec<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -322,7 +422,7 @@ pub struct HttpConnectionState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HttpRequestState {
     pub path: String,
-    pub body: Option<Vec<u8>>,
+    pub body: Option<Rc<[u8]>>,
     pub headers: Vec<(String, String)>,
 }
 
@@ -330,7 +430,7 @@ pub struct HttpRequestState {
 pub struct HttpResponseState {
     pub status: i64,
     pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
+    pub body: Rc<[u8]>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -340,6 +440,8 @@ pub struct ValueTreeState {
     pub all_rows: Vec<Value>,
     pub columns_collection: Option<Value>,
     pub rows_collection: Option<Value>,
+    /// Lower-case column name -> index cache; invalidated on column mutations.
+    pub column_name_cache: RefCell<Option<HashMap<String, usize>>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -383,7 +485,7 @@ pub enum HeapObject {
     FixedArray(Vec<Value>),
     Structure(Vec<(String, Value)>),
     FixedStructure(Vec<(String, Value)>),
-    Map(MapState),
+    Map(Box<MapState>),
     FixedMap(Vec<(Value, Value)>),
     Ref(RefTarget),
     BoundMethod { receiver: Value, name: String },
@@ -391,7 +493,7 @@ pub enum HeapObject {
     Iterator(IteratorState),
     ModuleRef(u32),
     Host { id: HostId, type_name: String },
-    ErrorInfo(ErrorInfoState),
+    ErrorInfo(Box<ErrorInfoState>),
     Type { name: String },
     Script { source: String },
     Uuid { bytes: [u8; 16] },
@@ -400,43 +502,43 @@ pub enum HeapObject {
     ScriptInstance {
         module: u32,
         type_name: String,
-        fields: Option<Vec<Value>>,
+        fields: Option<Box<Vec<Value>>>,
     },
-    ValueList(ValueListState),
-    ValueListItem(ValueListItemState),
-    TypeDescription(TypeDescriptionState),
+    ValueList(Box<ValueListState>),
+    ValueListItem(Box<ValueListItemState>),
+    TypeDescription(Box<TypeDescriptionState>),
     NumberQualifiers(NumberQualifiersState),
     StringQualifiers(StringQualifiersState),
     DateQualifiers(DateQualifiersState),
-    ValueTable(ValueTableState),
+    ValueTable(Box<ValueTableState>),
     TableColumns(TableColumnsState),
-    TableColumn(TableColumnState),
-    TableRow(TableRowState),
+    TableColumn(Box<TableColumnState>),
+    TableRow(Box<TableRowState>),
     TableIndices(TableIndicesState),
-    TableIndex(TableIndexState),
-    ValueTree(ValueTreeState),
+    TableIndex(Box<TableIndexState>),
+    ValueTree(Box<ValueTreeState>),
     TreeColumns(TreeColumnsState),
-    TreeColumn(TableColumnState),
-    TreeRow(TreeRowState),
+    TreeColumn(Box<TableColumnState>),
+    TreeRow(Box<TreeRowState>),
     TreeRows(TreeRowsState),
     XmlWriter,
     EnumType { name: String, values: Vec<String> },
     EnumValue { enum_name: String, value_name: String },
     Reflector,
-    TextWriter(TextWriterState),
-    TextReader(TextReaderState),
+    TextWriter(Box<TextWriterState>),
+    TextReader(Box<TextReaderState>),
     TextDocument(TextDocumentState),
     File(FileState),
     MemoryStream(MemoryStreamState),
     BinaryData(BinaryDataState),
     DataWriter(DataWriterState),
-    RegexPattern(RegexPatternState),
+    RegexPattern(Box<RegexPatternState>),
     RegexMatchCollection(RegexMatchCollectionState),
-    RegexMatch(RegexMatchState),
+    RegexMatch(Box<RegexMatchState>),
     RegexGroupCollection(RegexGroupCollectionState),
-    RegexGroup(RegexGroupState),
-    HttpConnection(HttpConnectionState),
-    HttpRequest(HttpRequestState),
+    RegexGroup(Box<RegexGroupState>),
+    HttpConnection(Box<HttpConnectionState>),
+    HttpRequest(Box<HttpRequestState>),
     HttpResponse(HttpResponseState),
 }
 
@@ -536,12 +638,13 @@ impl Heap {
                 self.mark(id, &mut worklist);
             }
         }
+        let mut children: Vec<ObjId> = Vec::new();
         while let Some(id) = worklist.pop() {
-            let mut children = Vec::new();
+            children.clear();
             if let Ok(object) = self.get(id) {
                 collect_children(object, &mut children);
             }
-            for child in children {
+            for &child in &children {
                 self.mark(child, &mut worklist);
             }
         }
@@ -630,7 +733,7 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
             }
         }
         HeapObject::Map(state) => {
-            for (key, value) in &state.entries {
+            for (key, value) in state.live_entries() {
                 push_value(*key);
                 push_value(*value);
             }
@@ -659,12 +762,15 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
             for item in &state.items {
                 push_value(*item);
             }
+            if let Some(source) = state.source {
+                push_value(source);
+            }
         }
         HeapObject::ScriptInstance {
             fields: Some(fields),
             ..
         } => {
-            for value in fields {
+            for value in fields.iter() {
                 push_value(*value);
             }
         }
@@ -715,7 +821,7 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         }
         HeapObject::TableRow(state) => {
             push_value(Value::obj(state.owner));
-            for value in state.cells.values() {
+            for value in &state.cells {
                 push_value(*value);
             }
         }
@@ -737,9 +843,9 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
             for row in &state.rows {
                 push_value(*row);
             }
-            for row in &state.all_rows {
-                push_value(*row);
-            }
+            // `all_rows` also tracks detached rows for column alignment but
+            // does not keep them alive: live rows are reachable through
+            // `rows` and `children`, so deleted subtrees can be collected.
             if let Some(value) = state.columns_collection {
                 push_value(value);
             }

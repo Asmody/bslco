@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use crate::build::LlvmBuildError;
 use crate::emit::AotTarget;
@@ -86,12 +87,17 @@ fn clang_executable_names() -> &'static [&'static str] {
 /// Discovers the host build toolchain (clang, linker, library paths and
 /// required system libraries).
 pub fn discover_toolchain() -> Result<Toolchain, LlvmBuildError> {
+    static CACHE: OnceLock<Toolchain> = OnceLock::new();
+    if let Some(toolchain) = CACHE.get() {
+        return Ok(toolchain.clone());
+    }
     let target = AotTarget::host();
     let clang = find_toolchain_clang()?;
-    match target {
-        AotTarget::WindowsX64Msvc => discover_windows_toolchain(clang, target),
-        AotTarget::LinuxX64Gnu => discover_linux_toolchain(clang, target),
-    }
+    let toolchain = match target {
+        AotTarget::WindowsX64Msvc => discover_windows_toolchain(clang, target)?,
+        AotTarget::LinuxX64Gnu => discover_linux_toolchain(clang, target)?,
+    };
+    Ok(CACHE.get_or_init(|| toolchain).clone())
 }
 
 /// Returns the runtime static-library file name for a target.
@@ -109,23 +115,25 @@ pub fn runtime_staticlib_name(target: AotTarget) -> &'static str {
 /// is searched relative to the current directory, the running executable, and
 /// the compiled crate's manifest directory.
 pub fn find_runtime_staticlib() -> Result<PathBuf, LlvmBuildError> {
-    let target = AotTarget::host();
-    let name = runtime_staticlib_name(target);
+    static CACHE: OnceLock<PathBuf> = OnceLock::new();
     if let Some(value) = std::env::var_os("BSLCO_RUNTIME_STATICLIB") {
         let path = PathBuf::from(value);
         if path.is_file() {
             return Ok(path);
         }
         return Err(LlvmBuildError::RuntimeLibrary(format!(
-            "BSLCO_RUNTIME_STATICLIB points to missing file '{}'; build the runtime with \
-             `cargo build -p bsl-runtime` or fix/unset the override",
+            "BSLCO_RUNTIME_STATICLIB points to missing file '{}'; build the runtime with              `cargo build -p bsl-runtime` or fix/unset the override",
             path.display()
         )));
     }
-
+    if let Some(found) = CACHE.get() {
+        return Ok(found.clone());
+    }
+    let target = AotTarget::host();
+    let name = runtime_staticlib_name(target);
     let candidates = runtime_staticlib_candidates(name);
     if let Some(found) = candidates.iter().find(|candidate| candidate.is_file()) {
-        return Ok(found.clone());
+        return Ok(CACHE.get_or_init(|| found.clone()).clone());
     }
     let searched = candidates
         .iter()

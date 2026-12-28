@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use bsl_ir::{encode_module, lower_program, optimize_module};
 use bsl_semantics::{bind_graph, ContextRegistry, ModuleId, ModuleLoader};
-use bsl_syntax::{Diagnostic, SourceId, SourceText};
+use bsl_syntax::{Diagnostic, Severity, SourceId, SourceText};
 
 use crate::program::{VmModule, VmProgram};
 use crate::source::{
@@ -18,6 +18,12 @@ pub(crate) struct CompiledUnit {
     pub entry: ModuleId,
 }
 
+fn has_error(diagnostics: &[Diagnostic]) -> bool {
+    diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity == Severity::Error)
+}
+
 /// Compiles a BSL source file through the full pipeline for dynamic
 /// `ПодключитьСценарий` / `ЗагрузитьСценарий` loading.
 pub(crate) fn compile_file_unit(
@@ -30,16 +36,16 @@ pub(crate) fn compile_file_unit(
         .load(&canonical)
         .map_err(|error| format!("Ошибка компиляции: {error}"))?;
     let sources: Vec<&SourceText> = graph.modules.iter().map(|module| &module.source).collect();
-    if !graph.diagnostics.is_empty() {
+    if has_error(&graph.diagnostics) {
         return Err(format_diagnostics(&graph.diagnostics, &sources));
     }
 
     let linked = bind_graph(&graph, registry);
-    if !linked.diagnostics.is_empty() {
+    if has_error(&linked.diagnostics) {
         return Err(format_diagnostics(&linked.diagnostics, &sources));
     }
     let lowered = lower_program(&linked);
-    if !lowered.diagnostics.is_empty() {
+    if has_error(&lowered.diagnostics) {
         return Err(format_diagnostics(&lowered.diagnostics, &sources));
     }
     if lowered.modules.len() != linked.modules.len() {

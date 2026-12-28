@@ -136,7 +136,7 @@ fn slot_ptr(slot: &mut Value) -> *mut Value {
     slot as *mut Value
 }
 
-extern "C" fn dummy_entry(
+extern "C-unwind" fn dummy_entry(
     _rt: *mut Rt,
     _args: *const Value,
     _argc: u32,
@@ -223,7 +223,7 @@ fn aot_output_capture_and_flush_helpers() {
 
 static ENTRY_OK_CALLS: AtomicUsize = AtomicUsize::new(0);
 
-extern "C" fn entry_ok(
+extern "C-unwind" fn entry_ok(
     rt: *mut Rt,
     args: *const Value,
     argc: u32,
@@ -290,7 +290,7 @@ fn report(rt: *mut Rt, raw_literal: &str) -> Status {
     )
 }
 
-extern "C" fn entry_order0(
+extern "C-unwind" fn entry_order0(
     rt: *mut Rt,
     _args: *const Value,
     argc: u32,
@@ -302,7 +302,7 @@ extern "C" fn entry_order0(
     report(rt, "модуль 0")
 }
 
-extern "C" fn entry_order1(
+extern "C-unwind" fn entry_order1(
     rt: *mut Rt,
     _args: *const Value,
     argc: u32,
@@ -344,7 +344,7 @@ fn module_init_dependencies_are_lazy_and_output_ordered() {
 
 static CYCLE_CALLS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 
-extern "C" fn entry_cycle0(
+extern "C-unwind" fn entry_cycle0(
     rt: *mut Rt,
     _args: *const Value,
     _argc: u32,
@@ -354,7 +354,7 @@ extern "C" fn entry_cycle0(
     bsl_ensure_module(rt, 1)
 }
 
-extern "C" fn entry_cycle1(
+extern "C-unwind" fn entry_cycle1(
     rt: *mut Rt,
     _args: *const Value,
     _argc: u32,
@@ -387,7 +387,7 @@ fn module_init_cycle_is_a_catchable_bsl_error() {
 
 static FAIL_CALLS: AtomicUsize = AtomicUsize::new(0);
 
-extern "C" fn entry_fail(
+extern "C-unwind" fn entry_fail(
     rt: *mut Rt,
     _args: *const Value,
     _argc: u32,
@@ -416,7 +416,7 @@ fn module_init_error_propagates_and_keeps_exception_description() {
     free_rt(rt);
 }
 
-extern "C" fn entry_internal(
+extern "C-unwind" fn entry_internal(
     rt: *mut Rt,
     _args: *const Value,
     _argc: u32,
@@ -441,6 +441,29 @@ fn module_init_internal_status_is_not_a_bsl_exception() {
     assert!(bsl_rt_internal_error(rt)
         .unwrap_or_default()
         .contains("Вычислить"));
+    free_rt(rt);
+}
+
+extern "C-unwind" fn entry_panic(
+    _rt: *mut Rt,
+    _args: *const Value,
+    _argc: u32,
+    _out: *mut Value,
+) -> Status {
+    panic!("намеренная паника модуля")
+}
+
+#[test]
+fn module_init_panic_is_caught_at_guarded_boundary() {
+    let rt = new_rt(1);
+    assert_eq!(bsl_rt_register_module(rt, 0, 0, entry_panic), STATUS_OK);
+    assert_eq!(bsl_ensure_module(rt, 0), STATUS_INTERNAL);
+    assert_eq!(aot(rt).current_exception, None);
+    assert!(aot(rt)
+        .internal_error
+        .as_deref()
+        .unwrap_or("")
+        .contains("Паника"));
     free_rt(rt);
 }
 

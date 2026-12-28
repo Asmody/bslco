@@ -302,41 +302,26 @@ impl Decimal {
     }
 
     fn cmp_magnitude(&self, other: &Decimal) -> Ordering {
-        let (left_int, left_frac) = magnitude_parts(self);
-        let (right_int, right_frac) = magnitude_parts(other);
-        let integer_order = left_int
-            .len()
-            .cmp(&right_int.len())
-            .then_with(|| left_int.cmp(&right_int));
-        if integer_order != Ordering::Equal {
-            return integer_order;
-        }
-        let max_fraction = left_frac.len().max(right_frac.len());
-        let left_bytes = left_frac.as_bytes();
-        let right_bytes = right_frac.as_bytes();
-        for index in 0..max_fraction {
-            let left = left_bytes.get(index).copied().unwrap_or(b'0');
-            let right = right_bytes.get(index).copied().unwrap_or(b'0');
-            let order = left.cmp(&right);
-            if order != Ordering::Equal {
-                return order;
+        let left = self.mantissa.unsigned_abs();
+        let right = other.mantissa.unsigned_abs();
+        match self.scale.cmp(&other.scale) {
+            Ordering::Equal => left.cmp(&right),
+            Ordering::Less => {
+                let factor = 10u128.pow(u32::from(other.scale - self.scale));
+                match left.checked_mul(factor) {
+                    Some(scaled) => scaled.cmp(&right),
+                    // A scaled magnitude that overflows u128 is strictly
+                    // greater than any representable i128 magnitude.
+                    None => Ordering::Greater,
+                }
+            }
+            Ordering::Greater => {
+                let factor = 10u128.pow(u32::from(self.scale - other.scale));
+                match right.checked_mul(factor) {
+                    Some(scaled) => left.cmp(&scaled),
+                    None => Ordering::Less,
+                }
             }
         }
-        Ordering::Equal
     }
-}
-
-fn magnitude_parts(value: &Decimal) -> (String, String) {
-    let magnitude = value.mantissa.unsigned_abs();
-    let scale = value.scale as u32;
-    let divisor = 10u128.pow(scale);
-    let integer = magnitude / divisor;
-    let fraction = magnitude % divisor;
-    let integer_text = integer.to_string();
-    let fraction_text = if scale == 0 {
-        String::new()
-    } else {
-        format!("{:0width$}", fraction, width = scale as usize)
-    };
-    (integer_text, fraction_text)
 }

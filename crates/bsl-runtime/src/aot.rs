@@ -21,12 +21,15 @@
 //!
 //! # Calling convention
 //!
-//! Every helper is an `extern "C"` symbol with explicit C widths. Helpers
-//! never panic across the FFI boundary: C-level failures map to
-//! [`STATUS_BSL`] after installing a BSL exception value, while null required
-//! pointers, invalid operation codes, VM-only operations and internal failures
-//! map to [`STATUS_INTERNAL`] with `internal_error` set. `RuntimeError` values
-//! from runtime operations are always BSL exceptions (their `Display` text is
+//! Every helper is an `extern "C"`-compatible `C-unwind` symbol with explicit
+//! C widths. Helpers do not catch panics individually: an unexpected panic
+//! unwinds through generated native frames to the guarded runtime boundary
+//! (`bsl_ensure_module`, `bsl_run_test_module`, or a main-called helper), which
+//! records [`STATUS_INTERNAL`] with `internal_error` set. Normal C-level
+//! failures map to [`STATUS_BSL`] after installing a BSL exception value, while
+//! null required pointers, invalid operation codes, VM-only operations and
+//! internal failures map to [`STATUS_INTERNAL`]. `RuntimeError` values from
+//! runtime operations are always BSL exceptions (their `Display` text is
 //! installed as the exception string; `RuntimeError::Bsl` is verbatim).
 //!
 //! `bsl_rt_new` installs standard globals and reads `BSLCO_GC_STRESS=1`.
@@ -93,12 +96,22 @@ pub struct AotRuntime {
     /// Decoded string literals keyed by their emitted static buffer address
     /// and byte length; cached values are GC roots.
     const_strings: HashMap<(usize, u32), Value>,
-    /// Decoded decimal literals keyed by their emitted static buffer address
-    /// and byte length; cached values are GC roots.
+    /// Decoded numeric literals (both inline `Int` and heap `Decimal`) keyed
+    /// by their emitted static buffer address and byte length; cached values
+    /// are GC roots.
     const_decimals: HashMap<(usize, u32), Value>,
+    /// Decoded date literals keyed by their emitted static buffer address and
+    /// byte length.
+    const_dates: HashMap<(usize, u32), Value>,
     /// Lowercased builtin names keyed by their emitted static buffer address
     /// and byte length, avoiding per-call allocations in AOT builtin calls.
-    builtin_names: HashMap<(usize, u32), Rc<str>>,
+    builtin_names: HashMap<(usize, u32), BuiltinCallInfo>,
+}
+
+#[derive(Clone)]
+struct BuiltinCallInfo {
+    lower: Rc<str>,
+    id: Option<crate::builtins::BuiltinId>,
 }
 
 enum EnsureAction {
@@ -142,6 +155,7 @@ impl AotRuntime {
             safepoints: 0,
             const_strings: HashMap::new(),
             const_decimals: HashMap::new(),
+            const_dates: HashMap::new(),
             builtin_names: HashMap::new(),
         }
     }
@@ -306,8 +320,10 @@ impl AotRuntime {
         roots.extend_from_slice(&self.test_roots);
         roots.extend(self.const_strings.values().copied());
         roots.extend(self.const_decimals.values().copied());
+        roots.extend(self.const_dates.values().copied());
         roots.extend(self.runtime.named_global_roots());
         roots.extend(self.runtime.host_roots());
+        roots.extend(self.runtime.type_cache_roots());
         roots
     }
 
@@ -423,31 +439,53 @@ fn read_value(ptr: *const Value) -> Option<Value> {
 }
 
 fn read_utf8(ptr: *const u8, len: u32) -> Result<String, String> {
+    borrow_utf8(ptr, len).map(str::to_string)
+}
+
+/// Borrows a UTF-8 string from an FFI `(*const u8, len)` pair without
+/// allocating. The slice lives only as long as the caller's static buffer or
+/// native stack frame that supplied the pointer.
+fn borrow_utf8<'a>(ptr: *const u8, len: u32) -> Result<&'a str, String> {
     if len == 0 {
-        return Ok(String::new());
+        return Ok("");
     }
     if ptr.is_null() {
         return Err("Нулевой указатель строки".to_string());
     }
     let bytes = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
-    std::str::from_utf8(bytes)
-        .map(str::to_string)
-        .map_err(|error| format!("Некорректная UTF-8 строка: {error}"))
+    std::str::from_utf8(bytes).map_err(|error| format!("Некорректная UTF-8 строка: {error}"))
 }
 
-fn read_values(ptr: *const Value, count: u32) -> Result<Vec<Value>, String> {
+/// Borrows a `Value` argument slice from an FFI `(*const Value, count)` pair
+/// without copying; valid for the duration of the helper call.
+fn borrow_values<'a>(ptr: *const Value, count: u32) -> Result<&'a [Value], String> {
     if count == 0 {
-        return Ok(Vec::new());
+        return Ok(&[]);
     }
     if ptr.is_null() {
         return Err("Нулевой указатель аргументов".to_string());
     }
-    let values = unsafe { std::slice::from_raw_parts(ptr, count as usize) };
-    Ok(values.to_vec())
+    Ok(unsafe { std::slice::from_raw_parts(ptr, count as usize) })
 }
 
 fn write_value(out: *mut Value, value: Value) {
     unsafe { *out = value };
+}
+
+/// Finds the shadow frame owning `slots_base`. The top frame is checked first
+/// because almost every access targets the current function; deeper frames
+/// are only scanned on recursion/method nesting.
+fn find_frame(aot: &AotRuntime, slots_base: *mut Value) -> Option<&AotFrame> {
+    if let Some(top) = aot.frames.last() {
+        if top.slots == slots_base {
+            return Some(top);
+        }
+    }
+    aot.frames
+        .iter()
+        .rev()
+        .skip(1)
+        .find(|frame| frame.slots == slots_base)
 }
 
 fn record_panic(rt: *mut Rt) {
@@ -458,7 +496,33 @@ fn record_panic(rt: *mut Rt) {
     aot.internal_error = Some("Паника во время выполнения AOT-хелпера".to_string());
 }
 
+/// Fast path for helpers called from generated native code. Panics (if any)
+/// unwind through `C-unwind` helpers to the guarded module/test boundary.
 fn with_rt_status<F>(rt: *mut Rt, f: F) -> Status
+where
+    F: FnOnce(&mut AotRuntime) -> Status,
+{
+    if rt.is_null() {
+        return STATUS_INTERNAL;
+    }
+    let aot = unsafe { &mut *rt.cast::<AotRuntime>() };
+    f(aot)
+}
+
+fn with_rt_void<F>(rt: *mut Rt, f: F)
+where
+    F: FnOnce(&mut AotRuntime),
+{
+    if rt.is_null() {
+        return;
+    }
+    let aot = unsafe { &mut *rt.cast::<AotRuntime>() };
+    f(aot);
+}
+
+/// Panic-guarded wrapper for helpers invoked directly by generated `main`
+/// (outside a native module entry frame).
+fn with_rt_status_caught<F>(rt: *mut Rt, f: F) -> Status
 where
     F: FnOnce(&mut AotRuntime) -> Status,
 {
@@ -478,7 +542,7 @@ where
     }
 }
 
-fn with_rt_void<F>(rt: *mut Rt, f: F)
+fn with_rt_void_caught<F>(rt: *mut Rt, f: F)
 where
     F: FnOnce(&mut AotRuntime),
 {
@@ -509,14 +573,28 @@ fn is_vm_only_builtin(lower_name: &str) -> bool {
 }
 
 fn dispatch_builtin(aot: &mut AotRuntime, name: &str, args: &[Value]) -> Result<Value, Status> {
-    let lower = name.to_lowercase();
-    dispatch_builtin_normalized(aot, name, &lower, args)
+    let lower = crate::ops::lower_name(name);
+    let id = crate::builtins::lookup_builtin(&lower);
+    dispatch_builtin_normalized(aot, name, &lower, id, args)
+}
+
+fn resolve_runtime_builtin(
+    runtime: &mut Runtime,
+    name: &str,
+    id: Option<crate::builtins::BuiltinId>,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    match id {
+        Some(id) => runtime.call_builtin_resolved(name, id, args),
+        None => runtime.call_builtin_normalized(name, args),
+    }
 }
 
 fn dispatch_builtin_normalized(
     aot: &mut AotRuntime,
     name: &str,
     lower: &str,
+    id: Option<crate::builtins::BuiltinId>,
     args: &[Value],
 ) -> Result<Value, Status> {
     match lower {
@@ -563,7 +641,7 @@ fn dispatch_builtin_normalized(
                 );
                 return Err(aot.fail_bsl_message(message));
             }
-            let result = aot.runtime.call_builtin_normalized(lower, args);
+            let result = resolve_runtime_builtin(&mut aot.runtime, lower, id, args);
             aot.sync_runtime_output();
             match result {
                 Ok(value) => Ok(value),
@@ -574,7 +652,7 @@ fn dispatch_builtin_normalized(
             "Глобальная функция '{name}' не поддерживается в AOT-режиме"
         ))),
         _ => {
-            let result = aot.runtime.call_builtin_normalized(lower, args);
+            let result = resolve_runtime_builtin(&mut aot.runtime, lower, id, args);
             aot.sync_runtime_output();
             match result {
                 Ok(value) => Ok(value),
@@ -588,7 +666,7 @@ fn dispatch_builtin_normalized(
 /// globals and reads `BSLCO_GC_STRESS=1`. Returns null if construction panics
 /// (panics never unwind across the FFI boundary).
 #[no_mangle]
-pub extern "C" fn bsl_rt_new(module_count: u32) -> *mut Rt {
+pub extern "C-unwind" fn bsl_rt_new(module_count: u32) -> *mut Rt {
     match catch_unwind(AssertUnwindSafe(|| {
         Box::into_raw(Box::new(AotRuntime::new(module_count))).cast::<Rt>()
     })) {
@@ -599,7 +677,7 @@ pub extern "C" fn bsl_rt_new(module_count: u32) -> *mut Rt {
 
 /// Releases a runtime created by [`bsl_rt_new`]; null is a no-op.
 #[no_mangle]
-pub extern "C" fn bsl_rt_free(rt: *mut Rt) {
+pub extern "C-unwind" fn bsl_rt_free(rt: *mut Rt) {
     if rt.is_null() {
         return;
     }
@@ -610,13 +688,13 @@ pub extern "C" fn bsl_rt_free(rt: *mut Rt) {
 
 /// Registers a module's global slot count and native entry pointer.
 #[no_mangle]
-pub extern "C" fn bsl_rt_register_module(
+pub extern "C-unwind" fn bsl_rt_register_module(
     rt: *mut Rt,
     module_id: u32,
     global_count: u32,
     entry: NativeEntry,
 ) -> Status {
-    with_rt_status(rt, |aot| {
+    with_rt_status_caught(rt, |aot| {
         let index = module_id as usize;
         if index >= aot.modules.len() {
             return aot.fail_internal(format!("Неизвестный модуль: {module_id}"));
@@ -630,7 +708,7 @@ pub extern "C" fn bsl_rt_register_module(
 
 /// Runs module initialization at most once, propagating BSL/internal statuses.
 #[no_mangle]
-pub extern "C" fn bsl_ensure_module(rt: *mut Rt, module_id: u32) -> Status {
+pub extern "C-unwind" fn bsl_ensure_module(rt: *mut Rt, module_id: u32) -> Status {
     if rt.is_null() {
         return STATUS_INTERNAL;
     }
@@ -647,7 +725,15 @@ pub extern "C" fn bsl_ensure_module(rt: *mut Rt, module_id: u32) -> Status {
     match action {
         EnsureAction::Return(status) => status,
         EnsureAction::Invoke(entry) => {
-            let status = entry(rt, std::ptr::null(), 0, std::ptr::null_mut());
+            let status = match catch_unwind(AssertUnwindSafe(|| {
+                entry(rt, std::ptr::null(), 0, std::ptr::null_mut())
+            })) {
+                Ok(status) => status,
+                Err(_) => {
+                    record_panic(rt);
+                    STATUS_INTERNAL
+                }
+            };
             match catch_unwind(AssertUnwindSafe(|| {
                 let aot = unsafe { &mut *rt.cast::<AotRuntime>() };
                 aot.ensure_module_finish(module_id, status)
@@ -664,8 +750,8 @@ pub extern "C" fn bsl_ensure_module(rt: *mut Rt, module_id: u32) -> Status {
 
 /// Writes the captured output buffer to stdout and clears it.
 #[no_mangle]
-pub extern "C" fn bsl_rt_flush_output(rt: *mut Rt) {
-    with_rt_void(rt, |aot| {
+pub extern "C-unwind" fn bsl_rt_flush_output(rt: *mut Rt) {
+    with_rt_void_caught(rt, |aot| {
         aot.sync_runtime_output();
         if !aot.output.is_empty() {
             let mut stdout = std::io::stdout();
@@ -682,12 +768,12 @@ pub extern "C" fn bsl_rt_flush_output(rt: *mut Rt) {
 /// non-zero length or invalid UTF-8 records an internal error and returns
 /// [`STATUS_INTERNAL`].
 #[no_mangle]
-pub extern "C" fn bsl_rt_set_script_path(
+pub extern "C-unwind" fn bsl_rt_set_script_path(
     rt: *mut Rt,
     path_ptr: *const u8,
     path_len: u32,
 ) -> Status {
-    with_rt_status(rt, |aot| match read_utf8(path_ptr, path_len) {
+    with_rt_status_caught(rt, |aot| match read_utf8(path_ptr, path_len) {
         Ok(path) => {
             aot.set_script_path(PathBuf::from(path));
             STATUS_OK
@@ -702,8 +788,8 @@ pub extern "C" fn bsl_rt_set_script_path(
 /// or caught BSL exception; otherwise the current exception description is
 /// printed.
 #[no_mangle]
-pub extern "C" fn bsl_rt_print_exception(rt: *mut Rt) {
-    with_rt_void(rt, |aot| {
+pub extern "C-unwind" fn bsl_rt_print_exception(rt: *mut Rt) {
+    with_rt_void_caught(rt, |aot| {
         if let Some(description) = aot.exit_description() {
             let mut stderr = std::io::stderr();
             let _ = stderr.write_all(description.as_bytes());
@@ -717,7 +803,7 @@ pub extern "C" fn bsl_rt_print_exception(rt: *mut Rt) {
 /// [`STATUS_INTERNAL`]. Used by emitted code for unreachable branches and
 /// other non-BSL failures so process exit status 2 has a non-empty diagnostic.
 #[no_mangle]
-pub extern "C" fn bsl_fail_internal(rt: *mut Rt, msg_ptr: *const u8, msg_len: u32) -> Status {
+pub extern "C-unwind" fn bsl_fail_internal(rt: *mut Rt, msg_ptr: *const u8, msg_len: u32) -> Status {
     with_rt_status(rt, |aot| match read_utf8(msg_ptr, msg_len) {
         Ok(message) => aot.fail_internal(message),
         Err(error) => aot.fail_internal(error),
@@ -726,7 +812,7 @@ pub extern "C" fn bsl_fail_internal(rt: *mut Rt, msg_ptr: *const u8, msg_len: u3
 
 /// Registers a shadow frame covering `desc.slot_count` values at `slots`.
 #[no_mangle]
-pub extern "C" fn bsl_frame_push(rt: *mut Rt, slots: *mut Value, desc: *const FrameDesc) {
+pub extern "C-unwind" fn bsl_frame_push(rt: *mut Rt, slots: *mut Value, desc: *const FrameDesc) {
     with_rt_void(rt, |aot| {
         if desc.is_null() {
             return;
@@ -745,15 +831,15 @@ pub extern "C" fn bsl_frame_push(rt: *mut Rt, slots: *mut Value, desc: *const Fr
 
 /// Removes the most recently pushed shadow frame.
 #[no_mangle]
-pub extern "C" fn bsl_frame_pop(rt: *mut Rt) {
+pub extern "C-unwind" fn bsl_frame_pop(rt: *mut Rt) {
     with_rt_void(rt, |aot| {
         aot.frames.pop();
     });
 }
 
-/// GC safepoint; collects under GC stress or every 256 safepoints.
+/// GC safepoint; collects under GC stress or when the allocation threshold is reached.
 #[no_mangle]
-pub extern "C" fn bsl_safepoint(rt: *mut Rt) {
+pub extern "C-unwind" fn bsl_safepoint(rt: *mut Rt) {
     with_rt_void(rt, |aot| {
         aot.safepoint();
     });
@@ -761,7 +847,7 @@ pub extern "C" fn bsl_safepoint(rt: *mut Rt) {
 
 /// Reads a named local slot, dereferencing alias `Ref` values.
 #[no_mangle]
-pub extern "C" fn bsl_local_get(
+pub extern "C-unwind" fn bsl_local_get(
     rt: *mut Rt,
     slots_base: *mut Value,
     slot_index: u32,
@@ -771,12 +857,7 @@ pub extern "C" fn bsl_local_get(
         if slots_base.is_null() || out.is_null() {
             return aot.fail_internal("Нулевой указатель в bsl_local_get");
         }
-        if let Some(frame) = aot
-            .frames
-            .iter()
-            .rev()
-            .find(|frame| frame.slots == slots_base)
-        {
+        if let Some(frame) = find_frame(aot, slots_base) {
             if slot_index >= frame.slot_count {
                 return aot.fail_runtime(RuntimeError::InvalidOperand(format!(
                     "Локальный слот {slot_index} не найден"
@@ -799,7 +880,7 @@ pub extern "C" fn bsl_local_get(
 
 /// Writes a named local slot, dereferencing alias `Ref` values.
 #[no_mangle]
-pub extern "C" fn bsl_local_set(
+pub extern "C-unwind" fn bsl_local_set(
     rt: *mut Rt,
     slots_base: *mut Value,
     slot_index: u32,
@@ -812,12 +893,7 @@ pub extern "C" fn bsl_local_set(
         if slots_base.is_null() {
             return aot.fail_internal("Нулевой указатель слотов в bsl_local_set");
         }
-        if let Some(frame) = aot
-            .frames
-            .iter()
-            .rev()
-            .find(|frame| frame.slots == slots_base)
-        {
+        if let Some(frame) = find_frame(aot, slots_base) {
             if slot_index >= frame.slot_count {
                 return aot.fail_runtime(RuntimeError::InvalidOperand(format!(
                     "Локальный слот {slot_index} не найден"
@@ -840,7 +916,7 @@ pub extern "C" fn bsl_local_set(
 
 /// Reads a module global, dereferencing alias `Ref` values.
 #[no_mangle]
-pub extern "C" fn bsl_global_get(
+pub extern "C-unwind" fn bsl_global_get(
     rt: *mut Rt,
     module_id: u32,
     global_index: u32,
@@ -869,7 +945,7 @@ pub extern "C" fn bsl_global_get(
 
 /// Writes a module global, dereferencing alias `Ref` values.
 #[no_mangle]
-pub extern "C" fn bsl_global_set(
+pub extern "C-unwind" fn bsl_global_set(
     rt: *mut Rt,
     module_id: u32,
     global_index: u32,
@@ -902,7 +978,7 @@ pub extern "C" fn bsl_global_set(
 
 /// Returns an existing local alias or wraps the slot value in a new ref cell.
 #[no_mangle]
-pub extern "C" fn bsl_ref_make_local(
+pub extern "C-unwind" fn bsl_ref_make_local(
     rt: *mut Rt,
     slots_base: *mut Value,
     slot_index: u32,
@@ -912,12 +988,7 @@ pub extern "C" fn bsl_ref_make_local(
         if slots_base.is_null() || out.is_null() {
             return aot.fail_internal("Нулевой указатель в bsl_ref_make_local");
         }
-        if let Some(frame) = aot
-            .frames
-            .iter()
-            .rev()
-            .find(|frame| frame.slots == slots_base)
-        {
+        if let Some(frame) = find_frame(aot, slots_base) {
             if slot_index >= frame.slot_count {
                 return aot.fail_runtime(RuntimeError::InvalidOperand(format!(
                     "Локальный слот {slot_index} не найден"
@@ -940,7 +1011,7 @@ pub extern "C" fn bsl_ref_make_local(
 
 /// Returns an existing global alias or wraps the global value in a new cell.
 #[no_mangle]
-pub extern "C" fn bsl_ref_make_global(
+pub extern "C-unwind" fn bsl_ref_make_global(
     rt: *mut Rt,
     module_id: u32,
     global_index: u32,
@@ -973,7 +1044,7 @@ pub extern "C" fn bsl_ref_make_global(
 
 /// Creates a reference value targeting a named member.
 #[no_mangle]
-pub extern "C" fn bsl_ref_make_member(
+pub extern "C-unwind" fn bsl_ref_make_member(
     rt: *mut Rt,
     object: *const Value,
     name_ptr: *const u8,
@@ -987,11 +1058,11 @@ pub extern "C" fn bsl_ref_make_member(
         let Some(object) = read_value(object) else {
             return aot.fail_internal("Нулевой указатель объекта в bsl_ref_make_member");
         };
-        let name = match read_utf8(name_ptr, name_len) {
+        let name = match borrow_utf8(name_ptr, name_len) {
             Ok(name) => name,
             Err(message) => return aot.fail_internal(message),
         };
-        let id = aot.runtime.make_ref_member(object, &name);
+        let id = aot.runtime.make_ref_member(object, name);
         write_value(out, Value::ref_value(id));
         STATUS_OK
     })
@@ -999,7 +1070,7 @@ pub extern "C" fn bsl_ref_make_member(
 
 /// Creates a reference value targeting an index.
 #[no_mangle]
-pub extern "C" fn bsl_ref_make_index(
+pub extern "C-unwind" fn bsl_ref_make_index(
     rt: *mut Rt,
     object: *const Value,
     index: *const Value,
@@ -1023,7 +1094,7 @@ pub extern "C" fn bsl_ref_make_index(
 
 /// Dereferences a reference value into `out`.
 #[no_mangle]
-pub extern "C" fn bsl_ref_get(
+pub extern "C-unwind" fn bsl_ref_get(
     rt: *mut Rt,
     reference: *const Value,
     out: *mut Value,
@@ -1047,7 +1118,7 @@ pub extern "C" fn bsl_ref_get(
 
 /// Assigns through a reference value.
 #[no_mangle]
-pub extern "C" fn bsl_ref_set(
+pub extern "C-unwind" fn bsl_ref_set(
     rt: *mut Rt,
     reference: *const Value,
     value: *const Value,
@@ -1068,7 +1139,7 @@ pub extern "C" fn bsl_ref_set(
 
 /// Decodes a raw string literal using the shared BSL literal rules.
 #[no_mangle]
-pub extern "C" fn bsl_const_string(
+pub extern "C-unwind" fn bsl_const_string(
     rt: *mut Rt,
     raw_ptr: *const u8,
     raw_len: u32,
@@ -1101,7 +1172,7 @@ pub extern "C" fn bsl_const_string(
 
 /// Decodes a number literal using the shared integer/decimal rules.
 #[no_mangle]
-pub extern "C" fn bsl_const_number(
+pub extern "C-unwind" fn bsl_const_number(
     rt: *mut Rt,
     raw_ptr: *const u8,
     raw_len: u32,
@@ -1111,21 +1182,20 @@ pub extern "C" fn bsl_const_number(
         if out.is_null() {
             return aot.fail_internal("Нулевой указатель out в bsl_const_number");
         }
-        let raw = match read_utf8(raw_ptr, raw_len) {
+        let raw = match borrow_utf8(raw_ptr, raw_len) {
             Ok(raw) => raw,
             Err(message) => return aot.fail_internal(message),
         };
         let key = (raw_ptr as usize, raw_len);
-        let decimal_literal = raw.contains('.') || raw.contains('e') || raw.contains('E');
-        if decimal_literal {
-            if let Some(value) = aot.const_decimals.get(&key) {
-                write_value(out, *value);
-                return STATUS_OK;
-            }
+        if let Some(value) = aot.const_decimals.get(&key) {
+            write_value(out, *value);
+            return STATUS_OK;
         }
-        match parse_number_literal(&raw) {
+        match parse_number_literal(raw) {
             Ok(NumberLiteral::Int(value)) => {
-                write_value(out, Value::int(value));
+                let value = Value::int(value);
+                aot.const_decimals.insert(key, value);
+                write_value(out, value);
                 STATUS_OK
             }
             Ok(NumberLiteral::Decimal(decimal)) => {
@@ -1141,7 +1211,7 @@ pub extern "C" fn bsl_const_number(
 
 /// Decodes a date literal using the shared date rules.
 #[no_mangle]
-pub extern "C" fn bsl_const_date(
+pub extern "C-unwind" fn bsl_const_date(
     rt: *mut Rt,
     raw_ptr: *const u8,
     raw_len: u32,
@@ -1151,17 +1221,26 @@ pub extern "C" fn bsl_const_date(
         if out.is_null() {
             return aot.fail_internal("Нулевой указатель out в bsl_const_date");
         }
-        let raw = match read_utf8(raw_ptr, raw_len) {
+        let key = (raw_ptr as usize, raw_len);
+        if let Some(value) = aot.const_dates.get(&key) {
+            write_value(out, *value);
+            return STATUS_OK;
+        }
+        let raw = match borrow_utf8(raw_ptr, raw_len) {
             Ok(raw) => raw,
             Err(message) => return aot.fail_internal(message),
         };
-        match parse_date_literal(&raw) {
+        match parse_date_literal(raw) {
             Ok(DateLiteral::Empty) => {
-                write_value(out, Value::empty_date());
+                let value = Value::empty_date();
+                aot.const_dates.insert(key, value);
+                write_value(out, value);
                 STATUS_OK
             }
             Ok(DateLiteral::Date(seconds)) => {
-                write_value(out, Value::date(seconds));
+                let value = Value::date(seconds);
+                aot.const_dates.insert(key, value);
+                write_value(out, value);
                 STATUS_OK
             }
             Err(message) => aot.fail_bsl_message(message),
@@ -1171,7 +1250,7 @@ pub extern "C" fn bsl_const_date(
 
 /// Applies an [`bsl_abi::AotUnaryOp`] discriminator.
 #[no_mangle]
-pub extern "C" fn bsl_unary(
+pub extern "C-unwind" fn bsl_unary(
     rt: *mut Rt,
     op: u32,
     operand: *const Value,
@@ -1202,7 +1281,7 @@ pub extern "C" fn bsl_unary(
 
 /// Applies an [`bsl_abi::AotBinaryOp`] discriminator.
 #[no_mangle]
-pub extern "C" fn bsl_binary(
+pub extern "C-unwind" fn bsl_binary(
     rt: *mut Rt,
     op: u32,
     left: *const Value,
@@ -1247,7 +1326,7 @@ pub extern "C" fn bsl_binary(
 
 /// Converts any `Value` to BSL truthiness, writing 0 or 1 to `out_flag`.
 #[no_mangle]
-pub extern "C" fn bsl_to_bool(
+pub extern "C-unwind" fn bsl_to_bool(
     rt: *mut Rt,
     value: *const Value,
     out_flag: *mut i32,
@@ -1271,7 +1350,7 @@ pub extern "C" fn bsl_to_bool(
 
 /// Evaluates any value as a BSL condition, writing 0 or 1 to `out_flag`.
 #[no_mangle]
-pub extern "C" fn bsl_condition(
+pub extern "C-unwind" fn bsl_condition(
     rt: *mut Rt,
     value: *const Value,
     out_flag: *mut i32,
@@ -1281,7 +1360,7 @@ pub extern "C" fn bsl_condition(
 
 /// Constructs a runtime type by UTF-8 name with arguments.
 #[no_mangle]
-pub extern "C" fn bsl_new(
+pub extern "C-unwind" fn bsl_new(
     rt: *mut Rt,
     type_ptr: *const u8,
     type_len: u32,
@@ -1293,20 +1372,20 @@ pub extern "C" fn bsl_new(
         if out.is_null() {
             return aot.fail_internal("Нулевой указатель out в bsl_new");
         }
-        let type_name = match read_utf8(type_ptr, type_len) {
+        let type_name = match borrow_utf8(type_ptr, type_len) {
             Ok(name) => name,
             Err(message) => return aot.fail_internal(message),
         };
-        if matches!(type_name.to_lowercase().as_str(), "рефлектор" | "reflector") {
+        if matches!(crate::ops::lower_name(type_name).as_str(), "рефлектор" | "reflector") {
             return aot.fail_internal(
                 "Создание объекта типа 'Рефлектор' не поддерживается в AOT-режиме",
             );
         }
-        let args = match read_values(args_ptr, argc) {
+        let args = match borrow_values(args_ptr, argc) {
             Ok(args) => args,
             Err(message) => return aot.fail_internal(message),
         };
-        match aot.runtime.new_object(&type_name, &args) {
+        match aot.runtime.new_object(type_name, args) {
             Ok(value) => {
                 write_value(out, value);
                 STATUS_OK
@@ -1318,7 +1397,7 @@ pub extern "C" fn bsl_new(
 
 /// Reads a named member from an object value.
 #[no_mangle]
-pub extern "C" fn bsl_member_get(
+pub extern "C-unwind" fn bsl_member_get(
     rt: *mut Rt,
     object: *const Value,
     name_ptr: *const u8,
@@ -1332,11 +1411,11 @@ pub extern "C" fn bsl_member_get(
         let Some(object) = read_value(object) else {
             return aot.fail_internal("Нулевой указатель объекта в bsl_member_get");
         };
-        let name = match read_utf8(name_ptr, name_len) {
+        let name = match borrow_utf8(name_ptr, name_len) {
             Ok(name) => name,
             Err(message) => return aot.fail_internal(message),
         };
-        match aot.runtime.member_get(object, &name) {
+        match aot.runtime.member_get(object, name) {
             Ok(value) => {
                 write_value(out, value);
                 STATUS_OK
@@ -1348,7 +1427,7 @@ pub extern "C" fn bsl_member_get(
 
 /// Writes a named member on an object value.
 #[no_mangle]
-pub extern "C" fn bsl_member_set(
+pub extern "C-unwind" fn bsl_member_set(
     rt: *mut Rt,
     object: *const Value,
     name_ptr: *const u8,
@@ -1362,11 +1441,11 @@ pub extern "C" fn bsl_member_set(
         let Some(value) = read_value(value) else {
             return aot.fail_internal("Нулевой указатель значения в bsl_member_set");
         };
-        let name = match read_utf8(name_ptr, name_len) {
+        let name = match borrow_utf8(name_ptr, name_len) {
             Ok(name) => name,
             Err(message) => return aot.fail_internal(message),
         };
-        match aot.runtime.member_set(object, &name, value) {
+        match aot.runtime.member_set(object, name, value) {
             Ok(()) => STATUS_OK,
             Err(error) => aot.fail_runtime(error),
         }
@@ -1375,7 +1454,7 @@ pub extern "C" fn bsl_member_set(
 
 /// Reads an indexed element from an object value.
 #[no_mangle]
-pub extern "C" fn bsl_index_get(
+pub extern "C-unwind" fn bsl_index_get(
     rt: *mut Rt,
     object: *const Value,
     index: *const Value,
@@ -1403,7 +1482,7 @@ pub extern "C" fn bsl_index_get(
 
 /// Writes an indexed element on an object value.
 #[no_mangle]
-pub extern "C" fn bsl_index_set(
+pub extern "C-unwind" fn bsl_index_set(
     rt: *mut Rt,
     object: *const Value,
     index: *const Value,
@@ -1428,7 +1507,7 @@ pub extern "C" fn bsl_index_set(
 
 /// Creates an iterator value for a collection.
 #[no_mangle]
-pub extern "C" fn bsl_iterator_create(
+pub extern "C-unwind" fn bsl_iterator_create(
     rt: *mut Rt,
     collection: *const Value,
     out: *mut Value,
@@ -1452,7 +1531,7 @@ pub extern "C" fn bsl_iterator_create(
 
 /// Advances an iterator; writes the element and a bool `Value` done flag.
 #[no_mangle]
-pub extern "C" fn bsl_iterator_next(
+pub extern "C-unwind" fn bsl_iterator_next(
     rt: *mut Rt,
     iterator: *const Value,
     out_value: *mut Value,
@@ -1478,7 +1557,7 @@ pub extern "C" fn bsl_iterator_next(
 
 /// Closes an iterator and releases its resources.
 #[no_mangle]
-pub extern "C" fn bsl_iterator_close(rt: *mut Rt, iterator: *const Value) -> Status {
+pub extern "C-unwind" fn bsl_iterator_close(rt: *mut Rt, iterator: *const Value) -> Status {
     with_rt_status(rt, |aot| {
         let Some(iterator) = read_value(iterator) else {
             return aot.fail_internal("Нулевой указатель итератора в bsl_iterator_close");
@@ -1495,7 +1574,7 @@ pub extern "C" fn bsl_iterator_close(rt: *mut Rt, iterator: *const Value) -> Sta
 /// A missing property maps to the same `"Свойство не найдено"` BSL error text
 /// as the VM's `GlobalProperty` operation.
 #[no_mangle]
-pub extern "C" fn bsl_global_property(
+pub extern "C-unwind" fn bsl_global_property(
     rt: *mut Rt,
     name_ptr: *const u8,
     name_len: u32,
@@ -1505,11 +1584,11 @@ pub extern "C" fn bsl_global_property(
         if out.is_null() {
             return aot.fail_internal("Нулевой указатель out в bsl_global_property");
         }
-        let name = match read_utf8(name_ptr, name_len) {
+        let name = match borrow_utf8(name_ptr, name_len) {
             Ok(name) => name,
             Err(message) => return aot.fail_internal(message),
         };
-        match aot.runtime.global_property(&name) {
+        match aot.runtime.global_property(name) {
             Ok(value) => {
                 write_value(out, value);
                 STATUS_OK
@@ -1523,7 +1602,7 @@ pub extern "C" fn bsl_global_property(
 /// Invokes a global builtin by UTF-8 name; VM-only builtins return
 /// `STATUS_INTERNAL`.
 #[no_mangle]
-pub extern "C" fn bsl_call_builtin(
+pub extern "C-unwind" fn bsl_call_builtin(
     rt: *mut Rt,
     name_ptr: *const u8,
     name_len: u32,
@@ -1535,24 +1614,28 @@ pub extern "C" fn bsl_call_builtin(
         if out.is_null() {
             return aot.fail_internal("Нулевой указатель out в bsl_call_builtin");
         }
-        let name = match read_utf8(name_ptr, name_len) {
+        let name = match borrow_utf8(name_ptr, name_len) {
             Ok(name) => name,
             Err(message) => return aot.fail_internal(message),
         };
-        let args = match read_values(args_ptr, argc) {
+        let args = match borrow_values(args_ptr, argc) {
             Ok(args) => args,
             Err(message) => return aot.fail_internal(message),
         };
         let name_key = (name_ptr as usize, name_len);
-        let lower = match aot.builtin_names.get(&name_key).cloned() {
-            Some(lower) => lower,
+        let cached = match aot.builtin_names.get(&name_key).cloned() {
+            Some(cached) => cached,
             None => {
                 let lower: Rc<str> = Rc::from(name.to_lowercase());
-                aot.builtin_names.insert(name_key, lower.clone());
-                lower
+                let cached = BuiltinCallInfo {
+                    id: crate::builtins::lookup_builtin(&lower),
+                    lower,
+                };
+                aot.builtin_names.insert(name_key, cached.clone());
+                cached
             }
         };
-        match dispatch_builtin_normalized(aot, &name, &lower, &args) {
+        match dispatch_builtin_normalized(aot, name, &cached.lower, cached.id, args) {
             Ok(value) => {
                 write_value(out, value);
                 STATUS_OK
@@ -1565,7 +1648,7 @@ pub extern "C" fn bsl_call_builtin(
 /// Invokes a dynamic callable value; unsupported callables return
 /// `STATUS_INTERNAL`.
 #[no_mangle]
-pub extern "C" fn bsl_call_dynamic(
+pub extern "C-unwind" fn bsl_call_dynamic(
     rt: *mut Rt,
     callee: *const Value,
     args_ptr: *const Value,
@@ -1579,7 +1662,7 @@ pub extern "C" fn bsl_call_dynamic(
         let Some(callee) = read_value(callee) else {
             return aot.fail_internal("Нулевой указатель callee в bsl_call_dynamic");
         };
-        let args = match read_values(args_ptr, argc) {
+        let args = match borrow_values(args_ptr, argc) {
             Ok(args) => args,
             Err(message) => return aot.fail_internal(message),
         };
@@ -1625,7 +1708,7 @@ pub extern "C" fn bsl_call_dynamic(
         };
         match target {
             DynamicTarget::Bound { receiver, name } => {
-                let result = aot.runtime.call_method(receiver, &name, &args);
+                let result = aot.runtime.call_method(receiver, &name, args);
                 aot.sync_runtime_output();
                 match result {
                     Ok(value) => {
@@ -1635,7 +1718,7 @@ pub extern "C" fn bsl_call_dynamic(
                     Err(error) => aot.fail_runtime(error),
                 }
             }
-            DynamicTarget::Builtin { name } => match dispatch_builtin(aot, &name, &args) {
+            DynamicTarget::Builtin { name } => match dispatch_builtin(aot, &name, args) {
                 Ok(value) => {
                     write_value(out, value);
                     STATUS_OK
@@ -1650,7 +1733,7 @@ pub extern "C" fn bsl_call_dynamic(
 
 /// Raises a value as the current BSL exception and returns `STATUS_BSL`.
 #[no_mangle]
-pub extern "C" fn bsl_raise_value(rt: *mut Rt, value: *const Value) -> Status {
+pub extern "C-unwind" fn bsl_raise_value(rt: *mut Rt, value: *const Value) -> Status {
     with_rt_status(rt, |aot| {
         let Some(value) = read_value(value) else {
             return aot.fail_internal("Нулевой указатель значения в bsl_raise_value");
@@ -1666,7 +1749,7 @@ pub extern "C" fn bsl_raise_value(rt: *mut Rt, value: *const Value) -> Status {
 /// located ErrorInfo, ErrorInfo without a cause is wrapped with the original
 /// as cause, and ErrorInfo with a cause is stored as-is.
 #[no_mangle]
-pub extern "C" fn bsl_raise_value_at(
+pub extern "C-unwind" fn bsl_raise_value_at(
     rt: *mut Rt,
     value: *const Value,
     module_ptr: *const u8,
@@ -1704,7 +1787,7 @@ pub extern "C" fn bsl_raise_value_at(
 
 /// Raises a string exception from UTF-8 text and returns `STATUS_BSL`.
 #[no_mangle]
-pub extern "C" fn bsl_raise_message(rt: *mut Rt, msg_ptr: *const u8, msg_len: u32) -> Status {
+pub extern "C-unwind" fn bsl_raise_message(rt: *mut Rt, msg_ptr: *const u8, msg_len: u32) -> Status {
     with_rt_status(rt, |aot| {
         let message = match read_utf8(msg_ptr, msg_len) {
             Ok(message) => message,
@@ -1719,7 +1802,7 @@ pub extern "C" fn bsl_raise_message(rt: *mut Rt, msg_ptr: *const u8, msg_len: u3
 /// Re-raises the current exception or the top caught exception without
 /// popping the caught stack.
 #[no_mangle]
-pub extern "C" fn bsl_raise_current(rt: *mut Rt) -> Status {
+pub extern "C-unwind" fn bsl_raise_current(rt: *mut Rt) -> Status {
     with_rt_status(rt, |aot| {
         let mut value = aot.current_exception.take();
         if value.is_none() {
@@ -1736,7 +1819,7 @@ pub extern "C" fn bsl_raise_current(rt: *mut Rt) -> Status {
 
 /// Pushes the pending/current exception onto the caught stack and returns it.
 #[no_mangle]
-pub extern "C" fn bsl_catch_exception(rt: *mut Rt, out: *mut Value) -> Status {
+pub extern "C-unwind" fn bsl_catch_exception(rt: *mut Rt, out: *mut Value) -> Status {
     with_rt_status(rt, |aot| {
         if out.is_null() {
             return aot.fail_internal("Нулевой указатель out в bsl_catch_exception");
@@ -1759,7 +1842,7 @@ pub extern "C" fn bsl_catch_exception(rt: *mut Rt, out: *mut Value) -> Status {
 
 /// Pops one caught-exception scope at normal exit from a handler.
 #[no_mangle]
-pub extern "C" fn bsl_end_try(rt: *mut Rt) {
+pub extern "C-unwind" fn bsl_end_try(rt: *mut Rt) {
     with_rt_void(rt, |aot| {
         if let Some(frame) = aot.frames.last_mut() {
             frame.caught.pop();
@@ -1769,7 +1852,7 @@ pub extern "C" fn bsl_end_try(rt: *mut Rt) {
 
 /// Writes the top caught exception, else the current exception, to `out`.
 #[no_mangle]
-pub extern "C" fn bsl_current_exception_value(rt: *mut Rt, out: *mut Value) {
+pub extern "C-unwind" fn bsl_current_exception_value(rt: *mut Rt, out: *mut Value) {
     with_rt_void(rt, |aot| {
         if out.is_null() {
             return;

@@ -1656,3 +1656,22 @@ fn table_shift_large_offsets_return_bad_move_without_overflow() {
         );
     }
 }
+
+#[test]
+fn table_index_lookup_handles_non_integral_decimals() {
+    let mut rt = Runtime::new();
+    let table = new_table(&mut rt);
+    add_column(&mut rt, table, "К");
+    let indices = field(&mut rt, table, "Индексы");
+    call_s(&mut rt, indices, "Добавить", "К");
+    let row = add_row(&mut rt, table);
+    let value = rt.alloc_decimal(Decimal::parse("1.25").unwrap());
+    set_cell(&mut rt, row, "К", value);
+    let lookup = rt.alloc_decimal(Decimal::parse("1.250").unwrap());
+    let column = s(&mut rt, "К");
+    let found = call(&mut rt, table, "Найти", &[lookup, column]);
+    assert!(values_equal(&rt.heap, found, row).unwrap());
+    let other = rt.alloc_decimal(Decimal::parse("1.5").unwrap());
+    let column = s(&mut rt, "К");
+    assert_eq!(call(&mut rt, table, "Найти", &[other, column]), Value::undefined());
+}

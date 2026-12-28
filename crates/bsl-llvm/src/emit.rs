@@ -8,6 +8,7 @@
 //! GC safepoints.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::fmt::Display;
 use std::fmt::Write as _;
 
@@ -54,30 +55,48 @@ impl AotTarget {
     }
 }
 
-/// Computes the 1-based line number and source line text for a byte offset.
-fn source_line_at(source: &str, offset: usize) -> (u32, String) {
-    let bytes = source.as_bytes();
-    let offset = offset.min(bytes.len());
-    let line_start = bytes[..offset]
-        .iter()
-        .rposition(|&byte| byte == b'\n')
-        .map(|index| index + 1)
-        .unwrap_or(0);
-    let line_end = bytes[offset..]
-        .iter()
-        .position(|&byte| byte == b'\n')
-        .map(|index| offset + index)
-        .unwrap_or(bytes.len());
-    let line = bytes[..offset]
-        .iter()
-        .filter(|&&byte| byte == b'\n')
-        .count() as u32
-        + 1;
-    let mut line_text = String::from_utf8_lossy(&bytes[line_start..line_end]).into_owned();
-    if line_text.ends_with('\r') {
-        line_text.pop();
+/// Precomputed line-start index for source-position lookups during emission.
+struct SourceLines<'a> {
+    source: &'a str,
+    starts: Vec<usize>,
+}
+
+impl<'a> SourceLines<'a> {
+    fn new(source: &'a str) -> Self {
+        let mut starts = vec![0usize];
+        for (index, byte) in source.bytes().enumerate() {
+            if byte == b'\n' {
+                starts.push(index + 1);
+            }
+        }
+        Self { source, starts }
     }
-    (line, line_text)
+
+    fn len(&self) -> usize {
+        self.source.len()
+    }
+
+    /// Computes the 1-based line number and source line text for a byte offset.
+    fn line_at(&self, offset: usize) -> (u32, String) {
+        let bytes = self.source.as_bytes();
+        let offset = offset.min(bytes.len());
+        let line_index = self
+            .starts
+            .partition_point(|&start| start <= offset)
+            .saturating_sub(1);
+        let line_start = self.starts.get(line_index).copied().unwrap_or(0);
+        let line_end = self
+            .starts
+            .get(line_index + 1)
+            .map(|&next| next.saturating_sub(1))
+            .unwrap_or(bytes.len());
+        let mut line_text =
+            String::from_utf8_lossy(&bytes[line_start..line_end.min(bytes.len())]).into_owned();
+        if line_text.ends_with('\r') {
+            line_text.pop();
+        }
+        ((line_index + 1) as u32, line_text)
+    }
 }
 
 /// Errors produced by the LLVM emitter.
@@ -156,18 +175,14 @@ fn emit_program_core_impl(
     sources: &[Option<&str>],
 ) -> Result<LlvmProgram, LlvmError> {
     let (emitted_modules, _) = emit_program_modules(program, modules, target, sources)?;
-    let modules_meta: Vec<LlvmModule> = emitted_modules
-        .iter()
-        .map(|emitted| emitted.module.clone())
-        .collect();
     let main_ir = match script_path {
         Some(script_path) => emit_main_ir_with_mode(
             target,
             modules,
-            &modules_meta,
+            &emitted_modules,
             MainMode::WithPath(script_path),
         )?,
-        None => emit_main_ir(target, modules, &modules_meta)?,
+        None => emit_main_ir(target, modules, &emitted_modules)?,
     };
     Ok(assemble_program(target, emitted_modules, main_ir))
 }
@@ -228,14 +243,10 @@ pub fn emit_test_program_core_with_sources(
 ) -> Result<LlvmProgram, LlvmError> {
     let (emitted_modules, index) = emit_program_modules(program, modules, target, sources)?;
     let test_exports = resolve_test_exports(program, modules, &index, entry_module)?;
-    let modules_meta: Vec<LlvmModule> = emitted_modules
-        .iter()
-        .map(|emitted| emitted.module.clone())
-        .collect();
     let main_ir = emit_main_ir_with_mode(
         target,
         modules,
-        &modules_meta,
+        &emitted_modules,
         MainMode::Test {
             script_path,
             exports: &test_exports,
@@ -539,8 +550,8 @@ impl ProgramIndex {
 
 struct StringPool {
     module_id: ModuleId,
-    names: HashMap<String, String>,
-    definitions: Vec<(String, Vec<u8>)>,
+    names: HashMap<String, Rc<str>>,
+    definitions: Vec<(Rc<str>, Vec<u8>)>,
 }
 
 impl StringPool {
@@ -552,51 +563,59 @@ impl StringPool {
         }
     }
 
-    fn intern(&mut self, text: &str) -> String {
+    fn intern(&mut self, text: &str) -> Rc<str> {
         if let Some(name) = self.names.get(text) {
             return name.clone();
         }
-        let name = format!("bsl.str.m{}.{}", self.module_id, self.definitions.len());
+        let raw = format!("bsl.str.m{}.{}", self.module_id, self.definitions.len());
+        let name: Rc<str> = Rc::from(raw.as_str());
         self.names.insert(text.to_string(), name.clone());
         self.definitions
             .push((name.clone(), text.as_bytes().to_vec()));
         name
     }
 
-    fn symbol(&self, text: &str) -> String {
+    fn symbol(&self, text: &str) -> Rc<str> {
         self.names
             .get(text)
             .cloned()
             .unwrap_or_else(|| panic!("string literal was not interned: {text:?}"))
     }
 
-    fn render(&self) -> String {
-        let mut out = String::new();
+    fn render_into(&self, out: &mut String) {
         for (name, bytes) in &self.definitions {
-            writeln!(
-                out,
-                "@{name} = private unnamed_addr constant [{} x i8] c\"{}\\00\", align 1",
-                bytes.len() + 1,
-                escape_ir_bytes(bytes)
-            )
-            .unwrap();
+            out.push('@');
+            out.push_str(name);
+            out.push_str(" = private unnamed_addr constant [");
+            out.push_str(&(bytes.len() + 1).to_string());
+            out.push_str(" x i8] c\"");
+            escape_ir_bytes_into(bytes, out);
+            out.push_str("\\00\", align 1\n");
         }
-        out
+    }
+}
+
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+fn push_hex(out: &mut String, byte: u8) {
+    out.push('\\');
+    out.push(HEX[(byte >> 4) as usize] as char);
+    out.push(HEX[(byte & 0x0f) as usize] as char);
+}
+
+fn escape_ir_bytes_into(bytes: &[u8], out: &mut String) {
+    for &byte in bytes {
+        match byte {
+            b'"' | b'\\' => push_hex(out, byte),
+            0x20..=0x7e => out.push(byte as char),
+            _ => push_hex(out, byte),
+        }
     }
 }
 
 fn escape_ir_bytes(bytes: &[u8]) -> String {
-    let mut out = String::new();
-    for &byte in bytes {
-        match byte {
-            b'"' | b'\\' => {
-                out.push('\\');
-                out.push_str(&format!("{byte:02X}"));
-            }
-            0x20..=0x7e => out.push(byte as char),
-            _ => out.push_str(&format!("\\{byte:02X}")),
-        }
-    }
+    let mut out = String::with_capacity(bytes.len() * 2);
+    escape_ir_bytes_into(bytes, &mut out);
     out
 }
 
@@ -656,7 +675,7 @@ impl<'a> MainMode<'a> {
 fn emit_main_ir(
     target: AotTarget,
     modules: &[AirModule],
-    emitted_modules: &[LlvmModule],
+    emitted_modules: &[EmittedModule],
 ) -> Result<String, LlvmError> {
     emit_main_ir_with_mode(target, modules, emitted_modules, MainMode::Normal)
 }
@@ -664,11 +683,12 @@ fn emit_main_ir(
 fn emit_main_ir_with_mode(
     target: AotTarget,
     modules: &[AirModule],
-    emitted_modules: &[LlvmModule],
+    emitted_modules: &[EmittedModule],
     mode: MainMode<'_>,
 ) -> Result<String, LlvmError> {
     let mut entries: Vec<(String, usize)> = Vec::with_capacity(emitted_modules.len());
-    for (module_index, meta) in emitted_modules.iter().enumerate() {
+    for (module_index, emitted) in emitted_modules.iter().enumerate() {
+        let meta = &emitted.module;
         let module_id = module_index as ModuleId;
         let symbol = match &meta.entry_symbol {
             Some(symbol) => symbol.clone(),
@@ -1048,7 +1068,7 @@ fn scan_module(
     index: &ProgramIndex,
     module_id: ModuleId,
     module: &AirModule,
-    source: Option<&str>,
+    source: Option<&SourceLines<'_>>,
     strings: &mut StringPool,
 ) -> Result<Vec<String>, LlvmError> {
     let mut external_functions: Vec<String> = Vec::new();
@@ -1076,7 +1096,7 @@ fn scan_module(
                 if let Some(source) = source {
                     if span.start <= source.len() {
                         strings.intern(&module.name);
-                        let (_, line_text) = source_line_at(source, span.start);
+                        let (_, line_text) = source.line_at(span.start);
                         strings.intern(&line_text);
                     }
                 }
@@ -1194,8 +1214,10 @@ fn emit_module(
     source: Option<&str>,
 ) -> Result<EmittedModule, LlvmError> {
     let mut strings = StringPool::new(module_id);
+    let source_lines = source.map(SourceLines::new);
+    let source_lines = source_lines.as_ref();
     let external_functions = scan_module(
-        program, modules, index, module_id, module, source, &mut strings,
+        program, modules, index, module_id, module, source_lines, &mut strings,
     )?;
 
     let mut ir = String::new();
@@ -1226,7 +1248,7 @@ fn emit_module(
     }
     writeln!(ir).unwrap();
     writeln!(ir, "; module constants").unwrap();
-    ir.push_str(&strings.render());
+    strings.render_into(&mut ir);
     for function in &module.functions {
         let total_slots = function.slots.len() + function.value_count as usize;
         writeln!(
@@ -1258,9 +1280,17 @@ fn emit_module(
             air_name: function.name.clone(),
             is_entry,
         });
-        ir.push_str(&emit_function(
-            program, modules, index, module_id, module, function, &strings, source,
-        )?);
+        emit_function_into(
+            program,
+            modules,
+            index,
+            module_id,
+            module,
+            function,
+            &strings,
+            source_lines,
+            &mut ir,
+        )?;
     }
 
     Ok(EmittedModule {
@@ -1276,7 +1306,7 @@ fn emit_module(
     })
 }
 
-fn emit_function<'a, 's>(
+fn emit_function_into<'a, 's, 'o>(
     program: &'a LinkedProgram,
     modules: &'a [AirModule],
     index: &'a ProgramIndex,
@@ -1284,8 +1314,9 @@ fn emit_function<'a, 's>(
     module: &'a AirModule,
     function: &'a AirFunction,
     strings: &'a StringPool,
-    module_source: Option<&'s str>,
-) -> Result<String, LlvmError> {
+    module_source: Option<&'s SourceLines<'s>>,
+    out: &'o mut String,
+) -> Result<(), LlvmError> {
     let mut emitter = FunctionEmitter::new(
         program,
         modules,
@@ -1295,66 +1326,90 @@ fn emit_function<'a, 's>(
         function,
         strings,
         module_source,
+        out,
     );
-    emitter.emit()?;
-    Ok(emitter.out)
+    emitter.emit()
 }
 
 struct FunctionPlan {
-    arg_buffer_lens: Vec<usize>,
+    arg_buffer_len: usize,
     needs_flag: bool,
     needs_retval: bool,
     needs_scratch: bool,
     has_return: bool,
+    /// True when the function can reach a safepoint (call, back edge, catch
+    /// scope) and therefore must register a GC-visible shadow frame.
+    needs_frame: bool,
 }
 
 fn plan_function(function: &AirFunction) -> FunctionPlan {
     let mut plan = FunctionPlan {
-        arg_buffer_lens: Vec::new(),
+        arg_buffer_len: 0,
         needs_flag: false,
         needs_retval: false,
         needs_scratch: false,
         has_return: false,
+        // Module entry functions are invoked directly from the runtime and
+        // default-thunk calls can reach a safepoint during prologue binding;
+        // both keep a frame even without internal block calls.
+        needs_frame: function.name == "$entry"
+            || function
+                .params
+                .iter()
+                .any(|param| param.default_thunk.is_some()),
+    };
+    let mut note_args = |args: &[ValueId]| {
+        if args.len() > plan.arg_buffer_len {
+            plan.arg_buffer_len = args.len();
+        }
     };
     for block in &function.blocks {
         match &block.terminator {
-            AirTerminator::Branch { .. } => plan.needs_flag = true,
+            AirTerminator::Branch {
+                then_block,
+                else_block,
+                ..
+            } => {
+                plan.needs_flag = true;
+                if *then_block <= block.id || *else_block <= block.id {
+                    plan.needs_frame = true;
+                }
+            }
+            AirTerminator::Jump(target) => {
+                if *target <= block.id {
+                    plan.needs_frame = true;
+                }
+            }
             AirTerminator::Return { .. } => {
                 plan.has_return = true;
                 plan.needs_retval = true;
             }
+            AirTerminator::Raise { value: None, .. } => plan.needs_frame = true,
             _ => {}
         }
         for op in &block.ops {
             match &op.instr {
                 AirInstr::ToBool { .. } => plan.needs_flag = true,
-                AirInstr::Call { dest, target, args } => match target {
-                    AirCallTarget::Method { .. } | AirCallTarget::Imported { .. } => {
-                        if !args.is_empty() {
-                            plan.arg_buffer_lens.push(args.len());
-                        }
+                AirInstr::Call { dest, target, args } => {
+                    note_args(args);
+                    plan.needs_frame = true;
+                    if matches!(
+                        target,
+                        AirCallTarget::Global { .. } | AirCallTarget::Dynamic(_)
+                    ) && dest.is_none()
+                    {
+                        plan.needs_scratch = true;
                     }
-                    AirCallTarget::Global { .. } => {
-                        if !args.is_empty() {
-                            plan.arg_buffer_lens.push(args.len());
-                        }
-                        if dest.is_none() {
-                            plan.needs_scratch = true;
-                        }
-                    }
-                    AirCallTarget::Dynamic(_) => {
-                        if !args.is_empty() {
-                            plan.arg_buffer_lens.push(args.len());
-                        }
-                        if dest.is_none() {
-                            plan.needs_scratch = true;
-                        }
-                    }
-                },
+                }
                 AirInstr::New { args, .. } => {
-                    if !args.is_empty() {
-                        plan.arg_buffer_lens.push(args.len());
-                    }
+                    note_args(args);
+                    plan.needs_frame = true;
+                }
+                AirInstr::CatchException { .. } | AirInstr::EndTry => {
+                    plan.needs_frame = true;
+                }
+                AirInstr::ImportedVar { .. } => {
+                    plan.needs_frame = true;
                 }
                 _ => {}
             }
@@ -1363,7 +1418,7 @@ fn plan_function(function: &AirFunction) -> FunctionPlan {
     plan
 }
 
-struct FunctionEmitter<'a, 's> {
+struct FunctionEmitter<'a, 's, 'o> {
     program: &'a LinkedProgram,
     modules: &'a [AirModule],
     index: &'a ProgramIndex,
@@ -1371,19 +1426,17 @@ struct FunctionEmitter<'a, 's> {
     module: &'a AirModule,
     function: &'a AirFunction,
     strings: &'a StringPool,
-    module_source: Option<&'s str>,
+    module_source: Option<&'s SourceLines<'s>>,
     plan: FunctionPlan,
     local_slots: usize,
     alloc_slots: usize,
-    out: String,
+    out: &'o mut String,
     temp_counter: u32,
     cont_counter: u32,
     last_was_safepoint: bool,
-    arg_buffers: Vec<String>,
-    next_arg_buffer: usize,
 }
 
-impl<'a, 's> FunctionEmitter<'a, 's> {
+impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
     fn new(
         program: &'a LinkedProgram,
         modules: &'a [AirModule],
@@ -1392,15 +1445,13 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
         module: &'a AirModule,
         function: &'a AirFunction,
         strings: &'a StringPool,
-        module_source: Option<&'s str>,
+        module_source: Option<&'s SourceLines<'s>>,
+        out: &'o mut String,
     ) -> Self {
         let plan = plan_function(function);
         let local_slots = function.slots.len();
         let total_slots = local_slots + function.value_count as usize;
         let alloc_slots = total_slots.max(1);
-        let arg_buffers = (0..plan.arg_buffer_lens.len())
-            .map(|buffer_index| format!("bsl.args.{buffer_index}"))
-            .collect();
         Self {
             program,
             modules,
@@ -1413,12 +1464,10 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
             plan,
             local_slots,
             alloc_slots,
-            out: String::new(),
+            out,
             temp_counter: 0,
             cont_counter: 0,
             last_was_safepoint: false,
-            arg_buffers,
-            next_arg_buffer: 0,
         }
     }
 
@@ -1438,6 +1487,12 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
 
     fn next_cont_label(&mut self) -> String {
         let label = format!("air.cont.{}", self.cont_counter);
+        self.cont_counter += 1;
+        label
+    }
+
+    fn next_label(&mut self, prefix: &str) -> String {
+        let label = format!("bsl.{prefix}.{}", self.cont_counter);
         self.cont_counter += 1;
         label
     }
@@ -1519,9 +1574,10 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
         let status = self.temp("st");
         self.emit_line(&format!("{status} = call i32 {callee}({args})"));
         self.status_switch(&status, unwind);
-        if safepoint_after {
-            self.emit_safepoint();
-        }
+        // Safepoints are emitted explicitly at function entry, call sites and
+        // back edges, matching docs/architecture.md, instead of after every
+        // runtime helper. The parameter is kept for call-site readability.
+        let _ = safepoint_after;
     }
 
     fn emit_raise_message(&mut self, message: &str) {
@@ -1545,17 +1601,18 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
             let ptr = self.slot_ptr(index);
             self.store_const(&ptr, 0, 0);
         }
-        let frame_desc = self.frame_desc_symbol();
-        self.emit_line(&format!(
-            "call void @bsl_frame_push(ptr %rt, ptr %slots, ptr @{frame_desc})"
-        ));
+        if self.plan.needs_frame {
+            let frame_desc = self.frame_desc_symbol();
+            self.emit_line(&format!(
+                "call void @bsl_frame_push(ptr %rt, ptr %slots, ptr @{frame_desc})"
+            ));
+        }
         self.emit_prologue_binding();
         for block in &self.function.blocks {
             self.emit_air_block(block)?;
         }
         self.emit_exit_blocks();
         self.raw_line("}");
-        debug_assert_eq!(self.next_arg_buffer, self.arg_buffers.len());
         Ok(())
     }
 
@@ -1573,10 +1630,10 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
         if self.plan.needs_scratch {
             self.emit_line("%bsl.scratch = alloca %bsl.Value, align 8");
         }
-        let arg_buffer_lens = self.plan.arg_buffer_lens.clone();
-        for (buffer_index, length) in arg_buffer_lens.iter().enumerate() {
+        if self.plan.arg_buffer_len > 0 {
             self.emit_line(&format!(
-                "%bsl.args.{buffer_index} = alloca [{length} x %bsl.Value], align 8"
+                "%bsl.args = alloca [{} x %bsl.Value], align 8",
+                self.plan.arg_buffer_len
             ));
         }
     }
@@ -1715,11 +1772,10 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
 
     fn emit_air_block(&mut self, block: &AirBlock) -> Result<(), LlvmError> {
         self.label(&format!("air.b{}", block.id));
-        self.emit_safepoint();
         for op in &block.ops {
             self.emit_op(op)?;
         }
-        self.emit_terminator(&block.terminator);
+        self.emit_terminator(&block.terminator, block.id);
         Ok(())
     }
 
@@ -1735,9 +1791,12 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
                         self.store_const(&dest_ptr, 2, u64::from(*value));
                     }
                     AirConst::Omitted => self.store_const(&dest_ptr, 10, 0),
-                    AirConst::Number(raw) => {
-                        self.emit_const_decode("bsl_const_number", raw, &dest_ptr, unwind);
-                    }
+                    AirConst::Number(raw) => match parse_int_literal(raw) {
+                        Some(value) => self.store_const(&dest_ptr, 3, value as u64),
+                        None => {
+                            self.emit_const_decode("bsl_const_number", raw, &dest_ptr, unwind);
+                        }
+                    },
                     AirConst::String(raw) => {
                         self.emit_const_decode("bsl_const_string", raw, &dest_ptr, unwind);
                     }
@@ -1749,12 +1808,7 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
             AirInstr::SlotGet { dest, slot } => {
                 let dest_ptr = self.value_ptr(*dest);
                 match slot {
-                    SlotRef::Local(index) => self.emit_status_invoke(
-                        "@bsl_local_get",
-                        &format!("ptr %rt, ptr %slots, i32 {index}, ptr {dest_ptr}"),
-                        unwind,
-                        true,
-                    ),
+                    SlotRef::Local(index) => self.emit_local_get(*index, &dest_ptr, unwind),
                     SlotRef::Global(index) => self.emit_status_invoke(
                         "@bsl_global_get",
                         &format!(
@@ -1762,19 +1816,14 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
                             self.module_id
                         ),
                         unwind,
-                        true,
+                        false,
                     ),
                 }
             }
             AirInstr::SlotSet { slot, value } => {
                 let value_ptr = self.value_ptr(*value);
                 match slot {
-                    SlotRef::Local(index) => self.emit_status_invoke(
-                        "@bsl_local_set",
-                        &format!("ptr %rt, ptr %slots, i32 {index}, ptr {value_ptr}"),
-                        unwind,
-                        true,
-                    ),
+                    SlotRef::Local(index) => self.emit_local_set(*index, &value_ptr, unwind),
                     SlotRef::Global(index) => self.emit_status_invoke(
                         "@bsl_global_set",
                         &format!(
@@ -1782,7 +1831,7 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
                             self.module_id
                         ),
                         unwind,
-                        true,
+                        false,
                     ),
                 }
             }
@@ -1861,24 +1910,8 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
             }
             AirInstr::ToBool { dest, value } => {
                 let value_ptr = self.value_ptr(*value);
-                let status = self.temp("st");
-                self.emit_line(&format!(
-                    "{status} = call i32 @bsl_to_bool(ptr %rt, ptr {value_ptr}, ptr %bsl.flag)"
-                ));
-                self.status_switch(&status, unwind);
-                let flag = self.temp("flag");
-                self.emit_line(&format!("{flag} = load i32, ptr %bsl.flag, align 4"));
-                let payload = self.temp("payload");
-                self.emit_line(&format!("{payload} = zext i32 {flag} to i64"));
-                let bool_value = self.temp("boolval");
-                self.emit_line(&format!(
-                    "{bool_value} = insertvalue %bsl.Value {{ i8 2, [7 x i8] zeroinitializer, i64 0 }}, i64 {payload}, 2"
-                ));
                 let dest_ptr = self.value_ptr(*dest);
-                self.emit_line(&format!(
-                    "store %bsl.Value {bool_value}, ptr {dest_ptr}, align 8"
-                ));
-                self.emit_safepoint();
+                self.emit_to_bool_fast(&value_ptr, &dest_ptr, unwind);
             }
             AirInstr::Unary { dest, op, operand } => {
                 let operand_ptr = self.value_ptr(*operand);
@@ -1902,15 +1935,38 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
                 let left_ptr = self.value_ptr(*left);
                 let right_ptr = self.value_ptr(*right);
                 let dest_ptr = self.value_ptr(*dest);
-                self.emit_status_invoke(
-                    "@bsl_binary",
-                    &format!(
-                        "ptr %rt, i32 {}, ptr {left_ptr}, ptr {right_ptr}, ptr {dest_ptr}",
-                        binary_code(*op)
-                    ),
-                    unwind,
-                    true,
-                );
+                if matches!(
+                    op,
+                    BinaryOp::Add
+                        | BinaryOp::Sub
+                        | BinaryOp::Mul
+                        | BinaryOp::Div
+                        | BinaryOp::Mod
+                        | BinaryOp::Eq
+                        | BinaryOp::NotEq
+                        | BinaryOp::Lt
+                        | BinaryOp::Le
+                        | BinaryOp::Gt
+                        | BinaryOp::Ge
+                ) {
+                    self.emit_binary_fast(
+                        *op,
+                        &left_ptr,
+                        &right_ptr,
+                        &dest_ptr,
+                        unwind,
+                    );
+                } else {
+                    self.emit_status_invoke(
+                        "@bsl_binary",
+                        &format!(
+                            "ptr %rt, i32 {}, ptr {left_ptr}, ptr {right_ptr}, ptr {dest_ptr}",
+                            binary_code(*op)
+                        ),
+                        unwind,
+                        false,
+                    );
+                }
             }
             AirInstr::MemberGet { dest, object, name } => {
                 let dest_ptr = self.value_ptr(*dest);
@@ -2022,6 +2078,7 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
                     unwind,
                     true,
                 );
+                self.emit_safepoint();
             }
             AirInstr::IteratorCreate { dest, collection } => {
                 let dest_ptr = self.value_ptr(*dest);
@@ -2095,7 +2152,6 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
             }
             AirInstr::EndTry => {
                 self.emit_line("call void @bsl_end_try(ptr %rt)");
-                self.emit_safepoint();
             }
             other => {
                 return Err(LlvmError::Unsupported(format!(
@@ -2121,7 +2177,7 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
             &format!("@{helper}"),
             &format!("ptr %rt, ptr @{symbol}, i32 {}, ptr {dest_ptr}", raw.len()),
             unwind,
-            true,
+            false,
         );
     }
 
@@ -2132,12 +2188,284 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
             unwind,
             true,
         );
+        self.emit_safepoint();
     }
 
     fn consume_arg_buffer(&mut self) -> String {
-        let name = self.arg_buffers[self.next_arg_buffer].clone();
-        self.next_arg_buffer += 1;
-        name
+        "bsl.args".to_string()
+    }
+
+    /// Emits an inline fast path for reading a local slot: if the slot does
+    /// not contain a `Ref` alias the value is copied directly, otherwise the
+    /// `bsl_local_get` helper dereferences it.
+    fn emit_local_get(&mut self, index: u32, dest_ptr: &str, unwind: Option<BlockId>) {
+        let source_ptr = self.slot_ptr(index as usize);
+        let loaded = self.temp("slotv");
+        self.emit_line(&format!(
+            "{loaded} = load %bsl.Value, ptr {source_ptr}, align 8"
+        ));
+        let tag = self.temp("tag");
+        self.emit_line(&format!("{tag} = extractvalue %bsl.Value {loaded}, 0"));
+        let is_ref = self.temp("isref");
+        self.emit_line(&format!("{is_ref} = icmp eq i8 {tag}, 9"));
+        let fast = self.next_label("loc.get.fast");
+        let slow = self.next_label("loc.get.slow");
+        let join = self.next_label("loc.get.join");
+        self.emit_line(&format!("br i1 {is_ref}, label %{slow}, label %{fast}"));
+        self.label(&fast);
+        self.emit_line(&format!(
+            "store %bsl.Value {loaded}, ptr {dest_ptr}, align 8"
+        ));
+        self.emit_line(&format!("br label %{join}"));
+        self.label(&slow);
+        self.emit_status_invoke(
+            "@bsl_local_get",
+            &format!("ptr %rt, ptr %slots, i32 {index}, ptr {dest_ptr}"),
+            unwind,
+            false,
+        );
+        self.emit_line(&format!("br label %{join}"));
+        self.label(&join);
+    }
+
+    /// Emits an inline fast path for writing a local slot: direct store for
+    /// plain values, `bsl_local_set` only for alias (`Ref`) slots.
+    fn emit_local_set(&mut self, index: u32, value_ptr: &str, unwind: Option<BlockId>) {
+        let slot_ptr = self.slot_ptr(index as usize);
+        let value = self.temp("setv");
+        self.emit_line(&format!(
+            "{value} = load %bsl.Value, ptr {value_ptr}, align 8"
+        ));
+        let existing = self.temp("oldv");
+        self.emit_line(&format!(
+            "{existing} = load %bsl.Value, ptr {slot_ptr}, align 8"
+        ));
+        let tag = self.temp("tag");
+        self.emit_line(&format!(
+            "{tag} = extractvalue %bsl.Value {existing}, 0"
+        ));
+        let is_ref = self.temp("isref");
+        self.emit_line(&format!("{is_ref} = icmp eq i8 {tag}, 9"));
+        let fast = self.next_label("loc.set.fast");
+        let slow = self.next_label("loc.set.slow");
+        let join = self.next_label("loc.set.join");
+        self.emit_line(&format!("br i1 {is_ref}, label %{slow}, label %{fast}"));
+        self.label(&fast);
+        self.emit_line(&format!(
+            "store %bsl.Value {value}, ptr {slot_ptr}, align 8"
+        ));
+        self.emit_line(&format!("br label %{join}"));
+        self.label(&slow);
+        self.emit_status_invoke(
+            "@bsl_local_set",
+            &format!("ptr %rt, ptr %slots, i32 {index}, ptr {value_ptr}"),
+            unwind,
+            false,
+        );
+        self.emit_line(&format!("br label %{join}"));
+        self.label(&join);
+    }
+
+    /// Converts a value to a `Bool` with an inline fast path for `Bool`/`Int`.
+    fn emit_to_bool_fast(&mut self, value_ptr: &str, dest_ptr: &str, unwind: Option<BlockId>) {
+        let value = self.temp("tobv");
+        self.emit_line(&format!(
+            "{value} = load %bsl.Value, ptr {value_ptr}, align 8"
+        ));
+        let tag = self.temp("tag");
+        self.emit_line(&format!("{tag} = extractvalue %bsl.Value {value}, 0"));
+        let is_bool = self.temp("isbool");
+        self.emit_line(&format!("{is_bool} = icmp eq i8 {tag}, 2"));
+        let is_int = self.temp("isint");
+        self.emit_line(&format!("{is_int} = icmp eq i8 {tag}, 3"));
+        let simple = self.temp("simple");
+        self.emit_line(&format!("{simple} = or i1 {is_bool}, {is_int}"));
+        let fast = self.next_label("tob.fast");
+        let slow = self.next_label("tob.slow");
+        let join = self.next_label("tob.join");
+        self.emit_line(&format!("br i1 {simple}, label %{fast}, label %{slow}"));
+        self.label(&fast);
+        let payload = self.temp("payload");
+        self.emit_line(&format!("{payload} = extractvalue %bsl.Value {value}, 2"));
+        let nonzero = self.temp("nz");
+        self.emit_line(&format!("{nonzero} = icmp ne i64 {payload}, 0"));
+        let flag64 = self.temp("flag64");
+        self.emit_line(&format!("{flag64} = zext i1 {nonzero} to i64"));
+        let bool_value = self.temp("boolval");
+        self.emit_line(&format!(
+            "{bool_value} = insertvalue %bsl.Value {{ i8 2, [7 x i8] zeroinitializer, i64 0 }}, i64 {flag64}, 2"
+        ));
+        self.emit_line(&format!(
+            "store %bsl.Value {bool_value}, ptr {dest_ptr}, align 8"
+        ));
+        self.emit_line(&format!("br label %{join}"));
+        self.label(&slow);
+        let status = self.temp("st");
+        self.emit_line(&format!(
+            "{status} = call i32 @bsl_to_bool(ptr %rt, ptr {value_ptr}, ptr %bsl.flag)"
+        ));
+        self.status_switch(&status, unwind);
+        let flag = self.temp("flag");
+        self.emit_line(&format!("{flag} = load i32, ptr %bsl.flag, align 4"));
+        let flag64 = self.temp("flag64");
+        self.emit_line(&format!("{flag64} = zext i32 {flag} to i64"));
+        let bool_value = self.temp("boolval");
+        self.emit_line(&format!(
+            "{bool_value} = insertvalue %bsl.Value {{ i8 2, [7 x i8] zeroinitializer, i64 0 }}, i64 {flag64}, 2"
+        ));
+        self.emit_line(&format!(
+            "store %bsl.Value {bool_value}, ptr {dest_ptr}, align 8"
+        ));
+        self.emit_line(&format!("br label %{join}"));
+        self.label(&join);
+    }
+
+    /// Emits an inline `Int` fast path for arithmetic/comparison ops, falling
+    /// back to `bsl_binary` for other value types or overflow.
+    fn emit_binary_fast(
+        &mut self,
+        op: BinaryOp,
+        left_ptr: &str,
+        right_ptr: &str,
+        dest_ptr: &str,
+        unwind: Option<BlockId>,
+    ) {
+        let left_value = self.temp("binl");
+        self.emit_line(&format!(
+            "{left_value} = load %bsl.Value, ptr {left_ptr}, align 8"
+        ));
+        let right_value = self.temp("binr");
+        self.emit_line(&format!(
+            "{right_value} = load %bsl.Value, ptr {right_ptr}, align 8"
+        ));
+        let left_tag = self.temp("ltag");
+        self.emit_line(&format!(
+            "{left_tag} = extractvalue %bsl.Value {left_value}, 0"
+        ));
+        let right_tag = self.temp("rtag");
+        self.emit_line(&format!(
+            "{right_tag} = extractvalue %bsl.Value {right_value}, 0"
+        ));
+        let left_int = self.temp("lint");
+        self.emit_line(&format!("{left_int} = icmp eq i8 {left_tag}, 3"));
+        let right_int = self.temp("rint");
+        self.emit_line(&format!("{right_int} = icmp eq i8 {right_tag}, 3"));
+        let both_int = self.temp("bothint");
+        self.emit_line(&format!("{both_int} = and i1 {left_int}, {right_int}"));
+        let fast = self.next_label("bin.fast");
+        let slow = self.next_label("bin.slow");
+        let join = self.next_label("bin.join");
+        self.emit_line(&format!(
+            "br i1 {both_int}, label %{fast}, label %{slow}"
+        ));
+        self.label(&fast);
+        let left = self.temp("l");
+        self.emit_line(&format!("{left} = extractvalue %bsl.Value {left_value}, 2"));
+        let right = self.temp("r");
+        self.emit_line(&format!(
+            "{right} = extractvalue %bsl.Value {right_value}, 2"
+        ));
+        let fast_result = match op {
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
+                let intrinsic = match op {
+                    BinaryOp::Add => "llvm.sadd.with.overflow.i64",
+                    BinaryOp::Sub => "llvm.ssub.with.overflow.i64",
+                    _ => "llvm.smul.with.overflow.i64",
+                };
+                let pair = self.temp("ovf");
+                self.emit_line(&format!(
+                    "{pair} = call {{ i64, i1 }} @{intrinsic}(i64 {left}, i64 {right})"
+                ));
+                let result = self.temp("sum");
+                self.emit_line(&format!("{result} = extractvalue {{ i64, i1 }} {pair}, 0"));
+                let overflow = self.temp("ov");
+                self.emit_line(&format!("{overflow} = extractvalue {{ i64, i1 }} {pair}, 1"));
+                let ok = self.next_label("bin.ok");
+                self.emit_line(&format!(
+                    "br i1 {overflow}, label %{slow}, label %{ok}"
+                ));
+                self.label(&ok);
+                Some((result, 3u8))
+            }
+            BinaryOp::Div | BinaryOp::Mod => {
+                let zero = self.temp("zero");
+                self.emit_line(&format!("{zero} = icmp eq i64 {right}, 0"));
+                let min = self.temp("min");
+                self.emit_line(&format!("{min} = icmp eq i64 {left}, -9223372036854775808"));
+                let neg_one = self.temp("negone");
+                self.emit_line(&format!("{neg_one} = icmp eq i64 {right}, -1"));
+                let overflow = self.temp("divov");
+                self.emit_line(&format!("{overflow} = and i1 {min}, {neg_one}"));
+                let bad = self.temp("divbad");
+                self.emit_line(&format!("{bad} = or i1 {zero}, {overflow}"));
+                let guard = self.next_label("bin.guard");
+                self.emit_line(&format!("br i1 {bad}, label %{slow}, label %{guard}"));
+                self.label(&guard);
+                if op == BinaryOp::Div {
+                    // BSL integer division yields an Int only for exact
+                    // quotients; otherwise it falls back to Decimal division.
+                    let remainder = self.temp("rem");
+                    self.emit_line(&format!("{remainder} = srem i64 {left}, {right}"));
+                    let inexact = self.temp("inexact");
+                    self.emit_line(&format!("{inexact} = icmp ne i64 {remainder}, 0"));
+                    let exact = self.next_label("bin.exact");
+                    self.emit_line(&format!(
+                        "br i1 {inexact}, label %{slow}, label %{exact}"
+                    ));
+                    self.label(&exact);
+                    let result = self.temp("q");
+                    self.emit_line(&format!("{result} = sdiv i64 {left}, {right}"));
+                    Some((result, 3u8))
+                } else {
+                    let result = self.temp("rem");
+                    self.emit_line(&format!("{result} = srem i64 {left}, {right}"));
+                    Some((result, 3u8))
+                }
+            }
+            BinaryOp::Eq
+            | BinaryOp::NotEq
+            | BinaryOp::Lt
+            | BinaryOp::Le
+            | BinaryOp::Gt
+            | BinaryOp::Ge => {
+                let predicate = match op {
+                    BinaryOp::Eq => "eq",
+                    BinaryOp::NotEq => "ne",
+                    BinaryOp::Lt => "slt",
+                    BinaryOp::Le => "sle",
+                    BinaryOp::Gt => "sgt",
+                    _ => "sge",
+                };
+                let cmp = self.temp("cmp");
+                self.emit_line(&format!("{cmp} = icmp {predicate} i64 {left}, {right}"));
+                let extended = self.temp("cmpext");
+                self.emit_line(&format!("{extended} = zext i1 {cmp} to i64"));
+                Some((extended, 2u8))
+            }
+            _ => None,
+        };
+        if let Some((payload, tag)) = fast_result {
+            let result_value = self.temp("binres");
+            self.emit_line(&format!(
+                "{result_value} = insertvalue %bsl.Value {{ i8 {tag}, [7 x i8] zeroinitializer, i64 0 }}, i64 {payload}, 2"
+            ));
+            self.emit_line(&format!(
+                "store %bsl.Value {result_value}, ptr {dest_ptr}, align 8"
+            ));
+            self.emit_line(&format!("br label %{join}"));
+        }
+        self.label(&slow);
+        self.emit_status_invoke(
+            "@bsl_binary",
+            &format!(
+                "ptr %rt, i32 {}, ptr {left_ptr}, ptr {right_ptr}, ptr {dest_ptr}",
+                binary_code(op)
+            ),
+            unwind,
+            false,
+        );
+        self.emit_line(&format!("br label %{join}"));
+        self.label(&join);
     }
 
     fn copy_call_args(&mut self, buffer: &str, args: &[ValueId]) {
@@ -2194,6 +2522,7 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
                     unwind,
                     true,
                 );
+                self.emit_safepoint();
             }
             AirCallTarget::Imported {
                 module,
@@ -2226,6 +2555,7 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
                     unwind,
                     true,
                 );
+                self.emit_safepoint();
             }
             AirCallTarget::Global { id: _, name } => {
                 if let Some(buffer) = &buffer {
@@ -2250,6 +2580,7 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
                     unwind,
                     true,
                 );
+                self.emit_safepoint();
             }
             AirCallTarget::Dynamic(callee) => {
                 let callee_ptr = self.value_ptr(*callee);
@@ -2273,14 +2604,18 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
                     unwind,
                     true,
                 );
+                self.emit_safepoint();
             }
         }
         Ok(())
     }
 
-    fn emit_terminator(&mut self, terminator: &AirTerminator) {
+    fn emit_terminator(&mut self, terminator: &AirTerminator, block_id: BlockId) {
         match terminator {
             AirTerminator::Jump(target) => {
+                if *target <= block_id {
+                    self.emit_safepoint();
+                }
                 self.emit_line(&format!("br label %air.b{target}"));
             }
             AirTerminator::Branch {
@@ -2288,13 +2623,39 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
                 then_block,
                 else_block,
             } => {
+                if *then_block <= block_id || *else_block <= block_id {
+                    self.emit_safepoint();
+                }
                 let condition_ptr = self.value_ptr(*condition);
+                let value = self.temp("condv");
+                self.emit_line(&format!(
+                    "{value} = load %bsl.Value, ptr {condition_ptr}, align 8"
+                ));
+                let tag = self.temp("condtag");
+                self.emit_line(&format!("{tag} = extractvalue %bsl.Value {value}, 0"));
+                let is_bool = self.temp("isbool");
+                self.emit_line(&format!("{is_bool} = icmp eq i8 {tag}, 2"));
+                let is_int = self.temp("isint");
+                self.emit_line(&format!("{is_int} = icmp eq i8 {tag}, 3"));
+                let simple = self.temp("simple");
+                self.emit_line(&format!("{simple} = or i1 {is_bool}, {is_int}"));
+                let fast = self.next_label("cond.fast");
+                let slow = self.next_label("cond.slow");
+                self.emit_line(&format!("br i1 {simple}, label %{fast}, label %{slow}"));
+                self.label(&fast);
+                let payload = self.temp("condpayload");
+                self.emit_line(&format!("{payload} = extractvalue %bsl.Value {value}, 2"));
+                let fast_cond = self.temp("cond");
+                self.emit_line(&format!("{fast_cond} = icmp ne i64 {payload}, 0"));
+                self.emit_line(&format!(
+                    "br i1 {fast_cond}, label %air.b{then_block}, label %air.b{else_block}"
+                ));
+                self.label(&slow);
                 let status = self.temp("st");
                 self.emit_line(&format!(
                     "{status} = call i32 @bsl_condition(ptr %rt, ptr {condition_ptr}, ptr %bsl.flag)"
                 ));
                 self.status_switch(&status, None);
-                self.emit_safepoint();
                 let flag = self.temp("flag");
                 self.emit_line(&format!("{flag} = load i32, ptr %bsl.flag, align 4"));
                 let condition_i1 = self.temp("cond");
@@ -2326,7 +2687,7 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
                         let location = self
                             .module_source
                             .filter(|source| span.start <= source.len())
-                            .map(|source| source_line_at(source, span.start));
+                            .map(|source| source.line_at(span.start));
                         if let Some((line, source_line)) = location {
                             let module_symbol = self.strings.symbol(&self.module.name);
                             let line_symbol = self.strings.symbol(&source_line);
@@ -2362,7 +2723,9 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
     fn emit_exit_blocks(&mut self) {
         if self.plan.has_return {
             self.label("bsl.exit.ok");
-            self.emit_safepoint();
+            if self.plan.needs_frame {
+                self.emit_safepoint();
+            }
             let out_null = self.temp("outnull");
             self.emit_line(&format!("{out_null} = icmp eq ptr %out, null"));
             self.emit_line(&format!(
@@ -2376,22 +2739,39 @@ impl<'a, 's> FunctionEmitter<'a, 's> {
             self.emit_line(&format!("store %bsl.Value {retval}, ptr %out, align 8"));
             self.emit_line("br label %bsl.exit.ok.ret");
             self.label("bsl.exit.ok.ret");
-            self.emit_line("call void @bsl_frame_pop(ptr %rt)");
+            if self.plan.needs_frame {
+                self.emit_line("call void @bsl_frame_pop(ptr %rt)");
+            }
             self.emit_line("ret i32 0");
         }
         self.label("bsl.exit.bsl");
-        self.emit_safepoint();
-        self.emit_line("call void @bsl_frame_pop(ptr %rt)");
+        if self.plan.needs_frame {
+            self.emit_safepoint();
+            self.emit_line("call void @bsl_frame_pop(ptr %rt)");
+        }
         self.emit_line("ret i32 1");
         self.label("bsl.exit.internal");
-        self.emit_safepoint();
-        self.emit_line("call void @bsl_frame_pop(ptr %rt)");
+        if self.plan.needs_frame {
+            self.emit_safepoint();
+            self.emit_line("call void @bsl_frame_pop(ptr %rt)");
+        }
         self.emit_line("ret i32 2");
     }
 }
 
 fn value_const(tag: u8, payload: u64) -> String {
     format!("{{ i8 {tag}, [7 x i8] zeroinitializer, i64 {payload} }}")
+}
+
+/// Returns the integer value for a plain BSL number literal that fits in
+/// `i64`, matching `parse_number_literal` (which falls back to Decimal for
+/// fractional/exponent forms and overflowing integers).
+fn parse_int_literal(raw: &str) -> Option<i64> {
+    let text = raw.trim();
+    if text.contains('.') || text.contains('e') || text.contains('E') {
+        return None;
+    }
+    text.parse::<i64>().ok()
 }
 
 fn unary_code(op: UnaryOp) -> u32 {

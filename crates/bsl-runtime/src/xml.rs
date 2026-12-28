@@ -14,7 +14,7 @@ fn xml_error(message: impl Into<String>) -> RuntimeError {
 
 fn is_allowed_xml_enum(enum_name: &str) -> bool {
     matches!(
-        enum_name.to_lowercase().as_str(),
+        crate::ops::lower_name(enum_name).as_str(),
         "допустимыйзнак" | "допустимаядлина"
     )
 }
@@ -204,7 +204,7 @@ fn parse_xml_enum(
     text: &str,
 ) -> Result<(&'static str, &'static str), RuntimeError> {
     let normalized = text.trim().to_lowercase();
-    match enum_name.to_lowercase().as_str() {
+    match crate::ops::lower_name(enum_name).as_str() {
         "допустимыйзнак" => match normalized.as_str() {
             "любой" | "any" => Ok(("ДопустимыйЗнак", "Любой")),
             "неотрицательный" | "nonnegative" | "non_negative" => {

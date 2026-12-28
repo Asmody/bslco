@@ -82,8 +82,10 @@ fn bsl(message: impl Into<String>) -> RuntimeError {
 
 /// Returns whether a BSL string looks like an `http://` or `https://` URL.
 pub fn is_http_url(raw: &str) -> bool {
-    let lower = raw.to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
+    let bytes = raw.as_bytes();
+    bytes.len() >= 7
+        && (bytes[..7].eq_ignore_ascii_case(b"http://")
+            || (bytes.len() >= 8 && bytes[..8].eq_ignore_ascii_case(b"https://")))
 }
 
 fn host_for_authority(host: &str) -> String {
@@ -318,9 +320,7 @@ fn read_line_bounded<R: BufRead>(
             }
             line.extend_from_slice(&available[..take]);
             reader.consume(take);
-            return String::from_utf8(line)
-                .map(Some)
-                .map_err(|_| bsl(format!("Некорректная кодировка HTTP-ответа ({context})")));
+            return Ok(Some(decode_http_line(line)));
         }
         let take = available.len();
         if line.len() + take > max_bytes {
@@ -330,6 +330,17 @@ fn read_line_bounded<R: BufRead>(
         }
         line.extend_from_slice(available);
         reader.consume(take);
+    }
+}
+
+fn decode_http_line(bytes: Vec<u8>) -> String {
+    match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => error
+            .into_bytes()
+            .into_iter()
+            .map(|byte| char::from(byte))
+            .collect(),
     }
 }
 
@@ -386,6 +397,13 @@ fn read_response<R: BufRead>(
         }
     }
 
+    let content_length_headers = response_headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .count();
+    if content_length_headers > 1 {
+        return Err(bsl("Дублирующийся Content-Length HTTP-ответа".to_string()));
+    }
     let mut response_body = Vec::new();
     let is_chunked = header_value(&response_headers, "transfer-encoding")
         .map(|value| value.to_ascii_lowercase().contains("chunked"))
@@ -553,9 +571,30 @@ pub fn request(
         parsed.path.as_str()
     };
     validate_target(target)?;
+    let mut declared_content_length: Option<usize> = None;
     for (name, value) in headers {
         validate_header_name(name)?;
         validate_header_value(value)?;
+        if name.eq_ignore_ascii_case("content-length") {
+            if declared_content_length.is_some() {
+                return Err(bsl("Дублирующийся Content-Length HTTP-запроса".to_string()));
+            }
+            let text = value.trim();
+            if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(bsl("Некорректный Content-Length HTTP-запроса".to_string()));
+            }
+            let length = text
+                .parse::<usize>()
+                .map_err(|_| bsl("Превышен допустимый Content-Length HTTP-запроса".to_string()))?;
+            if let Some(body) = body {
+                if body.len() != length {
+                    return Err(bsl(
+                        "Content-Length HTTP-запроса не совпадает с размером тела".to_string(),
+                    ));
+                }
+            }
+            declared_content_length = Some(length);
+        }
     }
     let effective_timeout = timeout_or_default(timeout);
     let addresses: Vec<SocketAddr> = (parsed.host.as_str(), parsed.port)
@@ -625,7 +664,9 @@ pub fn request(
         head.push_str(&format!("{name}: {value}\r\n"));
     }
     if let Some(body) = body {
-        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        if declared_content_length.is_none() {
+            head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
     }
     head.push_str("\r\n");
     stream
@@ -787,7 +828,7 @@ pub(crate) fn new_connection_object(
         timeout_seconds,
         allow_redirects: true,
     };
-    let id = runtime.heap.alloc(HeapObject::HttpConnection(state));
+    let id = runtime.heap.alloc(HeapObject::HttpConnection(Box::new(state)));
     Ok(Value::obj(id))
 }
 
@@ -808,20 +849,20 @@ pub(crate) fn new_request_object(
         body: None,
         headers: Vec::new(),
     };
-    let id = runtime.heap.alloc(HeapObject::HttpRequest(state));
+    let id = runtime.heap.alloc(HeapObject::HttpRequest(Box::new(state)));
     Ok(Value::obj(id))
 }
 
 fn connection_state(runtime: &Runtime, id: ObjId) -> Result<HttpConnectionState, RuntimeError> {
     match runtime.heap.get(id)? {
-        HeapObject::HttpConnection(state) => Ok(state.clone()),
+        HeapObject::HttpConnection(state) => Ok((**state).clone()),
         _ => Err(bsl("Ожидался объект HTTPСоединение".to_string())),
     }
 }
 
 fn request_state(runtime: &Runtime, id: ObjId) -> Result<HttpRequestState, RuntimeError> {
     match runtime.heap.get(id)? {
-        HeapObject::HttpRequest(state) => Ok(state.clone()),
+        HeapObject::HttpRequest(state) => Ok((**state).clone()),
         _ => Err(bsl("Ожидался объект HTTPЗапрос".to_string())),
     }
 }
@@ -840,7 +881,7 @@ fn update_connection(
 ) -> Result<(), RuntimeError> {
     match runtime.heap.get_mut(id)? {
         HeapObject::HttpConnection(slot) => {
-            *slot = state;
+            *slot = Box::new(state);
             Ok(())
         }
         _ => Err(bsl("Ожидался объект HTTPСоединение".to_string())),
@@ -854,7 +895,7 @@ fn update_request(
 ) -> Result<(), RuntimeError> {
     match runtime.heap.get_mut(id)? {
         HeapObject::HttpRequest(slot) => {
-            *slot = state;
+            *slot = Box::new(state);
             Ok(())
         }
         _ => Err(bsl("Ожидался объект HTTPЗапрос".to_string())),
@@ -867,7 +908,7 @@ pub(crate) fn connection_member_get(
     name: &str,
 ) -> Result<Option<Value>, RuntimeError> {
     let state = connection_state(runtime, id)?;
-    let value = match name.to_lowercase().as_str() {
+    let value = match crate::ops::lower_name(name).as_str() {
         "порт" | "port" => Value::int(i64::from(state.port)),
         "сервер" | "host" => runtime.alloc_string(&state.host),
         "пользователь" | "user" => {
@@ -901,7 +942,7 @@ pub(crate) fn connection_member_set(
 ) -> Result<(), RuntimeError> {
     let value = runtime.deref_value(value)?;
     let mut state = connection_state(runtime, id)?;
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "порт" | "port" => {
             let port = ops::index_to_i64(&runtime.heap, value).map_err(|_| {
                 bsl(format!(
@@ -943,7 +984,7 @@ pub(crate) fn connection_member_set(
 
 pub(crate) fn is_connection_method(name: &str) -> bool {
     matches!(
-        name.to_lowercase().as_str(),
+        crate::ops::lower_name(name).as_str(),
         "получить"
             | "get"
             | "записать"
@@ -983,31 +1024,73 @@ fn response_object(runtime: &mut Runtime, data: HttpResponseData) -> Value {
     let id = runtime.heap.alloc(HeapObject::HttpResponse(HttpResponseState {
         status: data.status,
         headers: data.headers,
-        body: data.body,
+        body: data.body.into(),
     }));
     Value::obj(id)
+}
+
+const MAX_REDIRECTS: usize = 10;
+
+fn resolve_redirect_url(base: &str, location: &str) -> Result<String, RuntimeError> {
+    if location.contains("://") {
+        return Ok(location.to_string());
+    }
+    let parsed = parse_url(base)?;
+    if let Some(scheme_relative) = location.strip_prefix("//") {
+        return Ok(format!("{}://{}", parsed.scheme, scheme_relative));
+    }
+    let host = host_for_authority(&parsed.host);
+    let authority = if parsed.port_explicit {
+        format!("{host}:{}", parsed.port)
+    } else {
+        host
+    };
+    if location.starts_with('/') {
+        return Ok(format!("{}://{}{}", parsed.scheme, authority, location));
+    }
+    if location.starts_with('#') {
+        let without_fragment = base.split('#').next().unwrap_or(base);
+        return Ok(format!("{without_fragment}{location}"));
+    }
+    let path_without_query = parsed.path.split('?').next().unwrap_or("/");
+    let directory_end = path_without_query
+        .rfind('/')
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    let mut path = String::from(&path_without_query[..directory_end]);
+    path.push_str(location);
+    Ok(format!("{}://{}{}", parsed.scheme, authority, path))
 }
 
 fn combined_url(state: &HttpConnectionState, path: &str) -> String {
     if is_http_url(path) {
         return path.to_string();
     }
-    let path = if path.is_empty() {
-        "/".to_string()
-    } else if path.starts_with('/') {
-        path.to_string()
-    } else {
-        format!("/{path}")
-    };
     let host = host_for_authority(&state.host);
-    format!("{}://{}:{}{}", state.scheme, host, state.port, path)
+    let mut url = String::with_capacity(
+        state.scheme.len() + host.len() + 16 + path.len(),
+    );
+    url.push_str(&state.scheme);
+    url.push_str("://");
+    url.push_str(&host);
+    url.push(':');
+    url.push_str(&state.port.to_string());
+    if path.is_empty() {
+        url.push('/');
+    } else if path.starts_with('/') {
+        url.push_str(path);
+    } else {
+        url.push('/');
+        url.push_str(path);
+    }
+    url
 }
 
 fn request_object_state(runtime: &Runtime, value: Value) -> Result<HttpRequestState, RuntimeError> {
     if value.tag() == ValueTag::Obj {
         if let Some(id) = value.as_obj() {
             if let Ok(HeapObject::HttpRequest(state)) = runtime.heap.get(id) {
-                return Ok(state.clone());
+                return Ok((**state).clone());
             }
         }
     }
@@ -1025,7 +1108,16 @@ pub(crate) fn call_connection_method(
 ) -> Result<Value, RuntimeError> {
     let args = runtime.deref_args(args)?;
     let state = connection_state(runtime, id)?;
-    let lower = name.to_lowercase();
+    if state
+        .proxy
+        .as_deref()
+        .is_some_and(|proxy| !proxy.trim().is_empty())
+    {
+        return Err(bsl(
+            "Прокси не поддерживается в HTTP-клиенте".to_string(),
+        ));
+    }
+    let lower = crate::ops::lower_name(name);
     let (method, request_data) = match lower.as_str() {
         "получить" | "get" => {
             expect_arg_count(name, &args, 1, 1)?;
@@ -1084,9 +1176,59 @@ pub(crate) fn call_connection_method(
     } else {
         None
     };
-    let url = combined_url(&state, &request_data.path);
+    let mut url = combined_url(&state, &request_data.path);
     let timeout = state.timeout_seconds.map(Duration::from_secs);
-    let data = request(&url, &method, &headers, body, timeout)?;
+    let mut current_method = method;
+    let mut current_headers = headers;
+    let mut current_body = body;
+    let mut redirects = 0usize;
+    let data = loop {
+        let data = request(&url, &current_method, &current_headers, current_body, timeout)?;
+        if !state.allow_redirects
+            || !matches!(data.status, 301 | 302 | 303 | 307 | 308)
+        {
+            break data;
+        }
+        let Some(location) = header_value(&data.headers, "location").map(str::trim) else {
+            break data;
+        };
+        if location.is_empty() {
+            break data;
+        }
+        redirects += 1;
+        if redirects > MAX_REDIRECTS {
+            return Err(bsl("Превышено количество перенаправлений HTTP".to_string()));
+        }
+        let next_url = resolve_redirect_url(&url, location)?;
+        let next_parsed = parse_url(&next_url)?;
+        if next_parsed.scheme == "https" {
+            return Err(bsl(HTTPS_ERROR));
+        }
+        let same_origin = parse_url(&url)
+            .map(|current| {
+                current.scheme == next_parsed.scheme
+                    && current.host.eq_ignore_ascii_case(&next_parsed.host)
+                    && current.port == next_parsed.port
+            })
+            .unwrap_or(false);
+        if !same_origin {
+            current_headers.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+        }
+        if data.status == 303
+            || (matches!(data.status, 301 | 302)
+                && current_method != "GET"
+                && current_method != "HEAD")
+        {
+            current_method = "GET".to_string();
+            current_body = None;
+            current_headers.retain(|(name, _)| {
+                !name.eq_ignore_ascii_case("content-length")
+                    && !name.eq_ignore_ascii_case("content-type")
+                    && !name.eq_ignore_ascii_case("transfer-encoding")
+            });
+        }
+        url = next_url;
+    };
     Ok(response_object(runtime, data))
 }
 
@@ -1096,7 +1238,7 @@ pub(crate) fn request_member_get(
     name: &str,
 ) -> Result<Option<Value>, RuntimeError> {
     let state = request_state(runtime, id)?;
-    let value = match name.to_lowercase().as_str() {
+    let value = match crate::ops::lower_name(name).as_str() {
         "адресресурса" | "resourceaddress" => runtime.alloc_string(&state.path),
         "заголовки" | "headers" => {
             let entries: Vec<(Value, Value)> = state
@@ -1109,7 +1251,7 @@ pub(crate) fn request_member_get(
                 })
                 .collect();
             let state = crate::collections::build_map_state(&runtime.heap, entries)?;
-            let map_id = runtime.heap.alloc(HeapObject::Map(state));
+            let map_id = runtime.heap.alloc(HeapObject::Map(Box::new(state)));
             Value::obj(map_id)
         }
         _ => return Ok(None),
@@ -1125,7 +1267,7 @@ pub(crate) fn request_member_set(
 ) -> Result<(), RuntimeError> {
     let value = runtime.deref_value(value)?;
     let mut state = request_state(runtime, id)?;
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "адресресурса" | "resourceaddress" => {
             state.path = string_value(runtime, value, "адреса ресурса")?;
         }
@@ -1136,7 +1278,7 @@ pub(crate) fn request_member_set(
 
 pub(crate) fn is_request_method(name: &str) -> bool {
     matches!(
-        name.to_lowercase().as_str(),
+        crate::ops::lower_name(name).as_str(),
         "установитьтелоизстроки"
             | "setbodyfromstring"
             | "установитьтелоиздвоичныхданных"
@@ -1184,23 +1326,23 @@ pub(crate) fn call_request_method(
 ) -> Result<Value, RuntimeError> {
     let args = runtime.deref_args(args)?;
     let mut state = request_state(runtime, id)?;
-    let lower = name.to_lowercase();
+    let lower = crate::ops::lower_name(name);
     match lower.as_str() {
         "установитьтелоизстроки" | "setbodyfromstring" => {
             expect_arg_count(name, &args, 1, 3)?;
             let text = string_value(runtime, args[0], "тела запроса")?;
             let encoding = crate::streams::optional_text_encoding(runtime, args.get(1).copied())?;
             let add_bom = crate::streams::parse_bom_flag(runtime, args.get(2).copied())?;
-            state.body = Some(crate::streams::string_to_binary_bytes(
-                &text, encoding, add_bom,
-            ));
+            state.body = Some(
+                crate::streams::string_to_binary_bytes(&text, encoding, add_bom).into(),
+            );
             update_request(runtime, id, state)?;
             Ok(Value::undefined())
         }
         "установитьтелоиздвоичныхданных" | "setbodyfrombinarydata" => {
             expect_arg_count(name, &args, 1, 1)?;
             match args[0].as_obj().and_then(|obj| match runtime.heap.get(obj) {
-                Ok(HeapObject::BinaryData(data)) => Some(data.data.clone()),
+                Ok(HeapObject::BinaryData(data)) => Some(data.data.as_slice().into()),
                 _ => None,
             }) {
                 Some(data) => {
@@ -1237,9 +1379,12 @@ pub(crate) fn call_request_method(
         }
         "получитьтелокакпоток" | "getbodyasstream" => {
             expect_arg_count(name, &args, 0, 1)?;
-            let bytes = state.body.clone().unwrap_or_default();
+            let bytes = state
+                .body
+                .clone()
+                .unwrap_or_else(|| std::rc::Rc::from(&[][..]));
             if state.body.is_none() {
-                state.body = Some(Vec::new());
+                state.body = Some(std::rc::Rc::from(&[][..]));
                 update_request(runtime, id, state)?;
             }
             Ok(request_body_stream(runtime, &bytes))
@@ -1258,7 +1403,7 @@ pub(crate) fn response_member_get(
     name: &str,
 ) -> Result<Option<Value>, RuntimeError> {
     let state = response_state(runtime, id)?;
-    let value = match name.to_lowercase().as_str() {
+    let value = match crate::ops::lower_name(name).as_str() {
         "кодсостояния" | "statuscode" => Value::int(state.status),
         "заголовки" | "headers" => {
             let entries: Vec<(Value, Value)> = state
@@ -1271,7 +1416,7 @@ pub(crate) fn response_member_get(
                 })
                 .collect();
             let state = crate::collections::build_map_state(&runtime.heap, entries)?;
-            let map_id = runtime.heap.alloc(HeapObject::Map(state));
+            let map_id = runtime.heap.alloc(HeapObject::Map(Box::new(state)));
             Value::obj(map_id)
         }
         _ => return Ok(None),
@@ -1281,7 +1426,7 @@ pub(crate) fn response_member_get(
 
 pub(crate) fn is_response_method(name: &str) -> bool {
     matches!(
-        name.to_lowercase().as_str(),
+        crate::ops::lower_name(name).as_str(),
         "получитьтелокакстроку"
             | "getbodyasstring"
             | "получитьтелокакдвоичныеданные"
@@ -1303,7 +1448,7 @@ pub(crate) fn call_response_method(
 ) -> Result<Value, RuntimeError> {
     let args = runtime.deref_args(args)?;
     let state = response_state(runtime, id)?;
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "получитьтелокакстроку" | "getbodyasstring" => {
             expect_arg_count(name, &args, 0, 0)?;
             let text = crate::streams::binary_bytes_to_string(&state.body, None);

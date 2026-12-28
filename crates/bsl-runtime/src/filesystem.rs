@@ -335,18 +335,27 @@ const CP1251_HIGH: [char; 64] = [
     '\u{0451}', '\u{2116}', '\u{0454}', '\u{00BB}', '\u{0458}', '\u{0405}', '\u{0455}', '\u{00BF}',
 ];
 
-fn decode_cp1251(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len());
-    for &byte in bytes {
-        if byte < 0x80 {
-            text.push(byte as char);
-        } else if byte < 0xC0 {
-            text.push(CP1251_HIGH[(byte - 0x80) as usize]);
-        } else {
-            text.push(char::from_u32(0x0410 + (byte as u32 - 0xC0)).unwrap_or('\u{FFFD}'));
-        }
+fn cp1251_char(byte: u8) -> char {
+    if byte < 0x80 {
+        byte as char
+    } else if byte < 0xC0 {
+        CP1251_HIGH[(byte - 0x80) as usize]
+    } else {
+        char::from_u32(0x0410 + (byte as u32 - 0xC0)).unwrap_or('\u{FFFD}')
     }
-    text
+}
+
+fn decode_cp1251(bytes: &[u8]) -> String {
+    bytes.iter().map(|&byte| cp1251_char(byte)).collect()
+}
+
+fn decode_cp1251_units(bytes: &[u8]) -> Vec<u16> {
+    let mut units = Vec::with_capacity(bytes.len());
+    for &byte in bytes {
+        let mut buffer = [0u16; 2];
+        units.extend_from_slice(cp1251_char(byte).encode_utf16(&mut buffer));
+    }
+    units
 }
 
 fn encode_cp1251(text: &str) -> Vec<u8> {
@@ -385,6 +394,21 @@ pub(crate) fn decode_text(bytes: &[u8], encoding: Option<TextEncoding>) -> Strin
         Some(TextEncoding::Utf8NoBom | TextEncoding::Utf8) | None => {
             let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
             String::from_utf8_lossy(bytes).into_owned()
+        }
+    }
+}
+
+/// Decodes text bytes directly to UTF-16 units, avoiding an intermediate
+/// `String` allocation for readers and text documents.
+pub(crate) fn decode_text_units(bytes: &[u8], encoding: Option<TextEncoding>) -> Vec<u16> {
+    match encoding {
+        Some(TextEncoding::Ansi) => decode_cp1251_units(bytes),
+        Some(TextEncoding::Utf8NoBom | TextEncoding::Utf8) | None => {
+            let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+            match std::str::from_utf8(bytes) {
+                Ok(text) => text.encode_utf16().collect(),
+                Err(_) => String::from_utf8_lossy(bytes).encode_utf16().collect(),
+            }
         }
     }
 }
@@ -499,47 +523,65 @@ pub(crate) fn delete_path(raw: &str) -> Result<(), RuntimeError> {
     })
 }
 
-fn wildcard_match(text: &str, pattern: &str) -> bool {
-    if pattern.is_empty() || pattern == "*.*" {
-        return true;
-    }
-    let text: Vec<char> = text.to_lowercase().chars().collect();
-    let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
-    let mut current = vec![false; text.len() + 1];
-    current[0] = true;
-    for token in pattern {
-        let mut next = vec![false; text.len() + 1];
-        if token == '*' {
-            let mut matched = false;
-            for (index, current_value) in current.iter().enumerate() {
-                if *current_value {
-                    matched = true;
-                }
-                next[index] = matched;
-            }
-        } else {
-            for index in 1..=text.len() {
-                if current[index - 1] && (token == '?' || token == text[index - 1]) {
-                    next[index] = true;
-                }
-            }
-        }
-        current = next;
-    }
-    current[text.len()]
+struct WildcardPattern {
+    /// `None` means "match every name" (`""` or `*.*`).
+    chars: Option<Vec<char>>,
 }
 
-fn sort_paths(matches: &mut [String]) {
-    matches.sort_by(|left, right| {
-        left.to_lowercase()
-            .cmp(&right.to_lowercase())
-            .then_with(|| left.cmp(right))
-    });
+impl WildcardPattern {
+    fn new(pattern: &str) -> Self {
+        if pattern.is_empty() || pattern == "*.*" {
+            Self { chars: None }
+        } else {
+            Self {
+                chars: Some(pattern.to_lowercase().chars().collect()),
+            }
+        }
+    }
+
+    fn matches(&self, text: &str) -> bool {
+        let Some(pattern) = &self.chars else {
+            return true;
+        };
+        let text: Vec<char> = text.to_lowercase().chars().collect();
+        let mut current = vec![false; text.len() + 1];
+        current[0] = true;
+        let mut next = vec![false; text.len() + 1];
+        for token in pattern {
+            next.fill(false);
+            if *token == '*' {
+                let mut matched = false;
+                for (index, current_value) in current.iter().enumerate() {
+                    if *current_value {
+                        matched = true;
+                    }
+                    next[index] = matched;
+                }
+            } else {
+                for index in 1..=text.len() {
+                    if current[index - 1] && (*token == '?' || *token == text[index - 1]) {
+                        next[index] = true;
+                    }
+                }
+            }
+            std::mem::swap(&mut current, &mut next);
+        }
+        current[text.len()]
+    }
+}
+
+fn sort_paths(matches: &mut Vec<String>) {
+    let mut keyed: Vec<(String, String)> = matches
+        .drain(..)
+        .map(|path| (path.to_lowercase(), path))
+        .collect();
+    keyed.sort();
+    matches.extend(keyed.into_iter().map(|(_, path)| path));
 }
 
 fn collect_search_entries(
     entries: fs::ReadDir,
-    mask: &str,
+    pattern: &WildcardPattern,
     recursive: bool,
     matches: &mut Vec<String>,
 ) {
@@ -551,14 +593,20 @@ fn collect_search_entries(
         let path = entry.path();
         let file_type = entry.file_type().ok();
         let is_dir = file_type.as_ref().is_some_and(|kind| kind.is_dir());
-        let is_file = file_type.as_ref().is_some_and(|kind| kind.is_file())
-            || entry.metadata().map(|metadata| metadata.is_file()).unwrap_or(false);
-        if is_file && wildcard_match(&file_name, mask) {
+        let is_file = match &file_type {
+            Some(kind) if kind.is_file() => true,
+            Some(kind) if kind.is_dir() => false,
+            _ => entry
+                .metadata()
+                .map(|metadata| metadata.is_file())
+                .unwrap_or(false),
+        };
+        if is_file && pattern.matches(&file_name) {
             matches.push(sanitize_path(&path.to_string_lossy()));
         }
         if recursive && is_dir {
             if let Ok(child_entries) = fs::read_dir(&path) {
-                collect_search_entries(child_entries, mask, recursive, matches);
+                collect_search_entries(child_entries, pattern, recursive, matches);
             }
         }
     }
@@ -590,8 +638,9 @@ pub(crate) fn search_files(
             )))
         }
     };
+    let pattern = WildcardPattern::new(&mask);
     let mut matches = Vec::new();
-    collect_search_entries(entries, &mask, recursive, &mut matches);
+    collect_search_entries(entries, &pattern, recursive, &mut matches);
     sort_paths(&mut matches);
     Ok(matches)
 }
@@ -627,7 +676,11 @@ pub(crate) fn find_files(
         {
             return Ok(Vec::new())
         }
-        Err(_) => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(RuntimeError::Bsl(format!(
+                "Ошибка чтения файла '{sanitized}': {error}"
+            )))
+        }
     };
     if metadata.is_file() {
         return Ok(if mask.is_none() {
@@ -683,9 +736,15 @@ pub(crate) fn copy_file(source_raw: &str, destination_raw: &str) -> Result<(), R
             "Источник не является файлом: '{source}'"
         )));
     }
-    let bytes = fs::read(os_path(&source))
-        .map_err(|error| RuntimeError::Bsl(format!("Ошибка чтения файла '{source}': {error}")))?;
-    write_binary_file(&destination, &bytes)
+    if same_file_path(&source, &destination) {
+        return Ok(());
+    }
+    let source_path = os_path(&source);
+    let destination_path = os_path(&destination);
+    fs::copy(&source_path, &destination_path).map_err(|error| {
+        RuntimeError::Bsl(format!("Ошибка копирования файла '{source}' в '{destination}': {error}"))
+    })?;
+    Ok(())
 }
 
 fn same_file_path(source: &str, destination: &str) -> bool {

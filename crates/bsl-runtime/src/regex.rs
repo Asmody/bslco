@@ -109,7 +109,9 @@ struct CharClass {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ClassItem {
-    Range(u16, u16),
+    /// Inclusive source range plus its pre-folded endpoints (computed once at
+    /// compile time so matching does not case-fold the bounds per character).
+    Range(u16, u16, u16, u16),
     Digit,
     NotDigit,
     Space,
@@ -140,7 +142,7 @@ impl CharClass {
 impl ClassItem {
     fn matches(&self, unit: u16, ignore_case: bool) -> bool {
         match self {
-            ClassItem::Range(low, high) => {
+            ClassItem::Range(low, high, low_folded, high_folded) => {
                 if unit >= *low && unit <= *high {
                     return true;
                 }
@@ -149,11 +151,9 @@ impl ClassItem {
                     if folded >= *low && folded <= *high {
                         return true;
                     }
-                    let low_folded = fold_unit(*low);
-                    let high_folded = fold_unit(*high);
                     if low_folded <= high_folded
-                        && folded >= low_folded
-                        && folded <= high_folded
+                        && folded >= *low_folded
+                        && folded <= *high_folded
                     {
                         return true;
                     }
@@ -424,14 +424,19 @@ impl<'a> Parser<'a> {
                         if low > high {
                             return Err(pattern_error("неверный диапазон в классе символов"));
                         }
-                        items.push(ClassItem::Range(low, high));
+                        items.push(ClassItem::Range(
+                            low,
+                            high,
+                            fold_unit(low),
+                            fold_unit(high),
+                        ));
                     }
                     ClassAtom::Item(_) => {
                         return Err(pattern_error("недопустимый диапазон в классе символов"));
                     }
                 }
             } else {
-                items.push(ClassItem::Range(low, low));
+                items.push(ClassItem::Range(low, low, fold_unit(low), fold_unit(low)));
             }
         }
         if items.is_empty() {
@@ -840,19 +845,77 @@ impl Regex {
         flags: RegexFlags,
         budget: &mut MatchBudget,
     ) -> Result<Option<RegexMatch>, RuntimeError> {
+        let mut scratch = MatchScratch::new(self.group_names.len(), self.loop_slots);
+        self.find_from_with_scratch(input, from, flags, budget, &mut scratch, true)
+    }
+
+    /// Scans candidate start positions using precomputed literal-prefix and
+    /// anchor hints, reusing the match scratch buffers across attempts.
+    fn find_from_with_scratch(
+        &self,
+        input: &[u16],
+        from: usize,
+        flags: RegexFlags,
+        budget: &mut MatchBudget,
+        scratch: &mut MatchScratch,
+        need_capture: bool,
+    ) -> Result<Option<RegexMatch>, RuntimeError> {
         if from > input.len() {
             return Ok(None);
         }
-        for start in from..=input.len() {
-            if let Some(found) = self.match_at(input, start, flags, budget)? {
+        let hints = self.search_hints(flags);
+        if hints.anchored && from > 0 {
+            return Ok(None);
+        }
+        let last_start = if hints.anchored { 0 } else { input.len() };
+        for start in from..=last_start {
+            if let Some(expected) = hints.first_unit {
+                if start >= input.len()
+                    || !units_equal(input[start], expected, flags.ignore_case)
+                {
+                    continue;
+                }
+            }
+            if let Some(found) =
+                self.match_at(input, start, flags, budget, scratch, need_capture)?
+            {
                 return Ok(Some(found));
             }
         }
         Ok(None)
     }
 
+    fn search_hints(&self, flags: RegexFlags) -> SearchHints {
+        for instruction in &self.program {
+            match instruction {
+                Inst::SaveStart(_) | Inst::SaveEnd(_) | Inst::SaveMark(_) => continue,
+                Inst::Char(unit) => {
+                    return SearchHints {
+                        first_unit: Some(*unit),
+                        anchored: false,
+                    }
+                }
+                Inst::Start => {
+                    return SearchHints {
+                        first_unit: None,
+                        anchored: !flags.multiline,
+                    }
+                }
+                _ => break,
+            }
+        }
+        SearchHints {
+            first_unit: None,
+            anchored: false,
+        }
+    }
+
     pub fn is_match(&self, input: &[u16], flags: RegexFlags) -> Result<bool, RuntimeError> {
-        Ok(self.find(input, flags)?.is_some())
+        let mut budget = MatchBudget::new(input);
+        let mut scratch = MatchScratch::new(self.group_names.len(), self.loop_slots);
+        Ok(self
+            .find_from_with_scratch(input, 0, flags, &mut budget, &mut scratch, false)?
+            .is_some())
     }
 
     pub fn find_all(
@@ -861,14 +924,21 @@ impl Regex {
         flags: RegexFlags,
     ) -> Result<Vec<RegexMatch>, RuntimeError> {
         let mut budget = MatchBudget::new(input);
+        let mut scratch = MatchScratch::new(self.group_names.len(), self.loop_slots);
         let mut matches = Vec::new();
         let mut search_from = 0usize;
         loop {
             if search_from > input.len() {
                 break;
             }
-            let Some(found) =
-                self.find_from_with_budget(input, search_from, flags, &mut budget)?
+            let Some(found) = self.find_from_with_scratch(
+                input,
+                search_from,
+                flags,
+                &mut budget,
+                &mut scratch,
+                true,
+            )?
             else {
                 break;
             };
@@ -887,23 +957,68 @@ impl Regex {
         Ok(matches)
     }
 
+    /// Streams matches one at a time with the same budget and empty-match
+    /// advancement rules as `find_all`, without materializing all matches.
+    fn for_each_match<F>(
+        &self,
+        input: &[u16],
+        flags: RegexFlags,
+        need_capture: bool,
+        mut visit: F,
+    ) -> Result<(), RuntimeError>
+    where
+        F: FnMut(&RegexMatch) -> Result<(), RuntimeError>,
+    {
+        let mut budget = MatchBudget::new(input);
+        let mut scratch = MatchScratch::new(self.group_names.len(), self.loop_slots);
+        let mut search_from = 0usize;
+        loop {
+            if search_from > input.len() {
+                break;
+            }
+            let Some(found) = self.find_from_with_scratch(
+                input,
+                search_from,
+                flags,
+                &mut budget,
+                &mut scratch,
+                need_capture,
+            )?
+            else {
+                break;
+            };
+            let end = found.start + found.length;
+            let empty = found.length == 0;
+            visit(&found)?;
+            if empty {
+                if end >= input.len() {
+                    break;
+                }
+                search_from = end + 1;
+            } else {
+                search_from = end;
+            }
+        }
+        Ok(())
+    }
+
     pub fn split(
         &self,
         input: &[u16],
         flags: RegexFlags,
     ) -> Result<Vec<Vec<u16>>, RuntimeError> {
-        let matches = self.find_all(input, flags)?;
         let mut parts = Vec::new();
         let mut last = 0usize;
-        for found in &matches {
+        self.for_each_match(input, flags, false, |found| {
             let start = found.start.min(input.len());
             let end = (found.start + found.length).min(input.len());
             if start < last {
-                continue;
+                return Ok(());
             }
             parts.push(input[last..start].to_vec());
             last = end;
-        }
+            Ok(())
+        })?;
         parts.push(input[last..].to_vec());
         Ok(parts)
     }
@@ -914,19 +1029,24 @@ impl Regex {
         replacement: &[u16],
         flags: RegexFlags,
     ) -> Result<Vec<u16>, RuntimeError> {
-        let matches = self.find_all(input, flags)?;
+        let needs_groups = replacement.contains(&byte(b'$'));
         let mut output = Vec::with_capacity(input.len());
         let mut last = 0usize;
-        for found in &matches {
+        self.for_each_match(input, flags, needs_groups, |found| {
             let start = found.start.min(input.len());
             let end = (found.start + found.length).min(input.len());
             if start < last {
-                continue;
+                return Ok(());
             }
             output.extend_from_slice(&input[last..start]);
-            expand_replacement(replacement, found, &mut output);
+            if needs_groups {
+                expand_replacement(replacement, found, &mut output);
+            } else {
+                output.extend_from_slice(replacement);
+            }
             last = end;
-        }
+            Ok(())
+        })?;
         output.extend_from_slice(&input[last..]);
         Ok(output)
     }
@@ -937,12 +1057,17 @@ impl Regex {
         start: usize,
         flags: RegexFlags,
         budget: &mut MatchBudget,
+        scratch: &mut MatchScratch,
+        need_capture: bool,
     ) -> Result<Option<RegexMatch>, RuntimeError> {
         let group_count = self.group_names.len();
-        let mut caps = vec![(usize::MAX, usize::MAX); group_count];
-        let mut marks = vec![usize::MAX; self.loop_slots];
-        let mut undo: Vec<Undo> = Vec::new();
-        let mut choices: Vec<Choice> = Vec::new();
+        scratch.reset();
+        let MatchScratch {
+            caps,
+            marks,
+            undo,
+            choices,
+        } = scratch;
         let mut pc = 0usize;
         let mut pos = start;
         loop {
@@ -1050,6 +1175,14 @@ impl Regex {
                     pc = *target;
                 }
                 Inst::Match => {
+                    if !need_capture {
+                        return Ok(Some(RegexMatch {
+                            units: Vec::new(),
+                            start,
+                            length: pos - start,
+                            groups: Vec::new(),
+                        }));
+                    }
                     let mut groups = Vec::with_capacity(group_count);
                     for (index, name) in self.group_names.iter().enumerate() {
                         let (group_start, group_end) = if index == 0 {
@@ -1088,7 +1221,7 @@ impl Regex {
             if failed {
                 match choices.pop() {
                     Some(choice) => {
-                        rollback_undo(&mut undo, choice.undo_len, &mut caps, &mut marks);
+                        rollback_undo(undo, choice.undo_len, caps, marks);
                         pc = choice.pc;
                         pos = choice.pos;
                     }
@@ -1096,6 +1229,36 @@ impl Regex {
                 }
             }
         }
+    }
+}
+
+struct SearchHints {
+    first_unit: Option<u16>,
+    anchored: bool,
+}
+
+struct MatchScratch {
+    caps: Vec<(usize, usize)>,
+    marks: Vec<usize>,
+    undo: Vec<Undo>,
+    choices: Vec<Choice>,
+}
+
+impl MatchScratch {
+    fn new(group_count: usize, loop_slots: usize) -> Self {
+        Self {
+            caps: vec![(usize::MAX, usize::MAX); group_count],
+            marks: vec![usize::MAX; loop_slots],
+            undo: Vec::new(),
+            choices: Vec::new(),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.caps.fill((usize::MAX, usize::MAX));
+        self.marks.fill(usize::MAX);
+        self.undo.clear();
+        self.choices.clear();
     }
 }
 
@@ -1339,6 +1502,15 @@ fn fold_unit(unit: u16) -> u16 {
         } else {
             unit
         }
+    } else if (0x0410..=0x042F).contains(&unit) {
+        // Basic Cyrillic uppercase А-Я -> а-я.
+        unit + 0x20
+    } else if (0x0400..=0x040F).contains(&unit) {
+        // Cyrillic uppercase Ѐ-Џ -> ѐ-џ.
+        unit + 0x50
+    } else if (0x0460..=0x0481).contains(&unit) && unit % 2 == 0 {
+        // Archaic Cyrillic pairs are adjacent; even code units are uppercase.
+        unit + 1
     } else if let Some(character) = char::from_u32(unit as u32) {
         let mut lowered = character.to_lowercase();
         if let Some(first) = lowered.next() {
@@ -1355,8 +1527,25 @@ fn fold_unit(unit: u16) -> u16 {
     }
 }
 
+#[inline]
 fn units_equal(left: u16, right: u16, ignore_case: bool) -> bool {
-    left == right || (ignore_case && fold_unit(left) == fold_unit(right))
+    if left == right {
+        return true;
+    }
+    if !ignore_case {
+        return false;
+    }
+    if left < 0x80 && right < 0x80 {
+        let lower = |u: u16| {
+            if (byte(b'A')..=byte(b'Z')).contains(&u) {
+                u + 32
+            } else {
+                u
+            }
+        };
+        return lower(left) == lower(right);
+    }
+    fold_unit(left) == fold_unit(right)
 }
 
 // Runtime object integration.
@@ -1384,14 +1573,20 @@ fn expect_method_args(
     Ok(())
 }
 
-fn string_argument(rt: &Runtime, value: Value) -> Result<Vec<u16>, RuntimeError> {
+fn string_argument<'a>(
+    rt: &'a Runtime,
+    value: Value,
+) -> Result<std::borrow::Cow<'a, [u16]>, RuntimeError> {
     if value.tag() != ValueTag::Str {
         return Err(RuntimeError::TypeMismatch {
             expected: "Строка",
             actual: ops::type_name(&rt.heap, value),
         });
     }
-    Ok(ops::string_units(&rt.heap, value)?.to_vec())
+    Ok(std::borrow::Cow::Borrowed(ops::string_units(
+        &rt.heap,
+        value,
+    )?))
 }
 
 fn pattern_state(heap: &Heap, id: ObjId) -> Result<&RegexPatternState, RuntimeError> {
@@ -1470,25 +1665,25 @@ pub(crate) fn new_pattern_object(
     }
     let pattern = ops::string_units(&rt.heap, argument)?;
     let regex = Regex::compile_utf16(pattern)?;
-    let id = rt.heap.alloc(HeapObject::RegexPattern(RegexPatternState {
+    let id = rt.heap.alloc(HeapObject::RegexPattern(Box::new(RegexPatternState {
         regex,
         ignore_case: true,
         multiline: true,
-    }));
+    })));
     Ok(Value::obj(id))
 }
 
 pub(crate) fn alloc_match(rt: &mut Runtime, mat: RegexMatch) -> Value {
     let id = rt
         .heap
-        .alloc(HeapObject::RegexMatch(RegexMatchState { mat }));
+        .alloc(HeapObject::RegexMatch(Box::new(RegexMatchState { mat })));
     Value::obj(id)
 }
 
 pub(crate) fn alloc_group(rt: &mut Runtime, group: Capture) -> Value {
     let id = rt
         .heap
-        .alloc(HeapObject::RegexGroup(RegexGroupState { group }));
+        .alloc(HeapObject::RegexGroup(Box::new(RegexGroupState { group })));
     Value::obj(id)
 }
 
@@ -1512,7 +1707,7 @@ fn alloc_group_collection(rt: &mut Runtime, groups: Vec<Capture>) -> Value {
 
 pub(crate) fn is_pattern_method(name: &str) -> bool {
     matches!(
-        name.to_lowercase().as_str(),
+        crate::ops::lower_name(name).as_str(),
         "совпадает"
             | "ismatch"
             | "найтисовпадения"
@@ -1525,12 +1720,12 @@ pub(crate) fn is_pattern_method(name: &str) -> bool {
 }
 
 pub(crate) fn is_match_collection_method(name: &str) -> bool {
-    matches!(name.to_lowercase().as_str(), "количество" | "count")
+    matches!(crate::ops::lower_name(name).as_str(), "количество" | "count")
 }
 
 pub(crate) fn is_group_collection_method(name: &str) -> bool {
     matches!(
-        name.to_lowercase().as_str(),
+        crate::ops::lower_name(name).as_str(),
         "количество" | "count" | "поимени" | "fromname"
     )
 }
@@ -1540,7 +1735,7 @@ pub(crate) fn pattern_member_get(
     id: ObjId,
     name: &str,
 ) -> Result<Option<Value>, RuntimeError> {
-    let lower = name.to_lowercase();
+    let lower = crate::ops::lower_name(name);
     match lower.as_str() {
         "игнорироватьрегистр" | "ignorecase" => {
             Ok(Some(Value::bool(pattern_state(&rt.heap, id)?.ignore_case)))
@@ -1559,7 +1754,7 @@ pub(crate) fn pattern_member_set(
     name: &str,
     value: Value,
 ) -> Result<(), RuntimeError> {
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "игнорироватьрегистр" | "ignorecase" => {
             let flag = bool_argument(rt, value)?;
             match rt.heap.get_mut(id)? {
@@ -1628,7 +1823,7 @@ pub(crate) fn match_member_get(
     id: ObjId,
     name: &str,
 ) -> Result<Option<Value>, RuntimeError> {
-    let lower = name.to_lowercase();
+    let lower = crate::ops::lower_name(name);
     match lower.as_str() {
         "длина" | "length" => {
             let length = match_state(&rt.heap, id)?.mat.length;
@@ -1655,7 +1850,7 @@ pub(crate) fn group_member_get(
     id: ObjId,
     name: &str,
 ) -> Result<Option<Value>, RuntimeError> {
-    let lower = name.to_lowercase();
+    let lower = crate::ops::lower_name(name);
     match lower.as_str() {
         "длина" | "length" => {
             let length = group_state(&rt.heap, id)?.group.length;
@@ -1684,7 +1879,7 @@ pub(crate) fn call_pattern_method(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let args = rt.deref_args(args)?;
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "совпадает" | "ismatch" => {
             expect_method_args(name, &args, 1)?;
             let input = string_argument(rt, args[0])?;
@@ -1762,7 +1957,7 @@ pub(crate) fn call_match_collection_method(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let args = rt.deref_args(args)?;
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "количество" | "count" => {
             expect_method_args(name, &args, 0)?;
             let length = match_collection_state(&rt.heap, id)?.matches.len();
@@ -1779,7 +1974,7 @@ pub(crate) fn call_group_collection_method(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let args = rt.deref_args(args)?;
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "количество" | "count" => {
             expect_method_args(name, &args, 0)?;
             let length = group_collection_state(&rt.heap, id)?.groups.len();

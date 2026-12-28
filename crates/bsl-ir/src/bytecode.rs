@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use bsl_semantics::{
@@ -170,11 +171,12 @@ fn encode_function(function: &AirFunction) -> BytecodeFunction {
     let block_pc = |block: BlockId| -> Pc { block_pcs.get(block as usize).copied().unwrap_or(0) };
 
     let mut constants: Vec<AirConst> = Vec::new();
+    let mut constant_ids: HashMap<AirConst, u32> = HashMap::new();
     let mut ops: Vec<BytecodeOp> = Vec::new();
     let mut unwind_targets: Vec<Option<Pc>> = Vec::new();
     for block in &function.blocks {
         for op in &block.ops {
-            let instr = encode_instr(&op.instr, &mut constants);
+            let instr = encode_instr(&op.instr, &mut constants, &mut constant_ids);
             ops.push(BytecodeOp { instr, span: op.span });
             unwind_targets.push(op.unwind.map(block_pc));
         }
@@ -245,20 +247,29 @@ fn encode_function(function: &AirFunction) -> BytecodeFunction {
     }
 }
 
-fn intern_const(constants: &mut Vec<AirConst>, value: &AirConst) -> u32 {
-    if let Some(index) = constants.iter().position(|existing| existing == value) {
-        index as u32
-    } else {
-        constants.push(value.clone());
-        (constants.len() - 1) as u32
+fn intern_const(
+    constants: &mut Vec<AirConst>,
+    constant_ids: &mut HashMap<AirConst, u32>,
+    value: &AirConst,
+) -> u32 {
+    if let Some(index) = constant_ids.get(value).copied() {
+        return index;
     }
+    let index = constants.len() as u32;
+    constants.push(value.clone());
+    constant_ids.insert(value.clone(), index);
+    index
 }
 
-fn encode_instr(instr: &AirInstr, constants: &mut Vec<AirConst>) -> BytecodeInstr {
+fn encode_instr(
+    instr: &AirInstr,
+    constants: &mut Vec<AirConst>,
+    constant_ids: &mut HashMap<AirConst, u32>,
+) -> BytecodeInstr {
     match instr {
         AirInstr::Const { dest, value } => BytecodeInstr::LoadConst {
             dest: *dest,
-            const_index: intern_const(constants, value),
+            const_index: intern_const(constants, constant_ids, value),
         },
         AirInstr::SlotGet { dest, slot } => BytecodeInstr::LoadSlot { dest: *dest, slot: slot.clone() },
         AirInstr::SlotSet { slot, value } => BytecodeInstr::StoreSlot { slot: slot.clone(), src: *value },

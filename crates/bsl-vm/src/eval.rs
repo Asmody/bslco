@@ -1,6 +1,8 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
-use bsl_ir::{AirParam, FuncId};
+use bsl_ir::FuncId;
 use bsl_runtime::{error_info, HeapObject, ObjId, RuntimeError, Value};
 use bsl_semantics::ModuleId;
 use bsl_syntax::{
@@ -21,6 +23,9 @@ struct EvalContext {
     locals: HashMap<String, ObjId>,
     caught: Vec<Value>,
     root_base: usize,
+    number_consts: HashMap<(usize, usize), Value>,
+    string_consts: HashMap<(usize, usize), Value>,
+    date_consts: HashMap<(usize, usize), Value>,
 }
 
 impl EvalContext {
@@ -29,6 +34,9 @@ impl EvalContext {
             locals: HashMap::new(),
             caught: Vec::new(),
             root_base: vm.root_mark(),
+            number_consts: HashMap::new(),
+            string_consts: HashMap::new(),
+            date_consts: HashMap::new(),
         }
     }
 }
@@ -41,8 +49,10 @@ impl Vm {
     ) -> Result<Value, StepError> {
         let mut ctx = EvalContext::new(self);
         let root_base = ctx.root_base;
+        let eval_base = self.eval_root_mark();
         let result = eval_expression_source(self, frame_index, &mut ctx, source);
         self.roots_truncate(root_base);
+        self.eval_roots_truncate(eval_base);
         result
     }
 
@@ -53,8 +63,10 @@ impl Vm {
     ) -> Result<(), StepError> {
         let mut ctx = EvalContext::new(self);
         let root_base = ctx.root_base;
+        let eval_base = self.eval_root_mark();
         let result = execute_code_source(self, frame_index, &mut ctx, source);
         self.roots_truncate(root_base);
+        self.eval_roots_truncate(eval_base);
         result
     }
 }
@@ -66,7 +78,7 @@ fn eval_expression_source(
     source: &str,
 ) -> Result<Value, StepError> {
     let expr = parse_expression_source(vm, source)?;
-    eval_expr(vm, frame_index, ctx, &expr)
+    eval_expr(vm, frame_index, ctx, expr.as_ref())
 }
 
 fn execute_code_source(
@@ -94,10 +106,20 @@ fn execute_code_with_ctx(
     source: &str,
 ) -> Result<Flow, StepError> {
     let statements = parse_statements_source(vm, source)?;
-    exec_stmts(vm, frame_index, ctx, &statements)
+    exec_stmts(vm, frame_index, ctx, statements.as_slice())
 }
 
-fn parse_expression_source(vm: &mut Vm, source_text: &str) -> Result<Expr, StepError> {
+const EVAL_CACHE_LIMIT: usize = 128;
+
+thread_local! {
+    static EXPR_CACHE: RefCell<HashMap<String, Rc<Expr>>> = RefCell::new(HashMap::new());
+    static STMT_CACHE: RefCell<HashMap<String, Rc<Vec<Stmt>>>> = RefCell::new(HashMap::new());
+}
+
+fn parse_expression_source(vm: &mut Vm, source_text: &str) -> Result<Rc<Expr>, StepError> {
+    if let Some(cached) = EXPR_CACHE.with(|cache| cache.borrow().get(source_text).cloned()) {
+        return Ok(cached);
+    }
     let source = SourceText::new(SourceId(0), "eval", source_text);
     let (expr, diagnostics) = parse_expression(&source);
     if has_errors(&diagnostics) {
@@ -105,19 +127,40 @@ fn parse_expression_source(vm: &mut Vm, source_text: &str) -> Result<Expr, StepE
         return Err(vm.bsl_message_error(message));
     }
     match expr {
-        Some(expr) => Ok(expr),
+        Some(expr) => {
+            let cached = Rc::new(expr);
+            EXPR_CACHE.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                if cache.len() >= EVAL_CACHE_LIMIT {
+                    cache.clear();
+                }
+                cache.insert(source_text.to_string(), cached.clone());
+            });
+            Ok(cached)
+        }
         None => Err(vm.bsl_message_error("Ошибка разбора выражения")),
     }
 }
 
-fn parse_statements_source(vm: &mut Vm, source_text: &str) -> Result<Vec<Stmt>, StepError> {
+fn parse_statements_source(vm: &mut Vm, source_text: &str) -> Result<Rc<Vec<Stmt>>, StepError> {
+    if let Some(cached) = STMT_CACHE.with(|cache| cache.borrow().get(source_text).cloned()) {
+        return Ok(cached);
+    }
     let source = SourceText::new(SourceId(0), "eval", source_text);
     let output = parse_code_batch(&source);
     if has_errors(&output.diagnostics) {
         let message = format_diagnostics(&output.diagnostics, &source);
         return Err(vm.bsl_message_error(message));
     }
-    Ok(output.statements)
+    let cached = Rc::new(output.statements);
+    STMT_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= EVAL_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(source_text.to_string(), cached.clone());
+    });
+    Ok(cached)
 }
 
 fn has_errors(diagnostics: &[Diagnostic]) -> bool {
@@ -198,13 +241,37 @@ fn pop_args(values: &mut Vec<Value>, count: usize) -> Result<Vec<Value>, StepErr
     Ok(values.split_off(start))
 }
 
-fn push_task_groups<'a>(
+fn push_expr_args<'a>(work: &mut Vec<EvalTask<'a>>, args: &'a [Expr]) {
+    for arg in args.iter().rev() {
+        work.push(EvalTask::Expr(arg));
+    }
+}
+
+fn push_static_arg_tasks<'a>(
     work: &mut Vec<EvalTask<'a>>,
-    groups: Vec<Vec<EvalTask<'a>>>,
+    ast_args: &'a [Expr],
+    param_by_value: impl Fn(usize) -> bool,
 ) {
-    for group in groups.into_iter().rev() {
-        for task in group.into_iter().rev() {
-            work.push(task);
+    for (index, arg) in ast_args.iter().enumerate().rev() {
+        let by_ref = !param_by_value(index);
+        if by_ref && is_lvalue_expr(arg) {
+            match arg {
+                Expr::Ident(ident) => work.push(EvalTask::RefIdent(&ident.name)),
+                Expr::Member { object, name, .. } => {
+                    work.push(EvalTask::RefMember(&name.name));
+                    work.push(EvalTask::Expr(object));
+                }
+                Expr::Index { object, index, .. } => {
+                    work.push(EvalTask::RefIndex);
+                    work.push(EvalTask::Expr(index));
+                    work.push(EvalTask::Expr(object));
+                }
+                _ => work.push(EvalTask::Expr(arg)),
+            }
+        } else if matches!(arg, Expr::Omitted { .. }) {
+            work.push(EvalTask::PushValue(Value::omitted()));
+        } else {
+            work.push(EvalTask::Expr(arg));
         }
     }
 }
@@ -221,15 +288,42 @@ fn eval_expr<'a>(
         match task {
             EvalTask::Expr(current) => match current {
                 Expr::Number { raw, .. } => {
-                    let value = vm.decode_number_const(raw)?;
+                    let key = (raw.as_ptr() as usize, raw.len());
+                    let value = match ctx.number_consts.get(&key).copied() {
+                        Some(value) => value,
+                        None => {
+                            let value = vm.decode_number_const(raw)?;
+                            ctx.number_consts.insert(key, value);
+                            vm.eval_root_push(value);
+                            value
+                        }
+                    };
                     push_value(vm, &mut values, value);
                 }
                 Expr::String { raw, .. } => {
-                    let value = vm.decode_string_const(raw)?;
+                    let key = (raw.as_ptr() as usize, raw.len());
+                    let value = match ctx.string_consts.get(&key).copied() {
+                        Some(value) => value,
+                        None => {
+                            let value = vm.decode_string_const(raw)?;
+                            ctx.string_consts.insert(key, value);
+                            vm.eval_root_push(value);
+                            value
+                        }
+                    };
                     push_value(vm, &mut values, value);
                 }
                 Expr::Date { raw, .. } => {
-                    let value = vm.decode_date_const(raw)?;
+                    let key = (raw.as_ptr() as usize, raw.len());
+                    let value = match ctx.date_consts.get(&key).copied() {
+                        Some(value) => value,
+                        None => {
+                            let value = vm.decode_date_const(raw)?;
+                            ctx.date_consts.insert(key, value);
+                            vm.eval_root_push(value);
+                            value
+                        }
+                    };
                     push_value(vm, &mut values, value);
                 }
                 Expr::Bool { value, .. } => {
@@ -279,29 +373,25 @@ fn eval_expr<'a>(
                     args,
                     ..
                 } => {
-                    let groups: Vec<Vec<EvalTask<'a>>> = args
-                        .iter()
-                        .map(|arg| vec![EvalTask::Expr(arg)])
-                        .collect();
                     if !*parenthesized_type {
                         if let Expr::Ident(ident) = type_expr.as_ref() {
                             work.push(EvalTask::Construct {
                                 type_name: ident.name.clone(),
                                 arg_count: args.len(),
                             });
-                            push_task_groups(&mut work, groups);
+                            push_expr_args(&mut work, args);
                         } else {
                             work.push(EvalTask::NewFromType {
                                 arg_count: args.len(),
                             });
-                            push_task_groups(&mut work, groups);
+                            push_expr_args(&mut work, args);
                             work.push(EvalTask::Expr(type_expr));
                         }
                     } else {
                         work.push(EvalTask::NewFromType {
                             arg_count: args.len(),
                         });
-                        push_task_groups(&mut work, groups);
+                        push_expr_args(&mut work, args);
                         work.push(EvalTask::Expr(type_expr));
                     }
                 }
@@ -517,14 +607,14 @@ fn schedule_call<'a>(
     if let Expr::Ident(ident) = callee {
         let module = vm.frame_module(frame_index)?;
         if let Some(func_id) = vm.find_callable_module_function(module, &ident.name) {
-            let params = vm.function_params(module, func_id).unwrap_or_default();
-            let groups = static_arg_groups(ast_args, &params);
             work.push(EvalTask::StaticCall {
                 module,
                 func_id,
                 arg_count: ast_args.len(),
             });
-            push_task_groups(work, groups);
+            push_static_arg_tasks(work, ast_args, |index| {
+                vm.function_param_by_value(module, func_id, index)
+            });
             return Ok(());
         }
 
@@ -532,19 +622,15 @@ fn schedule_call<'a>(
             if is_callable_value(vm, value) {
                 vm.root_push(value);
                 values.push(value);
-                let groups: Vec<Vec<EvalTask<'a>>> = ast_args
-                    .iter()
-                    .map(|arg| vec![EvalTask::Expr(arg)])
-                    .collect();
                 work.push(EvalTask::InvokeDynamic {
                     arg_count: ast_args.len(),
                 });
-                push_task_groups(work, groups);
+                push_expr_args(work, ast_args);
                 return Ok(());
             }
         }
 
-        let lower = ident.name.to_lowercase();
+        let lower = bsl_runtime::ops::lower_name(&ident.name);
         match lower.as_str() {
             "вычислить" | "eval" => {
                 if ast_args.len() != 1 {
@@ -588,63 +674,20 @@ fn schedule_call<'a>(
             _ => {}
         }
 
-        let groups: Vec<Vec<EvalTask<'a>>> = ast_args
-            .iter()
-            .map(|arg| vec![EvalTask::Expr(arg)])
-            .collect();
         work.push(EvalTask::GlobalCall {
             name: &ident.name,
             arg_count: ast_args.len(),
         });
-        push_task_groups(work, groups);
+        push_expr_args(work, ast_args);
         return Ok(());
     }
 
-    let groups: Vec<Vec<EvalTask<'a>>> = ast_args
-        .iter()
-        .map(|arg| vec![EvalTask::Expr(arg)])
-        .collect();
     work.push(EvalTask::InvokeDynamic {
         arg_count: ast_args.len(),
     });
-    push_task_groups(work, groups);
+    push_expr_args(work, ast_args);
     work.push(EvalTask::Expr(callee));
     Ok(())
-}
-
-fn static_arg_groups<'a>(
-    ast_args: &'a [Expr],
-    params: &[AirParam],
-) -> Vec<Vec<EvalTask<'a>>> {
-    let mut groups = Vec::with_capacity(ast_args.len());
-    for (index, arg) in ast_args.iter().enumerate() {
-        let group = if matches!(arg, Expr::Omitted { .. }) {
-            vec![EvalTask::PushValue(Value::omitted())]
-        } else {
-            let by_ref = params
-                .get(index)
-                .map(|param| !param.by_value)
-                .unwrap_or(false);
-            if by_ref && is_lvalue_expr(arg) {
-                match arg {
-                    Expr::Ident(ident) => vec![EvalTask::RefIdent(&ident.name)],
-                    Expr::Member { object, name, .. } => {
-                        vec![EvalTask::Expr(object), EvalTask::RefMember(&name.name)]
-                    }
-                    Expr::Index { object, index, .. } => vec![
-                        EvalTask::Expr(object),
-                        EvalTask::Expr(index),
-                        EvalTask::RefIndex,
-                    ],
-                    _ => vec![EvalTask::Expr(arg)],
-                }
-            } else {
-                vec![EvalTask::Expr(arg)]
-            }
-        };
-        groups.push(group);
-    }
-    groups
 }
 
 fn is_callable_value(vm: &Vm, value: Value) -> bool {
@@ -670,8 +713,8 @@ fn ref_ident_value(
     ctx: &mut EvalContext,
     name: &str,
 ) -> Result<Value, StepError> {
-    let key = name.to_lowercase();
-    if let Some(&cell) = ctx.locals.get(&key) {
+    let key = bsl_runtime::ops::lower_name(name);
+    if let Some(&cell) = ctx.locals.get(key.as_ref()) {
         return Ok(Value::ref_value(cell));
     }
     if let Some(slot) = vm.find_frame_local_slot(frame_index, name) {
@@ -696,8 +739,8 @@ fn lookup_variable(
     ctx: &EvalContext,
     name: &str,
 ) -> Result<Option<Value>, StepError> {
-    let key = name.to_lowercase();
-    if let Some(&cell) = ctx.locals.get(&key) {
+    let key = bsl_runtime::ops::lower_name(name);
+    if let Some(&cell) = ctx.locals.get(key.as_ref()) {
         let result = vm.runtime_mut().ref_get(Value::ref_value(cell));
         return match result {
             Ok(value) => Ok(Some(value)),
@@ -747,7 +790,10 @@ fn exec_stmts(
     statements: &[Stmt],
 ) -> Result<Flow, StepError> {
     for statement in statements {
-        let flow = exec_stmt(vm, frame_index, ctx, statement)?;
+        let mark = vm.root_mark();
+        let result = exec_stmt(vm, frame_index, ctx, statement);
+        vm.roots_truncate(mark);
+        let flow = result?;
         if !matches!(flow, Flow::Normal) {
             return Ok(flow);
         }
@@ -764,11 +810,11 @@ fn exec_stmt(
     match statement {
         Stmt::Var(decl) => {
             for name in &decl.names {
-                let key = name.name.to_lowercase();
+                let key = bsl_runtime::ops::lower_name(&name.name).into_owned();
                 if !ctx.locals.contains_key(&key) {
                     let cell = vm.runtime_mut().make_ref_cell(Value::undefined());
                     ctx.locals.insert(key, cell);
-                    vm.root_push(Value::ref_value(cell));
+                    vm.eval_root_push(Value::ref_value(cell));
                 }
             }
             Ok(Flow::Normal)
@@ -801,16 +847,23 @@ fn exec_stmt(
         Stmt::While {
             condition, body, ..
         } => {
+            let loop_mark = vm.root_mark();
             loop {
-                let condition_value = eval_expr(vm, frame_index, ctx, condition)?;
-                if !to_bool_value(vm, condition_value)? {
-                    break;
-                }
-                match exec_stmts(vm, frame_index, ctx, body)? {
-                    Flow::Normal | Flow::Continue => {}
-                    Flow::Break => break,
+                let iteration_mark = vm.root_mark();
+                let outcome = (|| -> Result<Option<Flow>, StepError> {
+                    let condition_value = eval_expr(vm, frame_index, ctx, condition)?;
+                    if !to_bool_value(vm, condition_value)? {
+                        return Ok(None);
+                    }
+                    Ok(Some(exec_stmts(vm, frame_index, ctx, body)?))
+                })();
+                vm.roots_truncate(iteration_mark);
+                match outcome? {
+                    None | Some(Flow::Break) => break,
+                    Some(Flow::Normal) | Some(Flow::Continue) => {}
                 }
             }
+            vm.roots_truncate(loop_mark);
             Ok(Flow::Normal)
         }
         Stmt::For {
@@ -820,24 +873,38 @@ fn exec_stmt(
             body,
             ..
         } => {
-            let from_value = eval_expr(vm, frame_index, ctx, from)?;
-            assign_target(vm, frame_index, ctx, counter, from_value)?;
-            let to_value = eval_expr(vm, frame_index, ctx, to)?;
-            loop {
-                let current = eval_expr(vm, frame_index, ctx, counter)?;
-                let comparison = vm.binary_values(BinaryOp::Le, current, to_value)?;
-                if !to_bool_value(vm, comparison)? {
-                    break;
+            let statement_mark = vm.root_mark();
+            let outcome = (|| -> Result<(), StepError> {
+                let from_value = eval_expr(vm, frame_index, ctx, from)?;
+                assign_target(vm, frame_index, ctx, counter, from_value)?;
+                let to_value = eval_expr(vm, frame_index, ctx, to)?;
+                loop {
+                    let iteration_mark = vm.root_mark();
+                    let iteration = (|| -> Result<Option<Flow>, StepError> {
+                        let current = eval_expr(vm, frame_index, ctx, counter)?;
+                        let comparison = vm.binary_values(BinaryOp::Le, current, to_value)?;
+                        if !to_bool_value(vm, comparison)? {
+                            return Ok(None);
+                        }
+                        let flow = exec_stmts(vm, frame_index, ctx, body)?;
+                        if matches!(flow, Flow::Break) {
+                            return Ok(Some(Flow::Break));
+                        }
+                        let current = eval_expr(vm, frame_index, ctx, counter)?;
+                        let next = vm.binary_values(BinaryOp::Add, current, Value::int(1))?;
+                        assign_target(vm, frame_index, ctx, counter, next)?;
+                        Ok(Some(flow))
+                    })();
+                    vm.roots_truncate(iteration_mark);
+                    match iteration? {
+                        None | Some(Flow::Break) => break,
+                        Some(Flow::Normal) | Some(Flow::Continue) => {}
+                    }
                 }
-                match exec_stmts(vm, frame_index, ctx, body)? {
-                    Flow::Normal | Flow::Continue => {}
-                    Flow::Break => break,
-                }
-                let current = eval_expr(vm, frame_index, ctx, counter)?;
-                let next = vm.binary_values(BinaryOp::Add, current, Value::int(1))?;
-                assign_target(vm, frame_index, ctx, counter, next)?;
-            }
-            Ok(Flow::Normal)
+                Ok(())
+            })();
+            vm.roots_truncate(statement_mark);
+            outcome.map(|()| Flow::Normal)
         }
         Stmt::ForEach {
             var,
@@ -909,29 +976,35 @@ fn exec_foreach(
     collection: &Expr,
     body: &[Stmt],
 ) -> Result<Flow, StepError> {
-    let collection_value = eval_expr(vm, frame_index, ctx, collection)?;
-    let collection_is_script = vm.is_script_instance(collection_value);
-    let iterator = if collection_is_script {
-        vm.call_instance_method_by_name(collection_value, "ПолучитьИтератор", &[], false)?
-    } else {
-        match vm.runtime_mut().alloc_iterator(collection_value) {
-            Ok(value) => value,
-            Err(error) => return Err(vm.runtime_step_error(error)),
+    let statement_mark = vm.root_mark();
+    let outcome = (|| -> Result<Flow, StepError> {
+        let collection_value = eval_expr(vm, frame_index, ctx, collection)?;
+        let collection_is_script = vm.is_script_instance(collection_value);
+        let iterator = if collection_is_script {
+            vm.call_instance_method_by_name(collection_value, "ПолучитьИтератор", &[], false)?
+        } else {
+            match vm.runtime_mut().alloc_iterator(collection_value) {
+                Ok(value) => value,
+                Err(error) => return Err(vm.runtime_step_error(error)),
+            }
+        };
+        let is_script_iterator = vm.is_script_instance(iterator);
+        vm.root_push(iterator);
+        let outcome =
+            foreach_iterations(vm, frame_index, ctx, var, body, iterator, is_script_iterator);
+        if is_script_iterator {
+            outcome
+        } else {
+            let close_result = vm.runtime_mut().iterator_close(iterator);
+            match (outcome, close_result) {
+                (Ok(flow), Ok(())) => Ok(flow),
+                (Ok(_), Err(error)) => Err(vm.runtime_step_error(error)),
+                (Err(error), _) => Err(error),
+            }
         }
-    };
-    let is_script_iterator = vm.is_script_instance(iterator);
-    vm.root_push(iterator);
-    let outcome = foreach_iterations(vm, frame_index, ctx, var, body, iterator, is_script_iterator);
-    if is_script_iterator {
-        outcome
-    } else {
-        let close_result = vm.runtime_mut().iterator_close(iterator);
-        match (outcome, close_result) {
-            (Ok(flow), Ok(())) => Ok(flow),
-            (Ok(_), Err(error)) => Err(vm.runtime_step_error(error)),
-            (Err(error), _) => Err(error),
-        }
-    }
+    })();
+    vm.roots_truncate(statement_mark);
+    outcome
 }
 
 fn foreach_iterations(
@@ -943,7 +1016,9 @@ fn foreach_iterations(
     iterator: Value,
     is_script_iterator: bool,
 ) -> Result<Flow, StepError> {
+    let loop_mark = vm.root_mark();
     loop {
+        let iteration_mark = vm.root_mark();
         let (value, done) = if is_script_iterator {
             let has_next =
                 vm.call_instance_method_by_name(iterator, "Следующий", &[], false)?;
@@ -965,15 +1040,21 @@ fn foreach_iterations(
             }
         };
         if done {
+            vm.roots_truncate(iteration_mark);
             break;
         }
         vm.root_push(value);
-        assign_ident(vm, frame_index, ctx, &var.name, value)?;
-        match exec_stmts(vm, frame_index, ctx, body)? {
+        let step = (|| -> Result<Flow, StepError> {
+            assign_ident(vm, frame_index, ctx, &var.name, value)?;
+            exec_stmts(vm, frame_index, ctx, body)
+        })();
+        vm.roots_truncate(iteration_mark);
+        match step? {
             Flow::Normal | Flow::Continue => {}
             Flow::Break => break,
         }
     }
+    vm.roots_truncate(loop_mark);
     Ok(Flow::Normal)
 }
 
@@ -1021,8 +1102,8 @@ fn assign_ident(
     name: &str,
     value: Value,
 ) -> Result<(), StepError> {
-    let key = name.to_lowercase();
-    if let Some(&cell) = ctx.locals.get(&key) {
+    let key = bsl_runtime::ops::lower_name(name);
+    if let Some(&cell) = ctx.locals.get(key.as_ref()) {
         let result = vm.runtime_mut().ref_set(Value::ref_value(cell), value);
         return match result {
             Ok(()) => Ok(()),
@@ -1045,7 +1126,7 @@ fn assign_ident(
         };
     }
     let cell = vm.runtime_mut().make_ref_cell(value);
-    ctx.locals.insert(key, cell);
-    vm.root_push(Value::ref_value(cell));
+    ctx.locals.insert(key.into_owned(), cell);
+    vm.eval_root_push(Value::ref_value(cell));
     Ok(())
 }

@@ -213,10 +213,10 @@ pub(crate) unsafe fn run_test_module(rt: *mut Rt, exports: &[NativeExport]) -> S
     for name in &names {
         state.borrow_mut().current_test = Some(name.clone());
         let before = state.borrow().failures.len();
-        let lower = name.to_lowercase();
+        let lower = crate::ops::lower_name(name);
         let Some(export_index) = export_names_lower
             .iter()
-            .position(|export_name| export_name == &lower)
+            .position(|export_name| export_name == lower.as_str())
         else {
             return record_internal(
                 rt,

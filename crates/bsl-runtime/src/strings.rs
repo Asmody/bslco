@@ -81,12 +81,17 @@ fn numeric_integer_arg(heap: &Heap, value: Value, label: &str) -> Result<i64, Ru
     }
 }
 
-/// Reads a string argument as UTF-16 units. Missing values (`Undefined`,
+/// Borrows a string argument as UTF-16 units. Missing values (`Undefined`,
 /// `Omitted` and `Null`) are treated as the empty string.
-fn units_or_empty(heap: &Heap, value: Value) -> Result<Vec<u16>, RuntimeError> {
+fn units_or_empty<'a>(
+    heap: &'a Heap,
+    value: Value,
+) -> Result<std::borrow::Cow<'a, [u16]>, RuntimeError> {
     match value.tag() {
-        ValueTag::Str => Ok(ops::string_units(heap, value)?.to_vec()),
-        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => Ok(Vec::new()),
+        ValueTag::Str => Ok(std::borrow::Cow::Borrowed(ops::string_units(heap, value)?)),
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => {
+            Ok(std::borrow::Cow::Borrowed(&[]))
+        }
         _ => Err(RuntimeError::TypeMismatch {
             expected: "Строка",
             actual: ops::type_name(heap, value),
@@ -122,7 +127,7 @@ fn starts_with(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, Ru
         )));
     }
     let matches = haystack.len() >= needle.len()
-        && &haystack[..needle.len()] == needle.as_slice();
+        && &haystack[..needle.len()] == &needle[..];
     Ok(Value::bool(matches))
 }
 
@@ -138,7 +143,7 @@ fn ends_with(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, Runt
             "{INVALID_PARAMETER}: пустая строка поиска"
         )));
     }
-    Ok(Value::bool(haystack.as_slice().ends_with(needle.as_slice())))
+    Ok(Value::bool(haystack.ends_with(&needle)))
 }
 
 fn split(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
@@ -154,7 +159,7 @@ fn split(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeE
         }
     };
     let parts = if separator.is_empty() {
-        vec![source]
+        vec![source.into_owned()]
     } else {
         split_units(&source, &separator, include_empty)
     };
@@ -219,7 +224,7 @@ fn template(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, Runti
         }
         highest = highest.max(number);
         if let Some(param) = params.get(number - 1) {
-            append_parameter(&mut output, rt, *param)?;
+            append_parameter(&mut output, &rt.heap, *param)?;
         }
         index += consumed;
     }
@@ -288,12 +293,12 @@ fn template_error(detail: impl std::fmt::Display) -> RuntimeError {
     ))
 }
 
-fn append_parameter(out: &mut Vec<u16>, rt: &Runtime, param: Value) -> Result<(), RuntimeError> {
+fn append_parameter(out: &mut Vec<u16>, heap: &Heap, param: Value) -> Result<(), RuntimeError> {
     match param.tag() {
-        ValueTag::Str => out.extend_from_slice(ops::string_units(&rt.heap, param)?),
+        ValueTag::Str => out.extend_from_slice(ops::string_units(heap, param)?),
         ValueTag::Undefined | ValueTag::Omitted => {}
         _ => {
-            let text = ops::value_to_string(&rt.heap, param)?;
+            let text = ops::value_to_string(heap, param)?;
             out.extend(crate::encode_utf16(&text));
         }
     }
@@ -302,12 +307,12 @@ fn append_parameter(out: &mut Vec<u16>, rt: &Runtime, param: Value) -> Result<()
 
 fn join(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
     expect_args(name, args, 1, 2)?;
-    let items: Vec<Value> = match args[0].tag() {
-        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => Vec::new(),
+    let items: &[Value] = match args[0].tag() {
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => &[],
         ValueTag::Obj => {
             let id = args[0].as_obj().ok_or(RuntimeError::InvalidHandle)?;
             match rt.heap.get(id)? {
-                HeapObject::Array(items) | HeapObject::FixedArray(items) => items.clone(),
+                HeapObject::Array(items) | HeapObject::FixedArray(items) => items.as_slice(),
                 _ => {
                     return Err(RuntimeError::TypeMismatch {
                         expected: "Массив",
@@ -324,16 +329,16 @@ fn join(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeEr
         }
     };
     let separator = if args.len() < 2 {
-        Vec::new()
+        std::borrow::Cow::Borrowed(&[][..])
     } else {
         units_or_empty(&rt.heap, args[1])?
     };
     let mut output = Vec::new();
     for (position, item) in items.iter().enumerate() {
         if position > 0 {
-            output.extend_from_slice(&separator);
+            output.extend_from_slice(&separator[..]);
         }
-        append_parameter(&mut output, rt, *item)?;
+        append_parameter(&mut output, &rt.heap, *item)?;
     }
     Ok(rt.alloc_string_utf16(output))
 }
@@ -341,13 +346,18 @@ fn join(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeEr
 /// Search arguments accept strings and omitted values; numeric values are
 /// coerced to their canonical string representation (numbers are valid
 /// substring/search arguments in the reference implementation).
-fn search_units(heap: &Heap, value: Value) -> Result<Vec<u16>, RuntimeError> {
+fn search_units<'a>(
+    heap: &'a Heap,
+    value: Value,
+) -> Result<std::borrow::Cow<'a, [u16]>, RuntimeError> {
     match value.tag() {
-        ValueTag::Str => Ok(ops::string_units(heap, value)?.to_vec()),
-        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => Ok(Vec::new()),
+        ValueTag::Str => Ok(std::borrow::Cow::Borrowed(ops::string_units(heap, value)?)),
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => {
+            Ok(std::borrow::Cow::Borrowed(&[]))
+        }
         ValueTag::Int | ValueTag::Decimal => {
             let text = ops::value_to_string(heap, value)?;
-            Ok(crate::encode_utf16(&text))
+            Ok(std::borrow::Cow::Owned(crate::encode_utf16(&text)))
         }
         _ => Err(RuntimeError::TypeMismatch {
             expected: "Строка",
@@ -421,7 +431,7 @@ fn find(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeEr
         }
         for position in first..=last_match_start {
             let offset = position - 1;
-            if &haystack[offset..offset + needle.len()] == needle.as_slice() {
+            if &haystack[offset..offset + needle.len()] == &needle[..] {
                 remaining -= 1;
                 if remaining == 0 {
                     return Ok(Value::int(position as i64));
@@ -432,7 +442,7 @@ fn find(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeEr
         let mut position = (start as usize).min(last_match_start);
         while position >= 1 {
             let offset = position - 1;
-            if &haystack[offset..offset + needle.len()] == needle.as_slice() {
+            if &haystack[offset..offset + needle.len()] == &needle[..] {
                 remaining -= 1;
                 if remaining == 0 {
                     return Ok(Value::int(position as i64));
@@ -458,7 +468,7 @@ fn count_occurrences(
     let mut count = 0i64;
     let mut index = 0usize;
     while index + needle.len() <= source.len() {
-        if source[index..index + needle.len()] == needle[..] {
+        if &source[index..index + needle.len()] == &needle[..] {
             count += 1;
             index += needle.len();
         } else {
@@ -496,7 +506,25 @@ fn line_ranges(units: &[u16]) -> Vec<(usize, usize)> {
 fn line_count(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
     expect_args(name, args, 1, 1)?;
     let units = units_or_empty(&rt.heap, args[0])?;
-    Ok(Value::int(line_ranges(&units).len() as i64))
+    let mut count = 1i64;
+    let mut index = 0usize;
+    while index < units.len() {
+        match units[index] {
+            0x0D => {
+                count += 1;
+                index += 1;
+                if index < units.len() && units[index] == 0x0A {
+                    index += 1;
+                }
+            }
+            0x0A => {
+                count += 1;
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    Ok(Value::int(count))
 }
 
 fn get_line(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
@@ -605,7 +633,7 @@ fn replace_all(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, Ru
     let search = units_or_empty(&rt.heap, args[1])?;
     let replacement = units_or_empty(&rt.heap, args[2])?;
     if source.is_empty() || search.is_empty() {
-        return Ok(rt.alloc_string_utf16(source));
+        return Ok(rt.alloc_string_utf16(source.into_owned()));
     }
     let mut output = Vec::with_capacity(source.len());
     let mut index = 0usize;
@@ -740,6 +768,18 @@ fn case_convert(
 
 fn convert_units_case(units: &[u16], upper: bool) -> Vec<u16> {
     let mut output = Vec::with_capacity(units.len());
+    if units.iter().all(|unit| *unit < 0x80) {
+        for unit in units {
+            let byte = *unit as u8;
+            let mapped = if upper {
+                byte.to_ascii_uppercase()
+            } else {
+                byte.to_ascii_lowercase()
+            };
+            output.push(u16::from(mapped));
+        }
+        return output;
+    }
     for decoded in std::char::decode_utf16(units.iter().copied()) {
         match decoded {
             Ok(character) => {

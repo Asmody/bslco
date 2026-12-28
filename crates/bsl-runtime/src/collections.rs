@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use crate::decimal::Decimal;
 use crate::error::RuntimeError;
@@ -7,9 +8,9 @@ use crate::heap::{
     TypeDescriptionState, ValueListItemState, ValueListState,
 };
 use crate::ops::{
-    canonical_type_name, days_from_civil, days_in_month, decimal_from_value, decode_string,
-    index_to_i64, parse_number_text, type_name as value_type_name, value_to_string, values_equal,
-    zero_based_position, ParsedNumber,
+    canonical_type_name, canonical_type_name_ref, days_from_civil, days_in_month,
+    decimal_from_value, decode_string, index_to_i64, parse_number_text,
+    type_name as value_type_name, value_to_string, values_equal, zero_based_position, ParsedNumber,
 };
 use crate::runtime::Runtime;
 use crate::value::{ObjId, Value, ValueTag};
@@ -60,7 +61,7 @@ pub(crate) fn invalid_argument_type_number_error(index: usize) -> RuntimeError {
 
 pub(crate) fn is_array_method(name: &str) -> bool {
     matches!(
-        name.to_lowercase().as_str(),
+        crate::ops::lower_name(name).as_str(),
         "добавить"
             | "количество"
             | "очистить"
@@ -73,29 +74,29 @@ pub(crate) fn is_array_method(name: &str) -> bool {
 }
 
 pub(crate) fn is_fixed_array_method(name: &str) -> bool {
-    matches!(name.to_lowercase().as_str(), "количество" | "вграница" | "найти")
+    matches!(crate::ops::lower_name(name).as_str(), "количество" | "вграница" | "найти")
 }
 
 pub(crate) fn is_structure_method(name: &str) -> bool {
     matches!(
-        name.to_lowercase().as_str(),
+        crate::ops::lower_name(name).as_str(),
         "вставить" | "удалить" | "свойство" | "количество" | "очистить"
     )
 }
 
 pub(crate) fn is_fixed_structure_method(name: &str) -> bool {
-    matches!(name.to_lowercase().as_str(), "количество" | "свойство")
+    matches!(crate::ops::lower_name(name).as_str(), "количество" | "свойство")
 }
 
 pub(crate) fn is_map_method(name: &str) -> bool {
     matches!(
-        name.to_lowercase().as_str(),
+        crate::ops::lower_name(name).as_str(),
         "вставить" | "получить" | "удалить" | "количество" | "очистить"
     )
 }
 
 pub(crate) fn is_fixed_map_method(name: &str) -> bool {
-    matches!(name.to_lowercase().as_str(), "количество" | "получить")
+    matches!(crate::ops::lower_name(name).as_str(), "количество" | "получить")
 }
 
 fn expect_args(name: &str, args: &[Value], expected: usize) -> Result<(), RuntimeError> {
@@ -144,10 +145,9 @@ fn find_field_index(fields: &[(String, Value)], name: &str) -> Option<usize> {
     if let Some(position) = fields.iter().position(|(field, _)| field == name) {
         return Some(position);
     }
-    let key = name.to_lowercase();
     fields
         .iter()
-        .position(|(field, _)| field.to_lowercase() == key)
+        .position(|(field, _)| crate::ops::names_equal_ci(field, name))
 }
 
 fn lookup_field(fields: &[(String, Value)], name: &str) -> Option<Value> {
@@ -282,7 +282,7 @@ pub(crate) fn call_array_method(
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "добавить" => {
             expect_args(name, args, 1)?;
             let value = runtime.deref_value(args[0])?;
@@ -366,7 +366,7 @@ pub(crate) fn call_fixed_array_method(
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "количество" => {
             expect_args(name, args, 0)?;
             let len = fixed_array_items(&runtime.heap, array_id)?.len();
@@ -399,7 +399,7 @@ pub(crate) fn call_structure_method(
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "вставить" => {
             expect_args(name, args, 2)?;
             let key_value = runtime.deref_value(args[0])?;
@@ -480,7 +480,7 @@ pub(crate) fn call_fixed_structure_method(
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "свойство" => {
             if args.is_empty() {
                 return Err(RuntimeError::InsufficientArguments(name.to_string()));
@@ -531,11 +531,18 @@ fn hash_u64(state: &mut u64, value: u64) {
     hash_bytes(state, &value.to_le_bytes());
 }
 
+fn hash_lowercase(state: &mut u64, text: &str) {
+    let mut buffer = [0u8; 4];
+    for ch in text.chars().flat_map(char::to_lowercase) {
+        hash_bytes(state, ch.encode_utf8(&mut buffer).as_bytes());
+    }
+}
+
 /// Computes a hash consistent with BSL value equality (`values_equal`).
 ///
 /// Equal values always produce equal hashes: integers and integral decimals
-/// share the integer hash, string/type/enum comparisons fold case-insensitively,
-/// and other objects hash by identity.
+/// share the integer hash, types/enums compare case-insensitively, strings
+/// hash exact UTF-16 code units, and other objects hash by identity.
 pub(crate) fn map_key_hash(heap: &Heap, key: Value) -> Result<u64, RuntimeError> {
     let mut hash = FNV_OFFSET;
     match key.tag() {
@@ -580,8 +587,8 @@ pub(crate) fn map_key_hash(heap: &Heap, key: Value) -> Result<u64, RuntimeError>
             match heap.get(id)? {
                 HeapObject::Type { name } => {
                     hash_bytes(&mut hash, &[10]);
-                    let canonical = canonical_type_name(name).to_lowercase();
-                    hash_bytes(&mut hash, canonical.as_bytes());
+                    let canonical = canonical_type_name_ref(name);
+                    hash_lowercase(&mut hash, canonical.as_ref());
                 }
                 HeapObject::Uuid { bytes } => {
                     hash_bytes(&mut hash, &[11]);
@@ -597,11 +604,9 @@ pub(crate) fn map_key_hash(heap: &Heap, key: Value) -> Result<u64, RuntimeError>
                     value_name,
                 } => {
                     hash_bytes(&mut hash, &[13]);
-                    let enum_lower = enum_name.to_lowercase();
-                    let value_lower = value_name.to_lowercase();
-                    hash_bytes(&mut hash, enum_lower.as_bytes());
+                    hash_lowercase(&mut hash, enum_name);
                     hash_bytes(&mut hash, &[0]);
-                    hash_bytes(&mut hash, value_lower.as_bytes());
+                    hash_lowercase(&mut hash, value_name);
                 }
                 _ => {
                     hash_bytes(&mut hash, &[14]);
@@ -620,44 +625,56 @@ pub(crate) fn map_key_hash(heap: &Heap, key: Value) -> Result<u64, RuntimeError>
     Ok(hash)
 }
 
-/// Builds an indexed mutable map from entries, preserving insertion order
-/// (and collapsing duplicate equal keys like repeated `Вставить`).
+fn map_lookup_in_state(
+    heap: &Heap,
+    state: &MapState,
+    key: Value,
+    hash: u64,
+) -> Result<Option<usize>, RuntimeError> {
+    let mut cursor = state.buckets.get(&hash).copied();
+    while let Some(index) = cursor {
+        if values_equal(heap, state.entries[index].0, key)? {
+            return Ok(Some(index));
+        }
+        cursor = state.next[index];
+    }
+    Ok(None)
+}
+
+/// Builds a valid indexed mutable map from entries, preserving insertion order
+/// and collapsing duplicate equal keys like repeated `Вставить`.
 pub(crate) fn build_map_state(
+    heap: &Heap,
+    entries: Vec<(Value, Value)>,
+) -> Result<MapState, RuntimeError> {
+    map_state_from_entries(heap, entries)
+}
+
+/// Public entry-building helper used by runtime constructors and tests.
+pub fn map_state_from_entries(
     heap: &Heap,
     entries: Vec<(Value, Value)>,
 ) -> Result<MapState, RuntimeError> {
     let mut state = MapState::new();
     state.entries.reserve(entries.len());
+    state.alive.reserve(entries.len());
+    state.hashes.reserve(entries.len());
     state.next.reserve(entries.len());
     state.buckets.reserve(entries.len());
     for (key, value) in entries {
         let hash = map_key_hash(heap, key)?;
-        let mut existing = None;
-        let mut cursor = state.buckets.get(&hash).copied();
-        while let Some(index) = cursor {
-            if values_equal(heap, state.entries[index].0, key)? {
-                existing = Some(index);
-                break;
-            }
-            cursor = state.next[index];
-        }
-        match existing {
+        match map_lookup_in_state(heap, &state, key, hash)? {
             Some(index) => state.entries[index].1 = value,
-            None => {
-                let index = state.entries.len();
-                state.entries.push((key, value));
-                let previous = state.buckets.insert(hash, index);
-                state.next.push(previous);
-            }
+            None => state.push_new(key, value, hash),
         }
     }
     Ok(state)
 }
 
-fn map_entries<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a [(Value, Value)], RuntimeError> {
+fn map_len(heap: &Heap, id: ObjId) -> Result<usize, RuntimeError> {
     match heap.get(id)? {
-        HeapObject::Map(state) => Ok(&state.entries),
-        HeapObject::FixedMap(entries) => Ok(entries),
+        HeapObject::Map(state) => Ok(state.len()),
+        HeapObject::FixedMap(entries) => Ok(entries.len()),
         _ => Err(RuntimeError::InvalidOperand(
             "Ожидалось соответствие".to_string(),
         )),
@@ -671,24 +688,7 @@ fn map_position_with_hash(
     hash: u64,
 ) -> Result<Option<usize>, RuntimeError> {
     match heap.get(id)? {
-        HeapObject::Map(state) if state.indexed => {
-            let mut cursor = state.buckets.get(&hash).copied();
-            while let Some(index) = cursor {
-                if values_equal(heap, state.entries[index].0, key)? {
-                    return Ok(Some(index));
-                }
-                cursor = state.next[index];
-            }
-            Ok(None)
-        }
-        HeapObject::Map(state) => {
-            for (position, (existing, _)) in state.entries.iter().enumerate() {
-                if values_equal(heap, *existing, key)? {
-                    return Ok(Some(position));
-                }
-            }
-            Ok(None)
-        }
+        HeapObject::Map(state) => map_lookup_in_state(heap, state, key, hash),
         HeapObject::FixedMap(entries) => {
             for (position, (existing, _)) in entries.iter().enumerate() {
                 if values_equal(heap, *existing, key)? {
@@ -718,12 +718,22 @@ pub(crate) fn map_find(
     id: ObjId,
     key: Value,
 ) -> Result<Option<Value>, RuntimeError> {
-    match map_position(heap, id, key)?.0 {
-        Some(position) => {
-            let entries = map_entries(heap, id)?;
-            Ok(Some(entries[position].1))
+    let hash = map_key_hash(heap, key)?;
+    match heap.get(id)? {
+        HeapObject::Map(state) => {
+            Ok(map_lookup_in_state(heap, state, key, hash)?.map(|index| state.entries[index].1))
         }
-        None => Ok(None),
+        HeapObject::FixedMap(entries) => {
+            for (existing, value) in entries {
+                if values_equal(heap, *existing, key)? {
+                    return Ok(Some(*value));
+                }
+            }
+            Ok(None)
+        }
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидалось соответствие".to_string(),
+        )),
     }
 }
 
@@ -738,59 +748,38 @@ pub(crate) fn fixed_map_index_get(
     }
 }
 
-fn rebuild_map_index(heap: &mut Heap, id: ObjId) -> Result<(), RuntimeError> {
-    let hashes = {
-        match heap.get(id)? {
-            HeapObject::Map(state) => {
-                if !state.indexed {
-                    return Ok(());
-                }
-                let mut hashes = Vec::with_capacity(state.entries.len());
-                for (key, _) in &state.entries {
-                    hashes.push(map_key_hash(heap, *key)?);
-                }
-                hashes
-            }
-            _ => return Ok(()),
-        }
-    };
-    match heap.get_mut(id)? {
-        HeapObject::Map(state) => {
-            state.buckets.clear();
-            state.next.clear();
-            state.buckets.reserve(hashes.len());
-            state.next.reserve(hashes.len());
-            for (index, hash) in hashes.into_iter().enumerate() {
-                let previous = state.buckets.insert(hash, index);
-                state.next.push(previous);
-            }
-            Ok(())
-        }
-        _ => Ok(()),
-    }
-}
-
 pub(crate) fn map_set(
     heap: &mut Heap,
     id: ObjId,
     key: Value,
     value: Value,
 ) -> Result<(), RuntimeError> {
-    let (position, hash) = map_position(heap, id, key)?;
+    let hash = map_key_hash(heap, key)?;
+    let position = map_position_with_hash(heap, id, key, hash)?;
     match heap.get_mut(id)? {
         HeapObject::Map(state) => {
             match position {
                 Some(position) => state.entries[position].1 = value,
-                None => {
-                    let index = state.entries.len();
-                    state.entries.push((key, value));
-                    if state.indexed {
-                        let previous = state.buckets.insert(hash, index);
-                        state.next.push(previous);
-                    }
-                }
+                None => state.push_new(key, value, hash),
             }
             Ok(())
+        }
+        HeapObject::FixedMap(_) => Err(read_only_error()),
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидалось соответствие".to_string(),
+        )),
+    }
+}
+
+fn map_remove(heap: &mut Heap, id: ObjId, key: Value) -> Result<bool, RuntimeError> {
+    let (position, _) = map_position(heap, id, key)?;
+    let Some(position) = position else {
+        return Ok(false);
+    };
+    match heap.get_mut(id)? {
+        HeapObject::Map(state) => {
+            state.remove_slot(position);
+            Ok(true)
         }
         HeapObject::FixedMap(_) => Err(read_only_error()),
         _ => Err(RuntimeError::InvalidOperand(
@@ -805,7 +794,7 @@ pub(crate) fn call_map_method(
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "вставить" => {
             expect_args(name, args, 2)?;
             let key = runtime.deref_value(args[0])?;
@@ -821,28 +810,12 @@ pub(crate) fn call_map_method(
         "удалить" => {
             expect_args(name, args, 1)?;
             let key = runtime.deref_value(args[0])?;
-            let position = map_position(&runtime.heap, map_id, key)?.0;
-            if let Some(position) = position {
-                match runtime.heap.get_mut(map_id)? {
-                    HeapObject::Map(state) => {
-                        state.entries.remove(position);
-                        state.buckets.clear();
-                        state.next.clear();
-                    }
-                    _ => {
-                        return Err(RuntimeError::InvalidOperand(
-                            "Ожидалось соответствие".to_string(),
-                        ))
-                    }
-                }
-                rebuild_map_index(&mut runtime.heap, map_id)?;
-            }
+            map_remove(&mut runtime.heap, map_id, key)?;
             Ok(Value::undefined())
         }
         "количество" => {
             expect_args(name, args, 0)?;
-            let entries = map_entries(&runtime.heap, map_id)?;
-            Ok(Value::int(entries.len() as i64))
+            Ok(Value::int(map_len(&runtime.heap, map_id)? as i64))
         }
         "очистить" => {
             expect_args(name, args, 0)?;
@@ -855,8 +828,11 @@ pub(crate) fn call_map_method(
                 }
             };
             state.entries.clear();
+            state.alive.clear();
+            state.hashes.clear();
             state.buckets.clear();
             state.next.clear();
+            state.len = 0;
             Ok(Value::undefined())
         }
         _ => Err(RuntimeError::UnknownMethod(name.to_string())),
@@ -869,7 +845,7 @@ pub(crate) fn call_fixed_map_method(
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "получить" => {
             expect_args(name, args, 1)?;
             let key = runtime.deref_value(args[0])?;
@@ -877,8 +853,7 @@ pub(crate) fn call_fixed_map_method(
         }
         "количество" => {
             expect_args(name, args, 0)?;
-            let entries = map_entries(&runtime.heap, map_id)?;
-            Ok(Value::int(entries.len() as i64))
+            Ok(Value::int(map_len(&runtime.heap, map_id)? as i64))
         }
         _ => Err(RuntimeError::UnknownMethod(name.to_string())),
     }
@@ -898,7 +873,7 @@ fn fill_type_error(heap: &Heap, expected: &'static str, value: Value) -> Runtime
 }
 
 fn fill_names_equal(left: &str, right: &str) -> bool {
-    left.to_lowercase() == right.to_lowercase()
+    crate::ops::names_equal_ci(left, right)
 }
 
 fn parse_fill_name_list(text: &str) -> Vec<String> {
@@ -1037,19 +1012,60 @@ pub(crate) fn fill_properties(
     let requested = parse_optional_fill_list(runtime, property_list)?;
     let exclusions = parse_optional_fill_list(runtime, exclusion_list)?;
 
+    const FILL_INDEX_THRESHOLD: usize = 8;
+    let receiver_index: Option<HashMap<String, usize>> =
+        if receiver_names.len() > FILL_INDEX_THRESHOLD {
+            Some(
+                receiver_names
+                    .iter()
+                    .enumerate()
+                    .map(|(index, name)| (crate::ops::lower_name(name).into_owned(), index))
+                    .collect(),
+            )
+        } else {
+            None
+        };
+    let receiver_position = |name: &str| -> Option<usize> {
+        match &receiver_index {
+            Some(index) => index.get(crate::ops::lower_name(name).as_str()).copied(),
+            None => receiver_names
+                .iter()
+                .position(|candidate| fill_names_equal(candidate, name)),
+        }
+    };
+
     if let Some(requested) = requested {
+        let source_index: Option<HashMap<String, usize>> =
+            if source_fields.len() > FILL_INDEX_THRESHOLD {
+                Some(
+                    source_fields
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (name, _))| {
+                            (crate::ops::lower_name(name).into_owned(), index)
+                        })
+                        .collect(),
+                )
+            } else {
+                None
+            };
+        let source_position = |name: &str| -> Option<usize> {
+            match &source_index {
+                Some(index) => index.get(crate::ops::lower_name(name).as_str()).copied(),
+                None => source_fields
+                    .iter()
+                    .position(|(candidate, _)| fill_names_equal(candidate, name)),
+            }
+        };
         for requested_name in requested {
-            let receiver_name = receiver_names
-                .iter()
-                .find(|name| fill_names_equal(name, &requested_name))
-                .cloned()
+            let receiver_name = receiver_position(&requested_name)
+                .and_then(|index| receiver_names.get(index))
                 .ok_or_else(|| missing_fill_property(&requested_name))?;
-            let value = source_fields
-                .iter()
-                .find(|(name, _)| fill_names_equal(name, &requested_name))
+            let value = source_position(&requested_name)
+                .and_then(|index| source_fields.get(index))
                 .map(|(_, value)| *value)
                 .ok_or_else(|| missing_fill_property(&requested_name))?;
-            assign_filled_property(runtime, receiver_id, receiver_kind, &receiver_name, value)?;
+            assign_filled_property(runtime, receiver_id, receiver_kind, receiver_name, value)?;
         }
         return Ok(());
     }
@@ -1062,9 +1078,8 @@ pub(crate) fn fill_properties(
         {
             continue;
         }
-        let Some(receiver_name) = receiver_names
-            .iter()
-            .find(|name| fill_names_equal(name, &source_name))
+        let Some(receiver_name) = receiver_position(&source_name)
+            .and_then(|index| receiver_names.get(index))
         else {
             continue;
         };
@@ -1085,7 +1100,7 @@ pub(crate) fn fill_properties(
 
 pub(crate) fn is_value_list_method(name: &str) -> bool {
     matches!(
-        name.to_lowercase().as_str(),
+        crate::ops::lower_name(name).as_str(),
         "добавить"
             | "вставить"
             | "удалить"
@@ -1103,7 +1118,7 @@ pub(crate) fn is_value_list_method(name: &str) -> bool {
 }
 
 pub(crate) fn is_value_list_item_method(name: &str) -> bool {
-    matches!(name.to_lowercase().as_str(), "получитьидентификатор")
+    matches!(crate::ops::lower_name(name).as_str(), "получитьидентификатор")
 }
 
 fn list_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a ValueListState, RuntimeError> {
@@ -1157,7 +1172,7 @@ pub(crate) fn value_list_get_property(
     name: &str,
 ) -> Result<Option<Value>, RuntimeError> {
     let state = list_state(heap, id)?;
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "типзначения" => Ok(Some(state.type_desc.unwrap_or(Value::undefined()))),
         "доступныезначения" => Ok(Some(
             state.available_values.unwrap_or(Value::undefined()),
@@ -1172,7 +1187,7 @@ pub(crate) fn value_list_item_get_property(
     name: &str,
 ) -> Result<Option<Value>, RuntimeError> {
     let item = item_state(heap, id)?;
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "значение" => Ok(Some(item.value)),
         "представление" => Ok(Some(item.presentation)),
         "пометка" => Ok(Some(Value::bool(item.mark))),
@@ -1188,7 +1203,7 @@ pub(crate) fn value_list_member_set(
     value: Value,
 ) -> Result<(), RuntimeError> {
     let value = runtime.deref_value(value)?;
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "типзначения" => {
             let normalized = if matches!(
                 value.tag(),
@@ -1208,7 +1223,9 @@ pub(crate) fn value_list_member_set(
                 }
                 Some(value)
             };
-            list_state_mut(&mut runtime.heap, id)?.type_desc = normalized;
+            let state = list_state_mut(&mut runtime.heap, id)?;
+            state.type_desc = normalized;
+            state.type_desc_cache = None;
             Ok(())
         }
         "доступныезначения" => {
@@ -1234,7 +1251,7 @@ pub(crate) fn value_list_item_member_set(
     value: Value,
 ) -> Result<(), RuntimeError> {
     let value = runtime.deref_value(value)?;
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "значение" => {
             item_state_mut(&mut runtime.heap, id)?.value = value;
             Ok(())
@@ -1274,14 +1291,14 @@ pub(crate) fn alloc_value_list_item(
         Some(value) if !matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted) => value,
         _ => runtime.alloc_string(""),
     };
-    let item_id = runtime.heap.alloc(HeapObject::ValueListItem(ValueListItemState {
+    let item_id = runtime.heap.alloc(HeapObject::ValueListItem(Box::new(ValueListItemState {
         value,
         presentation,
         mark,
         picture,
         id,
         owner,
-    }));
+    })));
     Ok(Value::obj(item_id))
 }
 
@@ -1314,12 +1331,13 @@ pub(crate) fn new_value_list_object(
             type_desc = Some(arg);
         }
     }
-    let id = runtime.heap.alloc(HeapObject::ValueList(ValueListState {
+    let id = runtime.heap.alloc(HeapObject::ValueList(Box::new(ValueListState {
         items: Vec::new(),
         next_id: 0,
         type_desc,
         available_values: None,
-    }));
+        type_desc_cache: None,
+    })));
     Ok(Value::obj(id))
 }
 
@@ -1475,8 +1493,8 @@ fn parse_sort_direction(heap: &Heap, value: Value) -> Result<bool, RuntimeError>
                 HeapObject::EnumValue {
                     enum_name,
                     value_name,
-                } if enum_name.to_lowercase() == "направлениесортировки" => {
-                    match value_name.to_lowercase().as_str() {
+                } if crate::ops::lower_name(enum_name).as_str() == "направлениесортировки" => {
+                    match crate::ops::lower_name(value_name).as_str() {
                         "возр" => Ok(false),
                         "убыв" => Ok(true),
                         _ => Err(invalid_argument_value_error(0)),
@@ -1496,7 +1514,7 @@ pub(crate) fn call_value_list_item_method(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let args = runtime.deref_args(args)?;
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "получитьидентификатор" => {
             expect_args(name, &args, 0)?;
             let item = item_state(&runtime.heap, item_id)?;
@@ -1513,7 +1531,7 @@ pub(crate) fn call_value_list_method(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let args = runtime.deref_args(args)?;
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "добавить" => {
             if args.len() > 4 {
                 return Err(RuntimeError::Bsl(
@@ -1535,11 +1553,17 @@ pub(crate) fn call_value_list_method(
             if picture.tag() == ValueTag::Omitted {
                 picture = Value::undefined();
             }
-            let (type_desc, available_values, next_id) = {
+            let (available_values, next_id) = {
                 let state = list_state(&runtime.heap, list_id)?;
-                (state.type_desc, state.available_values, state.next_id)
+                (state.available_values, state.next_id)
             };
-            let coerced = coerce_list_value(runtime, type_desc, available_values, value)?;
+            let description = list_type_description(runtime, list_id)?;
+            let coerced = coerce_list_value_with_description(
+                runtime,
+                description.as_deref(),
+                available_values,
+                value,
+            )?;
             let item = alloc_value_list_item(
                 runtime,
                 Some(list_id),
@@ -1584,11 +1608,17 @@ pub(crate) fn call_value_list_method(
             if picture.tag() == ValueTag::Omitted {
                 picture = Value::undefined();
             }
-            let (type_desc, available_values, next_id) = {
+            let (available_values, next_id) = {
                 let state = list_state(&runtime.heap, list_id)?;
-                (state.type_desc, state.available_values, state.next_id)
+                (state.available_values, state.next_id)
             };
-            let coerced = coerce_list_value(runtime, type_desc, available_values, value)?;
+            let description = list_type_description(runtime, list_id)?;
+            let coerced = coerce_list_value_with_description(
+                runtime,
+                description.as_deref(),
+                available_values,
+                value,
+            )?;
             let item = alloc_value_list_item(
                 runtime,
                 Some(list_id),
@@ -1635,21 +1665,24 @@ pub(crate) fn call_value_list_method(
                 Some(value) => parse_sort_direction(&runtime.heap, value)?,
                 None => false,
             };
-            let mut items = list_state(&runtime.heap, list_id)?.items.clone();
-            {
-                let heap = &runtime.heap;
-                items.sort_by(|left, right| {
-                    let left_value = item_value_of(heap, *left);
-                    let right_value = item_value_of(heap, *right);
-                    let ordering = compare_sort_values(heap, left_value, right_value);
-                    if descending {
-                        ordering.reverse()
-                    } else {
-                        ordering
-                    }
-                });
-            }
-            list_state_mut(&mut runtime.heap, list_id)?.items = items;
+            let items = std::mem::take(&mut list_state_mut(&mut runtime.heap, list_id)?.items);
+            let mut keyed: Vec<(Value, ListSortKey)> = items
+                .into_iter()
+                .map(|handle| {
+                    let value = item_value_of(&runtime.heap, handle);
+                    (handle, ListSortKey::new(&runtime.heap, value))
+                })
+                .collect();
+            keyed.sort_by(|(_, left), (_, right)| {
+                let ordering = left.compare(right);
+                if descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                }
+            });
+            list_state_mut(&mut runtime.heap, list_id)?.items =
+                keyed.into_iter().map(|(handle, _)| handle).collect();
             Ok(Value::undefined())
         }
         "сортироватьпопредставлению" => {
@@ -1663,29 +1696,37 @@ pub(crate) fn call_value_list_method(
                 Some(value) => parse_sort_direction(&runtime.heap, value)?,
                 None => false,
             };
-            let mut items = list_state(&runtime.heap, list_id)?.items.clone();
-            {
-                let heap = &runtime.heap;
-                items.sort_by(|left, right| {
-                    let left_text = presentation_sort_text(heap, item_presentation_of(heap, *left));
-                    let right_text =
-                        presentation_sort_text(heap, item_presentation_of(heap, *right));
-                    let ordering = compare_sort_strings(&left_text, &right_text);
-                    if descending {
-                        ordering.reverse()
-                    } else {
-                        ordering
-                    }
-                });
-            }
-            list_state_mut(&mut runtime.heap, list_id)?.items = items;
+            let items = std::mem::take(&mut list_state_mut(&mut runtime.heap, list_id)?.items);
+            let mut keyed: Vec<(Value, String)> = items
+                .into_iter()
+                .map(|handle| {
+                    let presentation = item_presentation_of(&runtime.heap, handle);
+                    let text = presentation_sort_text(&runtime.heap, presentation);
+                    (handle, text)
+                })
+                .collect();
+            keyed.sort_by(|(_, left), (_, right)| {
+                let ordering = compare_sort_strings(left, right);
+                if descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                }
+            });
+            list_state_mut(&mut runtime.heap, list_id)?.items =
+                keyed.into_iter().map(|(handle, _)| handle).collect();
             Ok(Value::undefined())
         }
         "найтипозначению" => {
             expect_args(name, &args, 1)?;
             let needle = args[0];
-            let items = list_state(&runtime.heap, list_id)?.items.clone();
-            for handle in items {
+            let count = list_state(&runtime.heap, list_id)?.items.len();
+            for index in 0..count {
+                let handle = list_state(&runtime.heap, list_id)?
+                    .items
+                    .get(index)
+                    .copied()
+                    .unwrap_or(Value::undefined());
                 let value = item_value_of(&runtime.heap, handle);
                 if values_equal(&runtime.heap, value, needle)? {
                     return Ok(handle);
@@ -1725,11 +1766,13 @@ pub(crate) fn call_value_list_method(
         }
         "выгрузитьзначения" => {
             expect_args(name, &args, 0)?;
-            let items = list_state(&runtime.heap, list_id)?.items.clone();
-            let mut values = Vec::with_capacity(items.len());
-            for handle in items {
-                values.push(item_value_of(&runtime.heap, handle));
-            }
+            let values: Vec<Value> = {
+                let items = &list_state(&runtime.heap, list_id)?.items;
+                items
+                    .iter()
+                    .map(|handle| item_value_of(&runtime.heap, *handle))
+                    .collect()
+            };
             Ok(runtime.alloc_array(values))
         }
         "загрузитьзначения" => {
@@ -1744,14 +1787,20 @@ pub(crate) fn call_value_list_method(
             } else {
                 return Err(invalid_argument_type_error());
             };
-            let (type_desc, available_values, next_id) = {
+            let (available_values, next_id) = {
                 let state = list_state(&runtime.heap, list_id)?;
-                (state.type_desc, state.available_values, state.next_id)
+                (state.available_values, state.next_id)
             };
+            let description = list_type_description(runtime, list_id)?;
             let mut new_items = Vec::with_capacity(values.len());
             let mut next = next_id;
             for value in values {
-                let coerced = coerce_list_value(runtime, type_desc, available_values, value)?;
+                let coerced = coerce_list_value_with_description(
+                    runtime,
+                    description.as_deref(),
+                    available_values,
+                    value,
+                )?;
                 let item =
                     alloc_value_list_item(runtime, Some(list_id), coerced, None, false, Value::undefined(), next)?;
                 new_items.push(item);
@@ -1814,7 +1863,7 @@ fn enum_sign_value(heap: &Heap, value: Value) -> Option<i64> {
             enum_name,
             value_name,
         } if enum_name.eq_ignore_ascii_case("ДопустимыйЗнак") => {
-            match value_name.to_lowercase().as_str() {
+            match crate::ops::lower_name(value_name).as_str() {
                 "любой" => Some(0),
                 "неотрицательный" => Some(1),
                 _ => None,
@@ -1822,6 +1871,21 @@ fn enum_sign_value(heap: &Heap, value: Value) -> Option<i64> {
         }
         _ => None,
     }
+}
+
+const MAX_NUMBER_QUALIFIER_DIGITS: u32 = 1024;
+const MAX_NUMBER_QUALIFIER_FRACTION: u32 = 1024;
+const MAX_STRING_QUALIFIER_LENGTH: u32 = 1_000_000;
+
+fn qualifier_u32(number: i64, index: usize, maximum: u32) -> Result<u32, RuntimeError> {
+    if number <= 0 {
+        return Ok(0);
+    }
+    let value = u32::try_from(number).map_err(|_| invalid_argument_value_error(index))?;
+    if value > maximum {
+        return Err(invalid_argument_value_error(index));
+    }
+    Ok(value)
 }
 
 pub(crate) fn new_number_qualifiers(
@@ -1847,8 +1911,8 @@ pub(crate) fn new_number_qualifiers(
             qualifier_number_arg(&runtime.heap, arg, index)?
         };
         match index {
-            0 => digits = number.max(0) as u32,
-            1 => fraction = number.max(0) as u32,
+            0 => digits = qualifier_u32(number, index, MAX_NUMBER_QUALIFIER_DIGITS)?,
+            1 => fraction = qualifier_u32(number, index, MAX_NUMBER_QUALIFIER_FRACTION)?,
             2 => sign = number,
             _ => {}
         }
@@ -1878,7 +1942,7 @@ pub(crate) fn new_string_qualifiers(
         }
         let number = qualifier_number_arg(&runtime.heap, arg, index)?;
         match index {
-            0 => length = number.max(0) as u32,
+            0 => length = qualifier_u32(number, index, MAX_STRING_QUALIFIER_LENGTH)?,
             1 => length_mode = number,
             _ => {}
         }
@@ -1918,8 +1982,10 @@ fn push_unique_type(types: &mut Vec<String>, name: &str) {
         return;
     }
     let candidate = canonical_type_name(trimmed);
-    let lower = candidate.to_lowercase();
-    if !types.iter().any(|existing| existing.to_lowercase() == lower) {
+    if !types
+        .iter()
+        .any(|existing| crate::ops::names_equal_ci(existing, &candidate))
+    {
         types.push(candidate);
     }
 }
@@ -1984,7 +2050,7 @@ pub(crate) fn new_type_description(
                     HeapObject::StringQualifiers(_) => TypeArg::String,
                     HeapObject::DateQualifiers(_) => TypeArg::Date,
                     HeapObject::TypeDescription(state) => {
-                        TypeArg::Description(state.types.clone())
+                        TypeArg::Description(state.types.as_ref().clone())
                     }
                     HeapObject::Array(items) | HeapObject::FixedArray(items) => {
                         TypeArg::ArrayTypes(items.clone())
@@ -2043,12 +2109,12 @@ pub(crate) fn new_type_description(
             },
         ),
     };
-    let id = runtime.heap.alloc(HeapObject::TypeDescription(TypeDescriptionState {
-        types,
+    let id = runtime.heap.alloc(HeapObject::TypeDescription(Box::new(TypeDescriptionState {
+        types: std::rc::Rc::new(types),
         number_qualifiers,
         string_qualifiers,
         date_qualifiers,
-    }));
+    })));
     Ok(Value::obj(id))
 }
 
@@ -2058,7 +2124,7 @@ pub(crate) fn type_description_get_property(
     name: &str,
 ) -> Result<Option<Value>, RuntimeError> {
     match heap.get(id)? {
-        HeapObject::TypeDescription(state) => match name.to_lowercase().as_str() {
+        HeapObject::TypeDescription(state) => match crate::ops::lower_name(name).as_str() {
             "квалификаторычисла" => Ok(Some(state.number_qualifiers)),
             "квалификаторыстроки" => Ok(Some(state.string_qualifiers)),
             "квалификаторыдаты" => Ok(Some(state.date_qualifiers)),
@@ -2083,7 +2149,7 @@ pub(crate) fn number_qualifiers_get_property(
             ))
         }
     };
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "допустимыйзнак" => {
             let value_name = if sign == 1 {
                 "Неотрицательный"
@@ -2106,7 +2172,7 @@ pub(crate) fn string_qualifiers_get_property(
     name: &str,
 ) -> Result<Option<Value>, RuntimeError> {
     match heap.get(id)? {
-        HeapObject::StringQualifiers(state) => match name.to_lowercase().as_str() {
+        HeapObject::StringQualifiers(state) => match crate::ops::lower_name(name).as_str() {
             "длина" => Ok(Some(Value::int(state.length as i64))),
             "допустимаядлина" => Ok(Some(Value::int(state.length_mode))),
             _ => Ok(None),
@@ -2123,7 +2189,7 @@ pub(crate) fn date_qualifiers_get_property(
     name: &str,
 ) -> Result<Option<Value>, RuntimeError> {
     match heap.get(id)? {
-        HeapObject::DateQualifiers(state) => match name.to_lowercase().as_str() {
+        HeapObject::DateQualifiers(state) => match crate::ops::lower_name(name).as_str() {
             "частидаты" => Ok(Some(Value::int(state.mode))),
             _ => Ok(None),
         },
@@ -2133,27 +2199,27 @@ pub(crate) fn date_qualifiers_get_property(
     }
 }
 
-#[derive(Clone, Copy)]
-struct NumberQualifiersData {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct NumberQualifiersData {
     digits: u32,
     fraction: u32,
     allow_negative: bool,
 }
 
-#[derive(Clone, Copy)]
-struct StringQualifiersData {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StringQualifiersData {
     length: u32,
     fixed: bool,
 }
 
-#[derive(Clone, Copy)]
-struct DateQualifiersData {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DateQualifiersData {
     mode: i64,
 }
 
-#[derive(Clone)]
-struct TypeDescriptionData {
-    types: Vec<String>,
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TypeDescriptionData {
+    types: std::rc::Rc<Vec<String>>,
     number: NumberQualifiersData,
     string: StringQualifiersData,
     date: DateQualifiersData,
@@ -2220,37 +2286,84 @@ fn read_date_qualifiers(heap: &Heap, value: Value) -> DateQualifiersData {
     DateQualifiersData::default()
 }
 
+fn list_type_description(
+    runtime: &mut Runtime,
+    list_id: ObjId,
+) -> Result<Option<std::rc::Rc<TypeDescriptionData>>, RuntimeError> {
+    let (type_desc, cached) = {
+        let state = list_state(&runtime.heap, list_id)?;
+        (state.type_desc, state.type_desc_cache.clone())
+    };
+    if let Some(cached) = cached {
+        return Ok(Some(cached));
+    }
+    let Some(type_desc) = type_desc else {
+        return Ok(None);
+    };
+    let Some(description) = read_type_description(&runtime.heap, type_desc) else {
+        return Ok(None);
+    };
+    let description = std::rc::Rc::new(description);
+    if let HeapObject::ValueList(state) = runtime.heap.get_mut(list_id)? {
+        if state.type_desc == Some(type_desc) {
+            state.type_desc_cache = Some(description.clone());
+        }
+    }
+    Ok(Some(description))
+}
+
 fn read_type_description(heap: &Heap, value: Value) -> Option<TypeDescriptionData> {
     let object_id = value.as_obj()?;
     let state = match heap.get(object_id).ok()? {
         HeapObject::TypeDescription(state) => state,
         _ => return None,
     };
+    if state.types.is_empty() {
+        return Some(TypeDescriptionData {
+            types: std::rc::Rc::clone(&state.types),
+            number: NumberQualifiersData::default(),
+            string: StringQualifiersData::default(),
+            date: DateQualifiersData::default(),
+        });
+    }
     Some(TypeDescriptionData {
-        types: state.types.clone(),
+        types: std::rc::Rc::clone(&state.types),
         number: read_number_qualifiers(heap, state.number_qualifiers),
         string: read_string_qualifiers(heap, state.string_qualifiers),
         date: read_date_qualifiers(heap, state.date_qualifiers),
     })
 }
 
-fn allowed_values_snapshot(heap: &Heap, value: Value) -> Result<Vec<Value>, RuntimeError> {
+fn allowed_values_contains(
+    heap: &Heap,
+    value: Value,
+    needle: Value,
+) -> Result<bool, RuntimeError> {
     if value.tag() != ValueTag::Obj {
-        return Ok(Vec::new());
+        return Ok(false);
     }
     let Some(object_id) = value.as_obj() else {
-        return Ok(Vec::new());
+        return Ok(false);
     };
     match heap.get(object_id)? {
         HeapObject::ValueList(state) => {
-            let mut out = Vec::with_capacity(state.items.len());
-            for handle in &state.items {
-                out.push(item_value_of(heap, *handle));
+            for &handle in &state.items {
+                let candidate = item_value_of(heap, handle);
+                if values_equal(heap, needle, candidate)? {
+                    return Ok(true);
+                }
             }
-            Ok(out)
+            Ok(false)
         }
-        HeapObject::Array(items) | HeapObject::FixedArray(items) => Ok(items.clone()),
-        _ => Ok(Vec::new()),
+        HeapObject::Array(items) | HeapObject::FixedArray(items) => {
+            for &candidate in items {
+                if values_equal(heap, needle, candidate)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        _ => Ok(false),
     }
 }
 
@@ -2384,8 +2497,11 @@ fn coerce_bool_value(runtime: &Runtime, value: Value) -> Result<Value, RuntimeEr
             Ok(Value::bool(!decimal.is_zero()))
         }
         ValueTag::Str => {
-            let text = decode_string(&runtime.heap, value)?.trim().to_lowercase();
-            let flag = matches!(text.as_str(), "истина" | "true" | "да");
+            let text = decode_string(&runtime.heap, value)?;
+            let text = text.trim();
+            let flag = crate::ops::names_equal_ci(text, "истина")
+                || crate::ops::names_equal_ci(text, "true")
+                || crate::ops::names_equal_ci(text, "да");
             Ok(Value::bool(flag))
         }
         ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => Ok(Value::bool(false)),
@@ -2394,7 +2510,7 @@ fn coerce_bool_value(runtime: &Runtime, value: Value) -> Result<Value, RuntimeEr
 }
 
 fn type_matches(descriptor_type: &str, value: Value, label: &str) -> bool {
-    match descriptor_type.to_lowercase().as_str() {
+    match crate::ops::lower_name(descriptor_type).as_str() {
         "число" => matches!(value.tag(), ValueTag::Int | ValueTag::Decimal),
         "строка" => value.tag() == ValueTag::Str,
         "булево" => value.tag() == ValueTag::Bool,
@@ -2402,8 +2518,11 @@ fn type_matches(descriptor_type: &str, value: Value, label: &str) -> bool {
         "неопределено" => matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted),
         "null" => value.tag() == ValueTag::Null,
         other => {
-            other == label.to_lowercase()
-                || canonical_type_name(descriptor_type).to_lowercase() == label.to_lowercase()
+            crate::ops::names_equal_ci(other, label)
+                || crate::ops::names_equal_ci(
+                    canonical_type_name_ref(descriptor_type).as_ref(),
+                    label,
+                )
         }
     }
 }
@@ -2487,7 +2606,7 @@ fn coerce_to_target_type(
     value: Value,
     description: &TypeDescriptionData,
 ) -> Result<Value, RuntimeError> {
-    match target.to_lowercase().as_str() {
+    match crate::ops::lower_name(target).as_str() {
         "число" => {
             let decimal = coerce_number_from_value(runtime, value);
             apply_number_qualifiers(runtime, decimal, &description.number)
@@ -2507,7 +2626,7 @@ fn apply_qualifiers_for_type(
     value: Value,
     description: &TypeDescriptionData,
 ) -> Result<Value, RuntimeError> {
-    match target.to_lowercase().as_str() {
+    match crate::ops::lower_name(target).as_str() {
         "число" => {
             let decimal = coerce_number_from_value(runtime, value);
             apply_number_qualifiers(runtime, decimal, &description.number)
@@ -2571,7 +2690,16 @@ pub(crate) fn coerce_list_value(
     value: Value,
 ) -> Result<Value, RuntimeError> {
     let description = type_desc.and_then(|value| read_type_description(&runtime.heap, value));
-    let mut result = match &description {
+    coerce_list_value_with_description(runtime, description.as_ref(), available_values, value)
+}
+
+fn coerce_list_value_with_description(
+    runtime: &mut Runtime,
+    description: Option<&TypeDescriptionData>,
+    available_values: Option<Value>,
+    value: Value,
+) -> Result<Value, RuntimeError> {
+    let mut result = match description {
         Some(description) => coerce_to_description(runtime, description, value)?,
         None => value,
     };
@@ -2580,12 +2708,9 @@ pub(crate) fn coerce_list_value(
             allowed.tag(),
             ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
         ) {
-            let allowed_values = allowed_values_snapshot(&runtime.heap, allowed)?;
-            let found = allowed_values
-                .iter()
-                .any(|candidate| values_equal(&runtime.heap, result, *candidate).unwrap_or(false));
+            let found = allowed_values_contains(&runtime.heap, allowed, result)?;
             if !found {
-                result = match &description {
+                result = match description {
                     Some(description) => default_for_description(runtime, description)?,
                     None => Value::undefined(),
                 };
@@ -2616,7 +2741,11 @@ fn char_primary_weight(character: char) -> (u8, u32) {
         'ё' | 'Ё' => 'е',
         _ => normalized,
     };
-    let lower = mapped.to_lowercase().next().unwrap_or(mapped);
+    let lower = if mapped.is_ascii() {
+        mapped.to_ascii_lowercase()
+    } else {
+        mapped.to_lowercase().next().unwrap_or(mapped)
+    };
     let category = if lower.is_ascii_digit() {
         1
     } else if lower.is_ascii_alphabetic() {
@@ -2688,61 +2817,68 @@ fn value_sort_rank(heap: &Heap, value: Value) -> u8 {
     }
 }
 
-pub(crate) fn compare_sort_values(heap: &Heap, left: Value, right: Value) -> Ordering {
-    let left_rank = value_sort_rank(heap, left);
-    let right_rank = value_sort_rank(heap, right);
-    if left_rank != right_rank {
-        return left_rank.cmp(&right_rank);
-    }
-    match left_rank {
-        0 | 1 | 8 => Ordering::Equal,
-        2 => left
-            .as_bool()
-            .unwrap_or(false)
-            .cmp(&right.as_bool().unwrap_or(false)),
-        3 => {
-            if let (Some(left_int), Some(right_int)) = (left.as_int(), right.as_int()) {
-                return left_int.cmp(&right_int);
+/// Precomputed comparison key for list sorting: type rank, scalar value and
+/// string/type text are computed once per element instead of on every
+/// comparison.
+pub(crate) struct ListSortKey {
+    rank: u8,
+    bool_value: bool,
+    number: Decimal,
+    date_key: (u8, i64),
+    text: String,
+}
+
+impl ListSortKey {
+    pub(crate) fn new(heap: &Heap, value: Value) -> ListSortKey {
+        let rank = value_sort_rank(heap, value);
+        let mut key = ListSortKey {
+            rank,
+            bool_value: false,
+            number: Decimal::from_i64(0),
+            date_key: (1, 0),
+            text: String::new(),
+        };
+        match rank {
+            2 => key.bool_value = value.as_bool().unwrap_or(false),
+            3 => {
+                if let Some(int_value) = value.as_int() {
+                    key.number = Decimal::from_i64(int_value);
+                } else {
+                    key.number = decimal_from_value(heap, value).unwrap_or(Decimal::from_i64(0));
+                }
             }
-            let left_decimal = decimal_from_value(heap, left).unwrap_or(Decimal::from_i64(0));
-            let right_decimal = decimal_from_value(heap, right).unwrap_or(Decimal::from_i64(0));
-            left_decimal.cmp(&right_decimal)
+            4 => {
+                key.date_key = match value.tag() {
+                    ValueTag::EmptyDate => (0, 0),
+                    ValueTag::Date => (1, value.as_date_ticks().unwrap_or(0)),
+                    _ => (1, 0),
+                };
+            }
+            5 => key.text = string_value_text(heap, value),
+            6 => key.text = value_type_name(heap, value),
+            7 => {
+                key.text = match value.as_obj().and_then(|id| heap.get(id).ok()) {
+                    Some(HeapObject::Type { name }) => canonical_type_name(name),
+                    _ => String::new(),
+                };
+            }
+            _ => {}
         }
-        4 => {
-            let left_key = match left.tag() {
-                ValueTag::EmptyDate => (0u8, 0i64),
-                ValueTag::Date => (1u8, left.as_date_ticks().unwrap_or(0)),
-                _ => (1, 0),
-            };
-            let right_key = match right.tag() {
-                ValueTag::EmptyDate => (0u8, 0i64),
-                ValueTag::Date => (1u8, right.as_date_ticks().unwrap_or(0)),
-                _ => (1, 0),
-            };
-            left_key.cmp(&right_key)
+        key
+    }
+
+    pub(crate) fn compare(&self, other: &ListSortKey) -> Ordering {
+        if self.rank != other.rank {
+            return self.rank.cmp(&other.rank);
         }
-        5 => {
-            let left_text = string_value_text(heap, left);
-            let right_text = string_value_text(heap, right);
-            compare_sort_strings(&left_text, &right_text)
+        match self.rank {
+            0 | 1 | 8 => Ordering::Equal,
+            2 => self.bool_value.cmp(&other.bool_value),
+            3 => self.number.cmp(&other.number),
+            4 => self.date_key.cmp(&other.date_key),
+            5 | 6 | 7 => compare_sort_strings(&self.text, &other.text),
+            _ => Ordering::Equal,
         }
-        6 => {
-            let left_label = value_type_name(heap, left);
-            let right_label = value_type_name(heap, right);
-            compare_sort_strings(&left_label, &right_label)
-        }
-        7 => {
-            let left_name = match left.as_obj().and_then(|id| heap.get(id).ok()) {
-                Some(HeapObject::Type { name }) => canonical_type_name(name),
-                _ => String::new(),
-            };
-            let right_name = match right.as_obj().and_then(|id| heap.get(id).ok()) {
-                Some(HeapObject::Type { name }) => canonical_type_name(name),
-                _ => String::new(),
-            };
-            compare_sort_strings(&left_name, &right_name)
-        }
-        _ => Ordering::Equal,
     }
 }
 

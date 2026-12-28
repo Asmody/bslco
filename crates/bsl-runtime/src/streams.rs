@@ -22,7 +22,7 @@ fn read_only_stream_error() -> RuntimeError {
 
 pub(crate) fn is_memory_stream_method(name: &str) -> bool {
     matches!(
-        name.to_lowercase().as_str(),
+        crate::ops::lower_name(name).as_str(),
         "перейти"
             | "seek"
             | "размер"
@@ -35,12 +35,12 @@ pub(crate) fn is_memory_stream_method(name: &str) -> bool {
 }
 
 pub(crate) fn is_data_writer_method(name: &str) -> bool {
-    matches!(name.to_lowercase().as_str(), "записать" | "write")
+    matches!(crate::ops::lower_name(name).as_str(), "записать" | "write")
 }
 
 pub(crate) fn is_binary_data_method(name: &str) -> bool {
     matches!(
-        name.to_lowercase().as_str(),
+        crate::ops::lower_name(name).as_str(),
         "размер" | "size" | "записать" | "write"
     )
 }
@@ -65,8 +65,7 @@ pub(crate) fn call_builtin(
 
 fn base64_string_builtin(runtime: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
     expect_exact_arg_count("Base64Строка", args, 1)?;
-    let data = binary_data_from_value(runtime, args[0])?;
-    let encoded = crate::encoding::base64_encode(&data);
+    let encoded = crate::encoding::base64_encode(binary_data_slice(runtime, args[0])?);
     Ok(runtime.alloc_string(&encoded))
 }
 
@@ -110,11 +109,11 @@ fn string_value(runtime: &Runtime, value: Value) -> Result<String, RuntimeError>
     ops::decode_string(&runtime.heap, value)
 }
 
-fn binary_data_from_value(runtime: &Runtime, value: Value) -> Result<Vec<u8>, RuntimeError> {
+fn binary_data_slice<'a>(runtime: &'a Runtime, value: Value) -> Result<&'a [u8], RuntimeError> {
     if value.tag() == ValueTag::Obj {
         if let Some(id) = value.as_obj() {
             if let Ok(HeapObject::BinaryData(state)) = runtime.heap.get(id) {
-                return Ok(state.data.clone());
+                return Ok(state.data.as_slice());
             }
         }
     }
@@ -145,9 +144,12 @@ fn write_path_from_value(runtime: &Runtime, value: Value) -> Result<String, Runt
     }
 }
 
-fn binary_data_from_id(runtime: &Runtime, id: ObjId) -> Result<Vec<u8>, RuntimeError> {
+fn binary_data_slice_by_id<'a>(
+    runtime: &'a Runtime,
+    id: ObjId,
+) -> Result<&'a [u8], RuntimeError> {
     match runtime.heap.get(id)? {
-        HeapObject::BinaryData(state) => Ok(state.data.clone()),
+        HeapObject::BinaryData(state) => Ok(state.data.as_slice()),
         _ => Err(RuntimeError::InvalidOperand(
             "Ожидался объект ДвоичныеДанные".to_string(),
         )),
@@ -161,7 +163,7 @@ pub(crate) fn call_binary_data_method(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let args = runtime.deref_args(args)?;
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "размер" | "size" => {
             expect_exact_arg_count(name, &args, 0)?;
             let length = match runtime.heap.get(id)? {
@@ -177,8 +179,8 @@ pub(crate) fn call_binary_data_method(
         "записать" | "write" => {
             expect_exact_arg_count(name, &args, 1)?;
             let path = write_path_from_value(runtime, args[0])?;
-            let data = binary_data_from_id(runtime, id)?;
-            filesystem::write_binary_file(&path, &data)?;
+            let data = binary_data_slice_by_id(runtime, id)?;
+            filesystem::write_binary_file(&path, data)?;
             Ok(Value::undefined())
         }
         _ => Err(RuntimeError::UnknownMethod(name.to_string())),
@@ -186,7 +188,7 @@ pub(crate) fn call_binary_data_method(
 }
 
 fn normalize_encoding_name(raw: &str) -> Option<&'static str> {
-    match raw.trim().to_lowercase().as_str() {
+    match crate::ops::lower_name(raw.trim()).as_str() {
         "utf-8" | "utf8" => Some("UTF-8"),
         "utf8nobom" | "utf-8nobom" | "utf_8nobom" => Some("UTF8NoBOM"),
         "ansi" => Some("ANSI"),
@@ -279,7 +281,7 @@ pub(crate) fn parse_bom_flag(
                 }) = runtime.heap.get(id)
                 {
                     if enum_name.eq_ignore_ascii_case("ИспользованиеByteOrderMark") {
-                        return match value_name.to_lowercase().as_str() {
+                        return match crate::ops::lower_name(value_name).as_str() {
                             "использовать" | "use" => Ok(true),
                             "неиспользовать" | "donotuse" | "do not use" | "none" => Ok(false),
                             _ => Err(RuntimeError::TypeMismatch {
@@ -346,9 +348,8 @@ fn string_from_binary_data_builtin(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     expect_arg_range(name, args, 1, 2)?;
-    let data = binary_data_from_value(runtime, args[0])?;
     let encoding = optional_text_encoding(runtime, args.get(1).copied())?;
-    let text = binary_bytes_to_string(&data, encoding);
+    let text = binary_bytes_to_string(binary_data_slice(runtime, args[0])?, encoding);
     Ok(runtime.alloc_string(&text))
 }
 
@@ -459,7 +460,7 @@ fn stream_position_from_value(
             }) = runtime.heap.get(id)
             {
                 if enum_name.eq_ignore_ascii_case("ПозицияВПотоке") {
-                    return match value_name.to_lowercase().as_str() {
+                    return match crate::ops::lower_name(value_name).as_str() {
                         "начало" | "beginning" | "begin" => Ok(StreamPosition::Beginning),
                         "конец" | "end" => Ok(StreamPosition::End),
                         "текущая" | "current" => Ok(StreamPosition::Current),
@@ -486,7 +487,7 @@ pub(crate) fn call_memory_stream_method(
 ) -> Result<Value, RuntimeError> {
     let args = runtime.deref_args(args)?;
     let state = memory_stream_state(runtime, id)?;
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "перейти" | "seek" => {
             expect_exact_arg_count(name, &args, 2)?;
             let offset = ops::index_to_i64(&runtime.heap, args[0])?;
@@ -542,11 +543,11 @@ pub(crate) fn call_data_writer_method(
 ) -> Result<Value, RuntimeError> {
     let args = runtime.deref_args(args)?;
     let state = data_writer_state(runtime, id)?;
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "записать" | "write" => {
             expect_exact_arg_count(name, &args, 1)?;
-            let data = binary_data_from_value(runtime, args[0])?;
-            write_bytes(&state.stream, &data)?;
+            let data = binary_data_slice(runtime, args[0])?;
+            write_bytes(&state.stream, data)?;
             Ok(Value::undefined())
         }
         _ => Err(RuntimeError::UnknownMethod(name.to_string())),

@@ -128,88 +128,242 @@ pub(crate) fn zero_based_position(index: i64, len: usize) -> Result<usize, Runti
     })
 }
 
+const CANONICAL_TYPE_NAMES: &[&str] = &[
+    "Строка",
+    "Число",
+    "Булево",
+    "Дата",
+    "Неопределено",
+    "Null",
+    "Массив",
+    "Структура",
+    "Соответствие",
+    "ФиксированныйМассив",
+    "ФиксированнаяСтруктура",
+    "ФиксированноеСоответствие",
+    "Тип",
+    "Сценарий",
+    "УникальныйИдентификатор",
+    "ЧтениеJSON",
+    "ЗаписьJSON",
+    "СписокЗначений",
+    "ЭлементСпискаЗначений",
+    "ОписаниеТипов",
+    "КвалификаторыЧисла",
+    "КвалификаторыСтроки",
+    "КвалификаторыДаты",
+    "ЗаписьXML",
+    "ЗаписьТекста",
+    "ЧтениеТекста",
+    "ТекстовыйДокумент",
+    "ПотокВПамяти",
+    "ДвоичныеДанные",
+    "ЗаписьДанных",
+    "ПозицияВПотоке",
+    "Файл",
+    "СистемнаяИнформация",
+    "КодировкаТекста",
+    "Рефлектор",
+    "ТаблицаЗначений",
+    "КолонкиТаблицыЗначений",
+    "КолонкаТаблицыЗначений",
+    "СтрокаТаблицыЗначений",
+    "ИндексыТаблицыЗначений",
+    "ИндексТаблицыЗначений",
+    "ДеревоЗначений",
+    "КолонкиДереваЗначений",
+    "КолонкаДереваЗначений",
+    "СтрокаДереваЗначений",
+    "СтрокиДереваЗначений",
+    "Объект",
+    "Ссылка",
+    "РегулярноеВыражение",
+    "КоллекцияСовпаденийРегулярногоВыражения",
+    "СовпадениеРегулярногоВыражения",
+    "КоллекцияГруппРегулярногоВыражения",
+    "ГруппаРегулярногоВыражения",
+    "HTTPСоединение",
+    "HTTPЗапрос",
+    "HTTPОтвет",
+    "ИнформацияОбОшибке",
+];
+
 /// Normalizes BSL type names and their English aliases to the canonical
-/// spelling used by `Тип`, `ТипЗнч` and `Строка(Type)`.
-pub(crate) fn canonical_type_name(name: &str) -> String {
-    match name.to_lowercase().as_str() {
-        "string" | "строка" => "Строка".to_string(),
-        "number" | "число" => "Число".to_string(),
-        "boolean" | "булево" => "Булево".to_string(),
-        "date" | "дата" => "Дата".to_string(),
-        "undefined" | "неопределено" => "Неопределено".to_string(),
-        "null" => "Null".to_string(),
-        "array" | "массив" => "Массив".to_string(),
-        "structure" | "структура" => "Структура".to_string(),
-        "map" | "соответствие" => "Соответствие".to_string(),
-        "fixedarray" | "фиксированныймассив" => "ФиксированныйМассив".to_string(),
-        "fixedstructure" | "фиксированнаяструктура" => {
-            "ФиксированнаяСтруктура".to_string()
-        }
-        "fixedmap" | "фиксированноесоответствие" => {
-            "ФиксированноеСоответствие".to_string()
-        }
-        "type" | "тип" => "Тип".to_string(),
-        "script" | "сценарий" => "Сценарий".to_string(),
-        "uuid" | "уникальныйидентификатор" => "УникальныйИдентификатор".to_string(),
-        "jsonreader" | "чтениеjson" => "ЧтениеJSON".to_string(),
-        "jsonwriter" | "записьjson" => "ЗаписьJSON".to_string(),
-        "valuelist" | "списокзначений" => "СписокЗначений".to_string(),
+/// spelling used by `Тип`, `ТипЗнч` and `Строка(Type)`. The canonical-static
+/// case borrows without allocating.
+pub(crate) fn canonical_type_name_ref(name: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(canonical) = CANONICAL_TYPE_NAMES.iter().find(|&&candidate| candidate == name) {
+        return std::borrow::Cow::Borrowed(canonical);
+    }
+    let lower = lower_name(name);
+    let canonical = match lower.as_str() {
+        "string" | "строка" => Some("Строка"),
+        "number" | "число" => Some("Число"),
+        "boolean" | "булево" => Some("Булево"),
+        "date" | "дата" => Some("Дата"),
+        "undefined" | "неопределено" => Some("Неопределено"),
+        "null" => Some("Null"),
+        "array" | "массив" => Some("Массив"),
+        "structure" | "структура" => Some("Структура"),
+        "map" | "соответствие" => Some("Соответствие"),
+        "fixedarray" | "фиксированныймассив" => Some("ФиксированныйМассив"),
+        "fixedstructure" | "фиксированнаяструктура" => Some("ФиксированнаяСтруктура"),
+        "fixedmap" | "фиксированноесоответствие" => Some("ФиксированноеСоответствие"),
+        "type" | "тип" => Some("Тип"),
+        "script" | "сценарий" => Some("Сценарий"),
+        "uuid" | "уникальныйидентификатор" => Some("УникальныйИдентификатор"),
+        "jsonreader" | "чтениеjson" => Some("ЧтениеJSON"),
+        "jsonwriter" | "записьjson" => Some("ЗаписьJSON"),
+        "valuelist" | "списокзначений" => Some("СписокЗначений"),
         "valuelistelement" | "valuelistitem" | "listitem" | "элементсписказначений" => {
-            "ЭлементСпискаЗначений".to_string()
+            Some("ЭлементСпискаЗначений")
         }
-        "typedescription" | "описаниетипов" => "ОписаниеТипов".to_string(),
-        "numberqualifiers" | "квалификаторычисла" => "КвалификаторыЧисла".to_string(),
-        "stringqualifiers" | "квалификаторыстроки" => "КвалификаторыСтроки".to_string(),
-        "datequalifiers" | "квалификаторыдаты" => "КвалификаторыДаты".to_string(),
-        "xmlwriter" | "записьxml" => "ЗаписьXML".to_string(),
-        "textwriter" | "записьтекста" => "ЗаписьТекста".to_string(),
-        "textreader" | "чтениетекста" => "ЧтениеТекста".to_string(),
-        "textdocument" | "текстовыйдокумент" => "ТекстовыйДокумент".to_string(),
-        "memorystream" | "потоквпамяти" => "ПотокВПамяти".to_string(),
-        "binarydata" | "двоичныеданные" => "ДвоичныеДанные".to_string(),
-        "datawriter" | "записьданных" => "ЗаписьДанных".to_string(),
-        "positioninstream" | "позициявпотоке" => "ПозицияВПотоке".to_string(),
-        "file" | "файл" => "Файл".to_string(),
-        "systeminfo" | "системнаяинформация" => "СистемнаяИнформация".to_string(),
-        "кодировкатекста" => "КодировкаТекста".to_string(),
-        "reflector" | "рефлектор" => "Рефлектор".to_string(),
-        "valuetable" | "таблицазначений" => "ТаблицаЗначений".to_string(),
-        "tablecolumns" | "колонкитаблицызначений" => {
-            "КолонкиТаблицыЗначений".to_string()
-        }
-        "tablecolumn" | "колонкатаблицызначений" => {
-            "КолонкаТаблицыЗначений".to_string()
-        }
-        "tablerow" | "строкатаблицызначений" => "СтрокаТаблицыЗначений".to_string(),
-        "tableindices" | "индексытаблицызначений" => {
-            "ИндексыТаблицыЗначений".to_string()
-        }
-        "tableindex" | "индекстаблицызначений" => "ИндексТаблицыЗначений".to_string(),
-        "valuetree" | "деревозначений" => "ДеревоЗначений".to_string(),
-        "treecolumns" | "колонкидеревазначений" => "КолонкиДереваЗначений".to_string(),
-        "treecolumn" | "колонкадеревазначений" => "КолонкаДереваЗначений".to_string(),
-        "treerow" | "строкадеревазначений" => "СтрокаДереваЗначений".to_string(),
-        "treerows" | "строкидеревазначений" => "СтрокиДереваЗначений".to_string(),
-        "object" | "объект" => "Объект".to_string(),
-        "ref" | "ссылка" => "Ссылка".to_string(),
-        "regex" | "регулярноевыражение" => "РегулярноеВыражение".to_string(),
+        "typedescription" | "описаниетипов" => Some("ОписаниеТипов"),
+        "numberqualifiers" | "квалификаторычисла" => Some("КвалификаторыЧисла"),
+        "stringqualifiers" | "квалификаторыстроки" => Some("КвалификаторыСтроки"),
+        "datequalifiers" | "квалификаторыдаты" => Some("КвалификаторыДаты"),
+        "xmlwriter" | "записьxml" => Some("ЗаписьXML"),
+        "textwriter" | "записьтекста" => Some("ЗаписьТекста"),
+        "textreader" | "чтениетекста" => Some("ЧтениеТекста"),
+        "textdocument" | "текстовыйдокумент" => Some("ТекстовыйДокумент"),
+        "memorystream" | "потоквпамяти" => Some("ПотокВПамяти"),
+        "binarydata" | "двоичныеданные" => Some("ДвоичныеДанные"),
+        "datawriter" | "записьданных" => Some("ЗаписьДанных"),
+        "positioninstream" | "позициявпотоке" => Some("ПозицияВПотоке"),
+        "file" | "файл" => Some("Файл"),
+        "systeminfo" | "системнаяинформация" => Some("СистемнаяИнформация"),
+        "кодировкатекста" => Some("КодировкаТекста"),
+        "reflector" | "рефлектор" => Some("Рефлектор"),
+        "valuetable" | "таблицазначений" => Some("ТаблицаЗначений"),
+        "tablecolumns" | "колонкитаблицызначений" => Some("КолонкиТаблицыЗначений"),
+        "tablecolumn" | "колонкатаблицызначений" => Some("КолонкаТаблицыЗначений"),
+        "tablerow" | "строкатаблицызначений" => Some("СтрокаТаблицыЗначений"),
+        "tableindices" | "индексытаблицызначений" => Some("ИндексыТаблицыЗначений"),
+        "tableindex" | "индекстаблицызначений" => Some("ИндексТаблицыЗначений"),
+        "valuetree" | "деревозначений" => Some("ДеревоЗначений"),
+        "treecolumns" | "колонкидеревазначений" => Some("КолонкиДереваЗначений"),
+        "treecolumn" | "колонкадеревазначений" => Some("КолонкаДереваЗначений"),
+        "treerow" | "строкадеревазначений" => Some("СтрокаДереваЗначений"),
+        "treerows" | "строкидеревазначений" => Some("СтрокиДереваЗначений"),
+        "object" | "объект" => Some("Объект"),
+        "ref" | "ссылка" => Some("Ссылка"),
+        "regex" | "регулярноевыражение" => Some("РегулярноеВыражение"),
         "regexmatchcollection" | "коллекциясовпаденийрегулярноговыражения" => {
-            "КоллекцияСовпаденийРегулярногоВыражения".to_string()
+            Some("КоллекцияСовпаденийРегулярногоВыражения")
         }
         "regexmatch" | "совпадениерегулярноговыражения" => {
-            "СовпадениеРегулярногоВыражения".to_string()
+            Some("СовпадениеРегулярногоВыражения")
         }
         "regexgroupcollection" | "коллекциягруппрегулярноговыражения" => {
-            "КоллекцияГруппРегулярногоВыражения".to_string()
+            Some("КоллекцияГруппРегулярногоВыражения")
         }
-        "regexgroup" | "группарегулярноговыражения" => {
-            "ГруппаРегулярногоВыражения".to_string()
+        "regexgroup" | "группарегулярноговыражения" => Some("ГруппаРегулярногоВыражения"),
+        "httpсоединение" | "httpconnection" => Some("HTTPСоединение"),
+        "httpзапрос" | "httprequest" => Some("HTTPЗапрос"),
+        "httpответ" | "httpresponse" => Some("HTTPОтвет"),
+        "errorinfo" | "информацияобошибке" => Some("ИнформацияОбОшибке"),
+        _ => None,
+    };
+    match canonical {
+        Some(canonical) => std::borrow::Cow::Borrowed(canonical),
+        None => std::borrow::Cow::Borrowed(name),
+    }
+}
+
+pub(crate) fn canonical_type_name(name: &str) -> String {
+    canonical_type_name_ref(name).into_owned()
+}
+
+/// Case-insensitive comparison without allocations (ASCII fast path, Unicode
+/// `char::to_lowercase` iterator fallback for Cyrillic names).
+/// Returns the lowercase form of an identifier. Lowercase inputs are
+/// borrowed; mixed-case names are interned in a small thread-local cache so
+/// repeated method/property dispatch avoids a fresh `String` allocation.
+pub fn lower_name(name: &str) -> NormalizedName<'_> {
+    if name.chars().all(|character| !character.is_uppercase()) {
+        return NormalizedName::Borrowed(name);
+    }
+    thread_local! {
+        static LOWER_CACHE: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<str>>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    let cached = LOWER_CACHE.with(|cache| cache.borrow().get(name).cloned());
+    if let Some(cached) = cached {
+        return NormalizedName::Owned(cached);
+    }
+    let lower: std::rc::Rc<str> = std::rc::Rc::from(name.to_lowercase().as_str());
+    LOWER_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= 1024 {
+            cache.clear();
         }
-        "httpсоединение" | "httpconnection" => "HTTPСоединение".to_string(),
-        "httpзапрос" | "httprequest" => "HTTPЗапрос".to_string(),
-        "httpответ" | "httpresponse" => "HTTPОтвет".to_string(),
-        "errorinfo" | "информацияобошибке" => "ИнформацияОбОшибке".to_string(),
-        _ => name.to_string(),
+        cache.insert(name.to_string(), lower.clone());
+    });
+    NormalizedName::Owned(lower)
+}
+
+pub enum NormalizedName<'a> {
+    Borrowed(&'a str),
+    Owned(std::rc::Rc<str>),
+}
+
+impl NormalizedName<'_> {
+    pub fn as_str(&self) -> &str {
+        match self {
+            NormalizedName::Borrowed(value) => value,
+            NormalizedName::Owned(value) => value.as_ref(),
+        }
+    }
+
+    pub fn into_owned(self) -> String {
+        match self {
+            NormalizedName::Borrowed(value) => value.to_string(),
+            NormalizedName::Owned(value) => value.to_string(),
+        }
+    }
+}
+
+impl AsRef<str> for NormalizedName<'_> {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::ops::Deref for NormalizedName<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl PartialEq<str> for NormalizedName<'_> {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for NormalizedName<'_> {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+pub(crate) fn names_equal_ci(left: &str, right: &str) -> bool {
+    if left == right {
+        return true;
+    }
+    if left.is_ascii() && right.is_ascii() {
+        return left.eq_ignore_ascii_case(right);
+    }
+    let mut left_chars = left.chars().flat_map(char::to_lowercase);
+    let mut right_chars = right.chars().flat_map(char::to_lowercase);
+    loop {
+        match (left_chars.next(), right_chars.next()) {
+            (None, None) => return true,
+            (Some(a), Some(b)) if a == b => {}
+            _ => return false,
+        }
     }
 }
 
@@ -592,10 +746,10 @@ pub fn values_equal(heap: &Heap, a: Value, b: Value) -> Result<bool, RuntimeErro
             if let (HeapObject::Type { name: left }, HeapObject::Type { name: right }) =
                 (left_object, right_object)
             {
-                return Ok(
-                    canonical_type_name(left).to_lowercase()
-                        == canonical_type_name(right).to_lowercase(),
-                );
+                return Ok(names_equal_ci(
+                    canonical_type_name_ref(left).as_ref(),
+                    canonical_type_name_ref(right).as_ref(),
+                ));
             }
             if let (HeapObject::Uuid { bytes: left }, HeapObject::Uuid { bytes: right }) =
                 (left_object, right_object)
@@ -618,8 +772,8 @@ pub fn values_equal(heap: &Heap, a: Value, b: Value) -> Result<bool, RuntimeErro
                 },
             ) = (left_object, right_object)
             {
-                return Ok(left_enum.to_lowercase() == right_enum.to_lowercase()
-                    && left_value.to_lowercase() == right_value.to_lowercase());
+                return Ok(names_equal_ci(left_enum, right_enum)
+                    && names_equal_ci(left_value, right_value));
             }
             Ok(false)
         }
@@ -646,10 +800,6 @@ pub fn to_bool(heap: &Heap, value: Value) -> Result<bool, RuntimeError> {
         }
         ValueTag::Date | ValueTag::Obj | ValueTag::Ref => Ok(true),
     }
-}
-
-pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    datetime::civil_from_days(days)
 }
 
 pub(crate) fn days_in_month(year: i64, month: i64) -> i64 {

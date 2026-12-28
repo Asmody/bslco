@@ -517,25 +517,13 @@ fn frame_layout_slot_access_and_zero_slot_function() {
     assert!(ir.contains(&format!(
         "@bsl.frame.m0.f{fid} = private unnamed_addr constant %bsl.FrameDesc {{ i32 {total_slots}, i32 0 }}, align 4"
     )));
-    let frame_push =
-        format!("call void @bsl_frame_push(ptr %rt, ptr %slots, ptr @bsl.frame.m0.f{fid})");
-    let push_pos = function_ir.find(&frame_push).expect("frame push");
-    let first_helper = [
-        "bsl_local_get",
-        "bsl_local_set",
-        "bsl_binary",
-        "bsl_raise_message",
-    ]
-    .iter()
-    .filter_map(|helper| function_ir.find(&format!("@{helper}(")))
-    .min()
-    .unwrap();
-    assert!(
-        push_pos < first_helper,
-        "frame must be pushed before helpers"
-    );
+    // Leaf functions without calls, back edges, exception scopes or default
+    // thunks do not register a GC frame or emit safepoints.
+    assert!(!function_ir.contains("@bsl_frame_push"));
+    assert!(!function_ir.contains("@bsl_frame_pop"));
+    assert!(!function_ir.contains("@bsl_safepoint"));
 
-    let entry = &function_ir[..push_pos];
+    let entry = &function_ir[..function_ir.find("%argc.too_many").expect("prologue arity check")];
     let init_stores = entry
         .lines()
         .filter(|line| {
@@ -608,7 +596,7 @@ fn frame_layout_slot_access_and_zero_slot_function() {
 fn constants_and_operator_helpers() {
     let program = emit(
         "Функция Ф()\n\
-             А = 1 + 2 * 3;\n\
+             А = 1.5 + 2 * 3;\n\
              Б = -А;\n\
              В = Не А;\n\
              Г = (А = Б) И (Б <> В);\n\
@@ -670,7 +658,7 @@ fn omitted_constant_uses_direct_tag_10() {
     let ir = &program.modules[0].ir;
     let caller = extract_function(ir, "bsl_fn_m0_f2");
     assert!(caller.contains("store %bsl.Value { i8 10, [7 x i8] zeroinitializer, i64 0 }, ptr "));
-    assert!(caller.contains("@bsl_fn_m0_f1(ptr %rt, ptr %bsl.args."));
+    assert!(caller.contains("@bsl_fn_m0_f1(ptr %rt, ptr %bsl.args,"));
 }
 
 #[test]
@@ -1073,7 +1061,7 @@ fn static_imported_global_calls_and_imported_vars() {
     );
     let direct = function
         .find(&format!(
-            "call i32 @bsl_fn_m{lib_id}_f{}(ptr %rt, ptr %bsl.args.",
+            "call i32 @bsl_fn_m{lib_id}_f{}(ptr %rt, ptr %bsl.args,",
             add_fn.id
         ))
         .expect("imported direct call");
@@ -1096,7 +1084,6 @@ fn static_imported_global_calls_and_imported_vars() {
     assert!(builtin_call.contains("i32 16, ptr "), "{builtin_call}");
     assert!(builtin_call.contains(", i32 1, ptr "), "{builtin_call}");
     assert!(function.contains("alloca [2 x %bsl.Value], align 8"));
-    assert!(function.contains("alloca [1 x %bsl.Value], align 8"));
     assert!(function.contains("load %bsl.Value, ptr "));
     assert!(function.contains("store %bsl.Value %"));
 }
@@ -1141,10 +1128,6 @@ fn status_routing_and_exception_helpers() {
 
     let handler = block_lines(&function, &handler_label);
     assert!(handler
-        .get(0)
-        .map(|line| line.contains("call void @bsl_safepoint(ptr %rt)"))
-        .unwrap_or(false));
-    assert!(handler
         .iter()
         .any(|line| line.contains("@bsl_catch_exception(ptr %rt, ptr ")));
 
@@ -1156,17 +1139,6 @@ fn status_routing_and_exception_helpers() {
     assert!(function[..catch_pos].contains("call i32 @bsl_raise_value(ptr %rt, ptr "));
     assert!(function.contains("call i32 @bsl_raise_current(ptr %rt)"));
     assert!(function.contains("call void @bsl_end_try(ptr %rt)"));
-    let end_try_pos = function.find("call void @bsl_end_try(ptr %rt)").unwrap();
-    let after_end_try = &function[end_try_pos..];
-    let next_non_safepoint = after_end_try
-        .lines()
-        .skip(1)
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("");
-    assert!(
-        next_non_safepoint.contains("call void @bsl_safepoint(ptr %rt)"),
-        "expected safepoint after end_try, got {next_non_safepoint}"
-    );
 
     // Only status 1 may branch to an unwind target; status 2 is the default
     // internal exit and never enters a handler.
@@ -1243,21 +1215,10 @@ fn safepoints_at_block_entries_helpers_and_returns() {
     let ir = &emitted.modules[0].ir;
     let function = extract_function(ir, "bsl_fn_m0_f1");
 
-    for block in &air_fn.blocks {
-        let label = format!("air.b{}", block.id);
-        let lines = block_lines(&function, &label);
-        assert!(
-            lines
-                .first()
-                .map(|line| line.contains("call void @bsl_safepoint(ptr %rt)"))
-                .unwrap_or(false),
-            "block {label} must start with safepoint: {lines:?}"
-        );
-    }
     let entry_block = air_fn.entry;
     assert!(function.contains(&format!("br label %air.b{entry_block}")));
 
-    // Loop backedges target a block whose entry is a safepoint.
+    // Loop backedges emit a safepoint immediately before the branch.
     let header = air_fn
         .blocks
         .iter()
@@ -1269,18 +1230,23 @@ fn safepoints_at_block_entries_helpers_and_returns() {
         })
         .expect("loop header with condition");
     let header_label = format!("air.b{}", header.id);
-    let header_lines = block_lines(&function, &header_label);
-    assert!(header_lines[0].contains("call void @bsl_safepoint(ptr %rt)"));
-    assert!(function
-        .lines()
-        .any(|line| line.contains(&format!("br label %{header_label}"))));
+    let lines: Vec<&str> = function.lines().collect();
+    let backedge = format!("br label %{header_label}");
+    assert!(
+        lines.iter().enumerate().any(|(index, line)| {
+            line.contains(&backedge)
+                && index > 0
+                && lines[index - 1].contains("call void @bsl_safepoint(ptr %rt)")
+        }),
+        "loop back edge must emit a safepoint: {function}"
+    );
 
-    // A status helper branches to a continuation block that starts with a safepoint.
+    // Inline involving status helpers does not emit a safepoint after each
+    // helper: the continuation block starts with regular instructions.
     let binary_line_index = function
         .lines()
         .position(|line| line.contains("call i32 @bsl_binary("))
-        .expect("binary helper");
-    let lines: Vec<&str> = function.lines().collect();
+        .expect("binary helper slow path");
     let switch_line = lines[binary_line_index + 1];
     assert!(switch_line.contains("switch i32"), "{switch_line}");
     let cont_label = switch_line
@@ -1292,27 +1258,28 @@ fn safepoints_at_block_entries_helpers_and_returns() {
         .unwrap();
     let cont = block_lines(&function, cont_label);
     assert!(
-        cont[0].contains("call void @bsl_safepoint(ptr %rt)"),
-        "continuation {cont_label} must start with safepoint"
+        !cont[0].contains("call void @bsl_safepoint(ptr %rt)"),
+        "continuation {cont_label} must not start with a safepoint"
     );
 
-    // ToBool stores its synthesized Bool before its safepoint.
-    let to_bool_index = function
+    // ToBool fast/slow paths inline the Bool synthesis without a safepoint.
+    if let Some(to_bool_index) = function
         .lines()
         .position(|line| line.contains("call i32 @bsl_to_bool("))
-        .expect("to_bool helper");
-    let after = function[function.find(lines[to_bool_index]).unwrap()..]
-        .lines()
-        .collect::<Vec<_>>();
-    let flag_store = after
-        .iter()
-        .position(|line| line.contains("insertvalue %bsl.Value { i8 2"))
-        .expect("insertvalue bool");
-    let safepoint = after[flag_store..]
-        .iter()
-        .position(|line| line.contains("call void @bsl_safepoint(ptr %rt)"))
-        .map(|offset| flag_store + offset);
-    assert!(safepoint.is_some());
+    {
+        let after = function[function.find(lines[to_bool_index]).unwrap()..]
+            .lines()
+            .collect::<Vec<_>>();
+        let flag_store = after
+            .iter()
+            .position(|line| line.contains("insertvalue %bsl.Value { i8 2"))
+            .expect("insertvalue bool");
+        let next_line = after.get(flag_store + 1).copied().unwrap_or("");
+        assert!(
+            !next_line.contains("call void @bsl_safepoint(ptr %rt)"),
+            "to_bool must not emit an unconditional safepoint"
+        );
+    }
 
     for exit in ["bsl.exit.ok", "bsl.exit.bsl", "bsl.exit.internal"] {
         let lines = block_lines(&function, exit);

@@ -12,7 +12,7 @@ const DOCUMENT_TYPE_ERROR: &str = "Ожидался объект Текстов�
 
 pub(crate) fn is_method(name: &str) -> bool {
     matches!(
-        name.to_lowercase().as_str(),
+        crate::ops::lower_name(name).as_str(),
         "добавитьстроку"
             | "вставитьстроку"
             | "удалитьстроку"
@@ -67,7 +67,7 @@ pub(crate) fn get_property(
     name: &str,
 ) -> Result<Option<Value>, RuntimeError> {
     if matches!(
-        name.to_lowercase().as_str(),
+        crate::ops::lower_name(name).as_str(),
         "используемоеимяфайла" | "usedfilename"
     ) {
         let units = text_document_state(runtime, id)?.used_file_name.clone();
@@ -83,7 +83,7 @@ pub(crate) fn set_property(
     _value: Value,
 ) -> Result<(), RuntimeError> {
     if matches!(
-        name.to_lowercase().as_str(),
+        crate::ops::lower_name(name).as_str(),
         "используемоеимяфайла" | "usedfilename"
     ) {
         return Err(RuntimeError::Bsl(
@@ -275,7 +275,7 @@ pub(crate) fn call_method(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let args = runtime.deref_args(args)?;
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "добавитьстроку" => {
             expect_args(name, &args, 1, 1)?;
             let units = text_units(runtime, args[0])?;
@@ -348,7 +348,8 @@ pub(crate) fn call_method(
             expect_args(name, &args, 0, 0)?;
             let units = {
                 let state = text_document_state(runtime, id)?;
-                let mut units = Vec::new();
+                let capacity: usize = state.lines.iter().map(|line| line.len() + 1).sum();
+                let mut units = Vec::with_capacity(capacity);
                 for line in &state.lines {
                     units.extend_from_slice(line);
                     units.push(10);
@@ -397,8 +398,7 @@ pub(crate) fn call_method(
             let encoding = runtime.parse_optional_text_encoding(args.get(1).copied())?;
             let separator = optional_separator(runtime, args.get(2).copied())?;
             let bytes = filesystem::read_binary_file(&path)?;
-            let decoded = filesystem::decode_text(&bytes, encoding);
-            let units = crate::encode_utf16(&decoded);
+            let units = filesystem::decode_text_units(&bytes, encoding);
             let lines = match separator {
                 Some(separator) if !separator.is_empty() => {
                     let separator_units = crate::encode_utf16(&separator);

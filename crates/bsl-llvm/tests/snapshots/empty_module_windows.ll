@@ -72,7 +72,6 @@ bsl.bind.too_many:
   %st.1 = call i32 @bsl_raise_message(ptr %rt, ptr @bsl.str.m0.0, i32 69)
   switch i32 %st.1, label %bsl.exit.internal [ i32 1, label %bsl.exit.bsl ]
 air.b0:
-  call void @bsl_safepoint(ptr %rt)
   store %bsl.Value { i8 0, [7 x i8] zeroinitializer, i64 0 }, ptr %bsl.retval, align 8
   br label %bsl.exit.ok
 bsl.exit.ok:

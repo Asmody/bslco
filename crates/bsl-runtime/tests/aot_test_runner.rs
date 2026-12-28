@@ -139,7 +139,7 @@ fn allocate_list(rt: *mut Rt, names: &[&str]) -> Value {
 // Passing tests, output ordering and case-insensitive export lookup.
 // ---------------------------------------------------------------------------
 
-extern "C" fn list_two_tests(
+extern "C-unwind" fn list_two_tests(
     rt: *mut Rt,
     args: *const Value,
     argc: u32,
@@ -162,7 +162,7 @@ extern "C" fn list_two_tests(
     STATUS_OK
 }
 
-extern "C" fn test_prints(
+extern "C-unwind" fn test_prints(
     rt: *mut Rt,
     args: *const Value,
     argc: u32,
@@ -176,7 +176,7 @@ extern "C" fn test_prints(
     STATUS_OK
 }
 
-extern "C" fn test_success(
+extern "C-unwind" fn test_success(
     _rt: *mut Rt,
     args: *const Value,
     argc: u32,
@@ -205,7 +205,7 @@ fn run_test_module_reports_passing_tests_and_preserves_output_order() {
     free_rt(rt);
 }
 
-extern "C" fn list_lowercase_name(
+extern "C-unwind" fn list_lowercase_name(
     rt: *mut Rt,
     _args: *const Value,
     argc: u32,
@@ -236,7 +236,7 @@ fn export_lookup_is_case_insensitive() {
 // Failures, exceptions, normalization and counts.
 // ---------------------------------------------------------------------------
 
-extern "C" fn list_mixed_tests(
+extern "C-unwind" fn list_mixed_tests(
     rt: *mut Rt,
     args: *const Value,
     argc: u32,
@@ -250,7 +250,7 @@ extern "C" fn list_mixed_tests(
     STATUS_OK
 }
 
-extern "C" fn test_assertion_failure(
+extern "C-unwind" fn test_assertion_failure(
     rt: *mut Rt,
     _args: *const Value,
     _argc: u32,
@@ -264,7 +264,7 @@ extern "C" fn test_assertion_failure(
     )
 }
 
-extern "C" fn test_raises_exception(
+extern "C-unwind" fn test_raises_exception(
     rt: *mut Rt,
     _args: *const Value,
     _argc: u32,
@@ -295,7 +295,7 @@ fn run_test_module_records_failures_exceptions_and_summary_counts() {
     free_rt(rt);
 }
 
-extern "C" fn list_with_setup_failure(
+extern "C-unwind" fn list_with_setup_failure(
     rt: *mut Rt,
     _args: *const Value,
     argc: u32,
@@ -349,7 +349,7 @@ fn run_test_module_reports_missing_list_export_deterministically() {
     free_rt(rt);
 }
 
-extern "C" fn list_raises_with_temp(
+extern "C-unwind" fn list_raises_with_temp(
     rt: *mut Rt,
     args: *const Value,
     argc: u32,
@@ -389,7 +389,7 @@ fn setup_list_exception_preserves_exception_and_cleans_up() {
     free_rt(rt);
 }
 
-extern "C" fn list_returns_non_array(
+extern "C-unwind" fn list_returns_non_array(
     rt: *mut Rt,
     _args: *const Value,
     argc: u32,
@@ -419,7 +419,7 @@ fn invalid_test_list_is_internal_error_and_cleans_up() {
     free_rt(rt);
 }
 
-extern "C" fn list_missing_method(
+extern "C-unwind" fn list_missing_method(
     rt: *mut Rt,
     _args: *const Value,
     argc: u32,
@@ -446,7 +446,7 @@ fn missing_test_method_is_internal_error_and_cleans_up() {
     free_rt(rt);
 }
 
-extern "C" fn list_abort_test(
+extern "C-unwind" fn list_abort_test(
     rt: *mut Rt,
     args: *const Value,
     argc: u32,
@@ -460,7 +460,7 @@ extern "C" fn list_abort_test(
     STATUS_OK
 }
 
-extern "C" fn test_aborts_with_temp(
+extern "C-unwind" fn test_aborts_with_temp(
     rt: *mut Rt,
     _args: *const Value,
     _argc: u32,
@@ -495,7 +495,7 @@ fn test_internal_status_aborts_without_report_and_cleans_up() {
     free_rt(rt);
 }
 
-extern "C" fn list_status_seven(
+extern "C-unwind" fn list_status_seven(
     rt: *mut Rt,
     _args: *const Value,
     argc: u32,
@@ -507,7 +507,7 @@ extern "C" fn list_status_seven(
     STATUS_OK
 }
 
-extern "C" fn test_returns_status_seven(
+extern "C-unwind" fn test_returns_status_seven(
     _rt: *mut Rt,
     _args: *const Value,
     _argc: u32,
@@ -609,7 +609,7 @@ fn run_test_module_validates_rt_and_export_table_arguments() {
 // GC stress and script path metadata.
 // ---------------------------------------------------------------------------
 
-extern "C" fn list_gc_stress(
+extern "C-unwind" fn list_gc_stress(
     rt: *mut Rt,
     args: *const Value,
     argc: u32,
@@ -634,7 +634,7 @@ extern "C" fn list_gc_stress(
     STATUS_OK
 }
 
-extern "C" fn test_gc_stress(
+extern "C-unwind" fn test_gc_stress(
     rt: *mut Rt,
     args: *const Value,
     argc: u32,

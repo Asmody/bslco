@@ -26,7 +26,9 @@ pub struct VmModule {
     pub name: String,
     pub bytecode: BytecodeModule,
     pub exports: Vec<VmExport>,
+    pub exports_by_lower: HashMap<String, usize>,
     pub symbol_functions: HashMap<SymbolId, FuncId>,
+    pub functions_by_lower: HashMap<String, FuncId>,
     pub global_symbols: HashMap<SymbolId, GlobalId>,
     pub module_objects: HashMap<String, ModuleId>,
     /// Source text retained for error descriptions and diagnostics.
@@ -41,6 +43,15 @@ pub struct VmProgram {
     pub module_paths: Vec<Option<PathBuf>>,
     /// Entry/start scenario path metadata used by `СтартовыйСценарий()`.
     pub start_script_path: Option<PathBuf>,
+}
+
+fn names_equal(left: &str, right: &str) -> bool {
+    if left == right || left.eq_ignore_ascii_case(right) {
+        return true;
+    }
+    left.chars()
+        .flat_map(char::to_lowercase)
+        .eq(right.chars().flat_map(char::to_lowercase))
 }
 
 impl VmProgram {
@@ -83,7 +94,7 @@ impl VmProgram {
                 .module_exports(id)
                 .map(|exports| exports.name.clone())
                 .unwrap_or_else(|| bytecode.name.clone());
-            let exports = program
+            let exports: Vec<VmExport> = program
                 .module_exports(id)
                 .map(|module_exports| {
                     module_exports
@@ -103,8 +114,9 @@ impl VmProgram {
                 .unwrap_or_default();
 
             let mut symbol_functions = HashMap::new();
-            for function in &bytecode.functions {
-                if function.id as usize >= bytecode.functions.len() {
+            let mut functions_by_lower: HashMap<String, FuncId> = HashMap::new();
+            for (function_index, function) in bytecode.functions.iter().enumerate() {
+                if function.id as usize != function_index {
                     return Err(VmBuildError {
                         message: format!(
                             "Некорректный идентификатор функции {} в модуле '{name}'",
@@ -115,7 +127,17 @@ impl VmProgram {
                 if let Some(symbol) = function.symbol {
                     symbol_functions.insert(symbol, function.id);
                 }
+                if !function.name.starts_with('$') {
+                    functions_by_lower
+                        .entry(function.name.to_lowercase())
+                        .or_insert(function.id);
+                }
             }
+            let exports_by_lower: HashMap<String, usize> = exports
+                .iter()
+                .enumerate()
+                .map(|(index, export)| (export.name.to_lowercase(), index))
+                .collect();
             let mut global_symbols = HashMap::new();
             for (global_index, global) in bytecode.globals.iter().enumerate() {
                 if global_index > u32::MAX as usize {
@@ -131,7 +153,7 @@ impl VmProgram {
                 .functions
                 .iter()
                 .any(|function| function.name == "$entry");
-            if !has_entry && bytecode.functions.is_empty() {
+            if !has_entry {
                 return Err(VmBuildError {
                     message: format!("Модуль '{name}' не содержит функции входа $entry"),
                 });
@@ -141,7 +163,9 @@ impl VmProgram {
                 name,
                 bytecode,
                 exports,
+                exports_by_lower,
                 symbol_functions,
+                functions_by_lower,
                 global_symbols,
                 module_objects: program
                     .modules
@@ -199,10 +223,9 @@ impl VmProgram {
     }
 
     pub fn module_by_name(&self, name: &str) -> Option<ModuleId> {
-        let key = name.to_lowercase();
         self.modules
             .iter()
-            .find(|module| module.name.to_lowercase() == key)
+            .find(|module| names_equal(&module.name, name))
             .map(|module| module.id)
     }
 
@@ -214,11 +237,10 @@ impl VmProgram {
     }
 
     pub fn export_by_name(&self, module: ModuleId, name: &str) -> Option<&VmExport> {
-        let key = name.to_lowercase();
-        self.module(module)?
-            .exports
-            .iter()
-            .find(|export| export.name.to_lowercase() == key)
+        let module = self.module(module)?;
+        let lower = bsl_runtime::ops::lower_name(name);
+        let index = module.exports_by_lower.get(lower.as_ref()).copied()?;
+        module.exports.get(index)
     }
 
     pub fn function_for_symbol(&self, module: ModuleId, symbol: SymbolId) -> Option<FuncId> {

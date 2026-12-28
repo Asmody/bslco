@@ -14,9 +14,11 @@
 //!
 //! # Calling convention
 //!
-//! * Every runtime helper is an `extern "C"` symbol named `bsl_*` and must
-//!   never unwind across the FFI boundary. Panics/internal failures map to
-//!   [`STATUS_INTERNAL`], while BSL-visible failures map to [`STATUS_BSL`].
+//! * Every runtime helper is an `extern "C"`-compatible symbol named `bsl_*`.
+//!   On the Rust side helpers use `C-unwind` so an internal panic can propagate
+//!   through generated native frames to the guarded runtime boundary
+//!   (`bsl_ensure_module` / `bsl_run_test_module`), which records
+//!   [`STATUS_INTERNAL`]; BSL-visible failures map to [`STATUS_BSL`].
 //! * `Value` values cross the boundary only through pointers: `*const Value`
 //!   for inputs, `*mut Value` for outputs. No Rust layout or `Result` crosses
 //!   the boundary.
@@ -262,12 +264,14 @@ pub struct Rt {
     _private: [u8; 0],
 }
 
-/// C signature of a compiled BSL module entry point.
+/// ABI signature of a compiled BSL module entry point (`C-unwind` so runtime
+/// panics can unwind through generated native frames to the guarded runtime
+/// boundary; the binary calling convention is the platform C ABI).
 ///
 /// `args` may be null when `argc == 0`; the result is written through `out`
 /// when non-null, and the return value is a [`Status`].
 pub type NativeEntry =
-    extern "C" fn(*mut Rt, *const Value, u32, *mut Value) -> Status;
+    extern "C-unwind" fn(*mut Rt, *const Value, u32, *mut Value) -> Status;
 
 /// One exported module method in a native export table.
 ///
@@ -349,7 +353,7 @@ pub enum AbiType {
     PtrConstFrameDesc,
     /// `*const NativeExport` table pointer.
     PtrConstNativeExport,
-    /// Pointer to an `extern "C"` module entry function.
+    /// Pointer to a `C-unwind` module entry function (platform C ABI).
     NativeEntry,
 }
 
@@ -382,8 +386,8 @@ pub struct HelperSpec {
 /// Names and C signatures of all runtime ABI helpers.
 ///
 /// No helper implementations live in this crate; `bsl-runtime` exports the
-/// matching `extern "C"` functions and `bsl-llvm` emits declarations from this
-/// manifest.
+/// matching `C-unwind` functions (platform C ABI symbols) and `bsl-llvm` emits
+/// declarations from this manifest.
 pub mod helpers {
     use super::{AbiType, HelperParam, HelperSpec};
 
@@ -1373,7 +1377,7 @@ mod tests {
         assert_eq!(find_helper("bsl_missing"), None);
 
         // A native module entry uses the exact C signature from the manifest.
-        extern "C" fn entry(
+        extern "C-unwind" fn entry(
             _rt: *mut Rt,
             _args: *const Value,
             _argc: u32,

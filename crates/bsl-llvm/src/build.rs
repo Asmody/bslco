@@ -225,7 +225,7 @@ pub fn build_executable(
         &sources,
     )
     .map_err(LlvmBuildError::Emit)?;
-    build_program(&program, output, options)
+    build_program_owned(program, output, options)
 }
 
 /// Builds a native executable that runs the entry module's exported methods
@@ -252,7 +252,7 @@ pub fn build_test_executable(
         &sources,
     )
     .map_err(LlvmBuildError::Emit)?;
-    build_program(&program, output, options)
+    build_program_owned(program, output, options)
 }
 
 /// Builds a native executable from an already-emitted [`LlvmProgram`].
@@ -266,6 +266,29 @@ pub fn build_program(
     output: &Path,
     options: BuildOptions,
 ) -> Result<BuildOutput, LlvmBuildError> {
+    build_program_owned(program.clone(), output, options)
+}
+
+/// Owned variant used by the internal build pipeline so the generated
+/// [`LlvmProgram`] can be moved into [`BuildOutput`] without cloning all IR.
+fn build_program_owned(
+    program: LlvmProgram,
+    output: &Path,
+    options: BuildOptions,
+) -> Result<BuildOutput, LlvmBuildError> {
+    let (executable, emitted_files) = build_program_artifacts(&program, output, options)?;
+    Ok(BuildOutput {
+        executable,
+        program,
+        emitted_files,
+    })
+}
+
+fn build_program_artifacts(
+    program: &LlvmProgram,
+    output: &Path,
+    options: BuildOptions,
+) -> Result<(PathBuf, Vec<PathBuf>), LlvmBuildError> {
     validate_host_target(options.target)?;
     if program.target != options.target {
         return Err(LlvmBuildError::Toolchain(format!(
@@ -320,25 +343,48 @@ pub fn build_program(
         "o"
     };
     let opt_flag = if options.optimize { "-O2" } else { "-O0" };
-    let mut objects = Vec::with_capacity(ll_paths.len());
-    for (index, ll_path) in ll_paths.iter().enumerate() {
-        let object_path = temp.path().join(format!("unit_{index}.{object_extension}"));
-        let args = vec![
-            OsString::from("-c"),
-            OsString::from("-Wno-override-module"),
-            OsString::from(opt_flag),
-            ll_path.as_os_str().to_os_string(),
-            OsString::from("-o"),
-            object_path.as_os_str().to_os_string(),
-        ];
-        run_tool(&toolchain.clang, &args, None)?;
-        if !object_path.is_file() {
-            return Err(LlvmBuildError::Toolchain(format!(
-                "clang reported success but did not produce object '{}'",
-                object_path.display()
-            )));
-        }
-        objects.push(object_path);
+    let temp_dir = temp.path();
+    let results: Vec<Result<PathBuf, LlvmBuildError>> = std::thread::scope(|scope| {
+        let clang = toolchain.clang.as_path();
+        let handles: Vec<_> = ll_paths
+            .iter()
+            .enumerate()
+            .map(|(index, ll_path)| {
+                let object_path = temp_dir.join(format!("unit_{index}.{object_extension}"));
+                let args = vec![
+                    OsString::from("-c"),
+                    OsString::from("-Wno-override-module"),
+                    OsString::from(opt_flag),
+                    ll_path.as_os_str().to_os_string(),
+                    OsString::from("-o"),
+                    object_path.as_os_str().to_os_string(),
+                ];
+                scope.spawn(move || -> Result<PathBuf, LlvmBuildError> {
+                    run_tool(clang, &args, None)?;
+                    if !object_path.is_file() {
+                        return Err(LlvmBuildError::Toolchain(format!(
+                            "clang reported success but did not produce object '{}'",
+                            object_path.display()
+                        )));
+                    }
+                    Ok(object_path)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle.join().unwrap_or_else(|_| {
+                    Err(LlvmBuildError::Toolchain(
+                        "clang compilation thread panicked".to_string(),
+                    ))
+                })
+            })
+            .collect()
+    });
+    let mut objects = Vec::with_capacity(results.len());
+    for result in results {
+        objects.push(result?);
     }
 
     link_executable(
@@ -356,11 +402,7 @@ pub fn build_program(
         )));
     }
 
-    Ok(BuildOutput {
-        executable: output.to_path_buf(),
-        program: program.clone(),
-        emitted_files,
-    })
+    Ok((output.to_path_buf(), emitted_files))
 }
 
 struct LinkCommand {
@@ -463,11 +505,6 @@ fn run_tool(
     args: &[OsString],
     env: Option<(&str, OsString)>,
 ) -> Result<(), LlvmBuildError> {
-    let rendered_tool = tool.display().to_string();
-    let rendered_args: Vec<String> = args
-        .iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
     let mut command = Command::new(tool);
     command.args(args);
     if let Some((key, value)) = env {
@@ -477,8 +514,8 @@ fn run_tool(
         Ok(output) => output,
         Err(error) => {
             return Err(LlvmBuildError::Command {
-                tool: rendered_tool,
-                args: rendered_args,
+                tool: tool.display().to_string(),
+                args: render_args(args),
                 spawn_error: Some(error.to_string()),
                 status: None,
                 stdout: String::new(),
@@ -488,8 +525,8 @@ fn run_tool(
     };
     if !result.status.success() {
         return Err(LlvmBuildError::Command {
-            tool: rendered_tool,
-            args: rendered_args,
+            tool: tool.display().to_string(),
+            args: render_args(args),
             spawn_error: None,
             status: result.status.code(),
             stdout: String::from_utf8_lossy(&result.stdout).into_owned(),
@@ -497,6 +534,12 @@ fn run_tool(
         });
     }
     Ok(())
+}
+
+fn render_args(args: &[OsString]) -> Vec<String> {
+    args.iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
 }
 
 fn write_file(path: &Path, content: &str) -> Result<(), LlvmBuildError> {

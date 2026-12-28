@@ -390,3 +390,221 @@ fn http_rejects_oversized_response_metadata() {
         "too many headers must fail"
     );
 }
+
+struct SequenceServer {
+    addr: SocketAddr,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl SequenceServer {
+    fn start(responses: Vec<Vec<u8>>) -> (Self, Arc<Mutex<Vec<Vec<u8>>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind sequence server");
+        listener.set_nonblocking(true).expect("nonblocking listener");
+        let addr = listener.local_addr().expect("local addr");
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured_thread = Arc::clone(&captured);
+        let handle = thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let mut index = 0usize;
+            while index < responses.len() && started.elapsed() < Duration::from_secs(5) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut request = Vec::new();
+                        let mut buffer = [0u8; 1024];
+                        loop {
+                            match stream.read(&mut buffer) {
+                                Ok(0) => break,
+                                Ok(read) => {
+                                    request.extend_from_slice(&buffer[..read]);
+                                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                                        break;
+                                    }
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        captured_thread.lock().unwrap().push(request);
+                        let _ = stream.write_all(&responses[index]);
+                        let _ = stream.flush();
+                        index += 1;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (
+            Self {
+                addr,
+                handle: Some(handle),
+            },
+            captured,
+        )
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+}
+
+impl Drop for SequenceServer {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[test]
+fn http_headers_accept_latin1_and_reject_duplicate_content_length() {
+    let (server, _captured) = OneShotServer::start(
+        b"HTTP/1.1 200 OK\r\nX-Latin: caf\xE9\r\nContent-Length: 2\r\n\r\nok".to_vec(),
+    );
+    let response = request(
+        &server.url(),
+        "GET",
+        &[],
+        None,
+        Some(Duration::from_secs(2)),
+    )
+    .expect("latin1 header response");
+    assert_eq!(
+        response
+            .headers
+            .iter()
+            .find(|(name, _)| name == "X-Latin")
+            .map(|(_, value)| value.as_str()),
+        Some("caf\u{00e9}")
+    );
+
+    let (server, _captured) = OneShotServer::start(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nok".to_vec(),
+    );
+    let error = request(
+        &server.url(),
+        "GET",
+        &[],
+        None,
+        Some(Duration::from_secs(2)),
+    )
+    .expect_err("duplicate response Content-Length must fail");
+    assert!(error.to_string().contains("Дублирующийся Content-Length"));
+
+    let duplicate = [
+        ("Content-Length".to_string(), "2".to_string()),
+        ("content-length".to_string(), "2".to_string()),
+    ];
+    let error = request(
+        "http://127.0.0.1:1/",
+        "POST",
+        &duplicate,
+        Some(b"ok"),
+        Some(Duration::from_millis(100)),
+    )
+    .expect_err("duplicate request Content-Length must fail before connect");
+    assert!(error.to_string().contains("Дублирующийся Content-Length"));
+
+    let mismatch = [("Content-Length".to_string(), "3".to_string())];
+    let error = request(
+        "http://127.0.0.1:1/",
+        "POST",
+        &mismatch,
+        Some(b"ok"),
+        Some(Duration::from_millis(100)),
+    )
+    .expect_err("mismatched request Content-Length must fail before connect");
+    assert!(error.to_string().contains("не совпадает"));
+
+    let (server, captured) = OneShotServer::start(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec(),
+    );
+    let matching = [("Content-Length".to_string(), "2".to_string())];
+    let response = request(
+        &server.url(),
+        "POST",
+        &matching,
+        Some(b"ok"),
+        Some(Duration::from_secs(2)),
+    )
+    .expect("matching Content-Length request");
+    assert_eq!(response.status, 200);
+    let captured = captured.lock().unwrap();
+    let raw = String::from_utf8_lossy(captured.first().expect("captured request"));
+    assert_eq!(
+        raw.to_ascii_lowercase().matches("content-length:").count(),
+        1,
+        "client must not append a second Content-Length header: {raw:?}"
+    );
+}
+
+#[test]
+fn http_connection_follows_redirects_unless_disabled() {
+    let (server, captured) = SequenceServer::start(vec![
+        b"HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec(),
+    ]);
+    let mut rt = Runtime::new();
+    rt.install_standard_globals();
+    let url = s(&mut rt, &server.url());
+    let connection = rt
+        .new_object("HTTPСоединение", &[url])
+        .expect("connection");
+    let path = s(&mut rt, "/start");
+    let request_object = rt
+        .new_object("HTTPЗапрос", &[path])
+        .expect("request");
+    let response = rt
+        .call_method(connection, "Получить", &[request_object])
+        .expect("redirected response");
+    assert_eq!(
+        rt.member_get(response, "КодСостояния")
+            .unwrap()
+            .as_int(),
+        Some(200)
+    );
+    let captured = captured.lock().unwrap();
+    assert_eq!(captured.len(), 2);
+    assert!(String::from_utf8_lossy(&captured[0]).starts_with("GET /start HTTP/1.1\r\n"));
+    assert!(String::from_utf8_lossy(&captured[1]).starts_with("GET /final HTTP/1.1\r\n"));
+
+    let (server, captured) = OneShotServer::start(
+        b"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://example.invalid/next\r\nContent-Length: 0\r\n\r\n"
+            .to_vec(),
+    );
+    let url = s(&mut rt, &server.url());
+    let connection = rt
+        .new_object("HTTPСоединение", &[url])
+        .expect("connection");
+    rt.member_set(
+        connection,
+        "РазрешитьАвтоматическоеПеренаправление",
+        Value::bool(false),
+    )
+    .expect("disable redirects");
+    let path = s(&mut rt, "/start");
+    let request_object = rt
+        .new_object("HTTPЗапрос", &[path])
+        .expect("request");
+    let response = rt
+        .call_method(connection, "Получить", &[request_object])
+        .expect("non-redirected response");
+    assert_eq!(
+        rt.member_get(response, "КодСостояния")
+            .unwrap()
+            .as_int(),
+        Some(307)
+    );
+    let headers = rt.member_get(response, "Заголовки").unwrap();
+    let location_key = s(&mut rt, "Location");
+    let location = rt
+        .call_method(headers, "Получить", &[location_key])
+        .expect("Location header");
+    assert_eq!(
+        bsl_runtime::value_to_string(&rt.heap, location).unwrap(),
+        "http://example.invalid/next"
+    );
+    assert_eq!(captured.lock().unwrap().len(), 1);
+}

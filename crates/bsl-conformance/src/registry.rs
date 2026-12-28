@@ -1,10 +1,19 @@
+use std::sync::OnceLock;
+
 use bsl_semantics::{ContextRegistry, ParamInfo};
+
+/// Returns the cached standard BSL context registry used by the conformance
+/// pipeline (built once per process, then cloned).
+pub fn standard_registry() -> ContextRegistry {
+    static REGISTRY: OnceLock<ContextRegistry> = OnceLock::new();
+    REGISTRY.get_or_init(build_standard_registry).clone()
+}
 
 /// Builds the standard BSL context registry used by the conformance pipeline.
 ///
 /// Builtin global functions declare their parameters as by-value so the binder
 /// does not emit by-reference argument modes for variable arguments.
-pub fn standard_registry() -> ContextRegistry {
+fn build_standard_registry() -> ContextRegistry {
     let mut registry = ContextRegistry::new();
 
     for (name, aliases) in [

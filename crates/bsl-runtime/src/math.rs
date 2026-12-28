@@ -122,19 +122,26 @@ fn numeric_decimal(
 }
 
 fn decimal_to_f64(decimal: &Decimal) -> f64 {
-    decimal
-        .to_string()
-        .parse::<f64>()
-        .unwrap_or(f64::NAN)
+    let mantissa = decimal.mantissa() as f64;
+    let scale = decimal.scale();
+    if scale == 0 {
+        mantissa
+    } else {
+        mantissa / 10f64.powi(i32::from(scale))
+    }
 }
 
 /// Rounds an `f64` result to 15 significant digits using its decimal
-/// representation, then parses that text into the runtime decimal type.
+/// representation and parses the digits directly into the runtime decimal
+/// type, avoiding intermediate strings on the hot path.
 fn decimal_from_f64_15(value: f64, name: &str) -> Result<Decimal, RuntimeError> {
     if !value.is_finite() {
         return Err(domain_error(name, "результат не является конечным числом"));
     }
     let text = format!("{:.14e}", value);
+    if let Some(decimal) = parse_scientific_decimal(&text) {
+        return Ok(decimal);
+    }
     let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, ""));
     let mantissa = match mantissa.split_once('.') {
         Some((whole, fraction)) => {
@@ -153,6 +160,99 @@ fn decimal_from_f64_15(value: f64, name: &str) -> Result<Decimal, RuntimeError> 
         format!("{mantissa}e{exponent}")
     };
     Decimal::parse(&trimmed).map_err(|error| domain_error(name, error))
+}
+
+/// Parses the scientific text produced by `format!("{:.14e}")` without
+/// intermediate string allocations.
+fn parse_scientific_decimal(text: &str) -> Option<Decimal> {
+    let bytes = text.as_bytes();
+    let mut pos = 0usize;
+    let negative = match bytes.first() {
+        Some(b'-') => {
+            pos += 1;
+            true
+        }
+        Some(b'+') => {
+            pos += 1;
+            false
+        }
+        _ => false,
+    };
+    let int_start = pos;
+    let mut mantissa: i128 = 0;
+    while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+        mantissa = mantissa
+            .checked_mul(10)?
+            .checked_add(i128::from(bytes[pos] - b'0'))?;
+        pos += 1;
+    }
+    if pos == int_start {
+        return None;
+    }
+    let mut fraction_digits = 0i32;
+    if pos < bytes.len() && bytes[pos] == b'.' {
+        pos += 1;
+        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+            mantissa = mantissa
+                .checked_mul(10)?
+                .checked_add(i128::from(bytes[pos] - b'0'))?;
+            fraction_digits += 1;
+            pos += 1;
+        }
+    }
+    while fraction_digits > 0 && mantissa % 10 == 0 {
+        mantissa /= 10;
+        fraction_digits -= 1;
+    }
+    if pos >= bytes.len() || !matches!(bytes[pos], b'e' | b'E') {
+        return None;
+    }
+    pos += 1;
+    let mut exponent_negative = false;
+    match bytes.get(pos) {
+        Some(b'+') => pos += 1,
+        Some(b'-') => {
+            exponent_negative = true;
+            pos += 1;
+        }
+        _ => {}
+    }
+    let exp_start = pos;
+    let mut exponent: i32 = 0;
+    while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+        exponent = exponent
+            .checked_mul(10)?
+            .checked_add(i32::from(bytes[pos] - b'0'))?;
+        pos += 1;
+    }
+    if pos == exp_start || pos != bytes.len() {
+        return None;
+    }
+    if exponent_negative {
+        exponent = -exponent;
+    }
+    let final_scale = fraction_digits - exponent;
+    let mantissa = if negative {
+        mantissa.checked_neg()?
+    } else {
+        mantissa
+    };
+    if final_scale < 0 {
+        let extra = (-final_scale) as u32;
+        if mantissa != 0 {
+            if extra > 39 {
+                return None;
+            }
+            let factor = 10i128.checked_pow(extra)?;
+            let mantissa = mantissa.checked_mul(factor)?;
+            return Decimal::from_parts(mantissa, 0).ok();
+        }
+        return Decimal::from_parts(mantissa, 0).ok();
+    }
+    if final_scale > i32::from(MAX_SCALE) {
+        return None;
+    }
+    Decimal::from_parts(mantissa, final_scale as u8).ok()
 }
 
 fn unary<F>(

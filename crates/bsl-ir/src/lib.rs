@@ -12,5 +12,5 @@ pub use bytecode::{
 };
 pub use disasm::disassemble_module;
 pub use lower::{lower_module, lower_program, LowerResult, ProgramLowerResult};
-pub use opt::{optimize_function, optimize_module};
+pub use opt::{optimize_function, optimize_module, optimize_module_in_place};
 pub use validate::AirValidationError;

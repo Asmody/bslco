@@ -78,6 +78,30 @@ fn dce_keeps_may_throw_unused_const_and_slot_get_inside_try() {
 }
 
 #[test]
+fn dce_keeps_may_throw_unused_const_and_slot_get_outside_try() {
+    let module = optimize(
+        "Процедура П(Х)\n\
+             1e100000;\n\
+             42;\n\
+             Х;\n\
+         КонецПроцедуры",
+    );
+    let ops = all_ops(&module, "П");
+    assert!(
+        ops.iter().any(|i| matches!(i, AirInstr::Const { value: AirConst::Number(raw), .. } if raw == "1e100000")),
+        "unused may-throw const outside try must survive DCE: {ops:?}"
+    );
+    assert!(
+        !ops.iter().any(|i| matches!(i, AirInstr::Const { value: AirConst::Number(raw), .. } if raw == "42")),
+        "safe dead literal must still be removed: {ops:?}"
+    );
+    assert!(
+        ops.iter().any(|i| matches!(i, AirInstr::SlotGet { .. })),
+        "unused slot get may throw through an alias and must survive DCE: {ops:?}"
+    );
+}
+
+#[test]
 fn folds_bool_constants_and_collapses_constant_branches() {
     let module = optimize(
         "Функция Ф()\n\

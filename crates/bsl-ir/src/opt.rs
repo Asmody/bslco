@@ -6,25 +6,31 @@ use crate::air::*;
 
 pub fn optimize_module(module: &AirModule) -> AirModule {
     let mut optimized = module.clone();
-    for function in &mut optimized.functions {
+    optimize_module_in_place(&mut optimized);
+    optimized
+}
+
+/// Optimizes every function of `module` in place, avoiding a full module
+/// clone in the compile pipeline.
+pub fn optimize_module_in_place(module: &mut AirModule) {
+    for function in &mut module.functions {
         optimize_function(function);
     }
-    optimized
 }
 
 pub fn optimize_function(function: &mut AirFunction) {
     for _ in 0..8 {
-        let before = function.clone();
-        fold_constants_and_branches(function);
-        eliminate_dead_pure_ops(function);
-        remove_unreachable_blocks(function);
-        if *function == before {
+        let mut changed = fold_constants_and_branches(function);
+        changed |= eliminate_dead_pure_ops(function);
+        changed |= remove_unreachable_blocks(function);
+        if !changed {
             break;
         }
     }
 }
 
-fn fold_constants_and_branches(function: &mut AirFunction) {
+fn fold_constants_and_branches(function: &mut AirFunction) -> bool {
+    let mut changed = false;
     for block in &mut function.blocks {
         let mut constants: HashMap<ValueId, AirConst> = HashMap::new();
         for op in &mut block.ops {
@@ -35,10 +41,28 @@ fn fold_constants_and_branches(function: &mut AirFunction) {
                 }
                 AirInstr::ToBool { dest, value } => match constants.get(value) {
                     Some(AirConst::Bool(b)) => Some((*dest, AirConst::Bool(*b))),
+                    Some(AirConst::Number(raw)) => parse_int_const(raw)
+                        .map(|value| (*dest, AirConst::Bool(value != 0))),
                     _ => None,
                 },
-                AirInstr::Unary { dest, op: UnaryOp::Not, operand } => match constants.get(operand) {
-                    Some(AirConst::Bool(b)) => Some((*dest, AirConst::Bool(!*b))),
+                AirInstr::Unary { dest, op, operand } => match (op, constants.get(operand)) {
+                    (UnaryOp::Not, Some(AirConst::Bool(b))) => {
+                        Some((*dest, AirConst::Bool(!*b)))
+                    }
+                    (UnaryOp::Not, Some(AirConst::Number(raw))) => {
+                        parse_int_const(raw).map(|value| (*dest, AirConst::Bool(value == 0)))
+                    }
+                    (UnaryOp::Plus, Some(constant @ AirConst::Number(raw))) => {
+                        parse_int_const(raw).map(|_| (*dest, constant.clone()))
+                    }
+                    (UnaryOp::Minus, Some(AirConst::Number(raw))) => {
+                        parse_int_const(raw).and_then(|value| {
+                            // i64::MIN negation produces a Decimal at runtime.
+                            value
+                                .checked_neg()
+                                .map(|negated| (*dest, AirConst::Number(negated.to_string())))
+                        })
+                    }
                     _ => None,
                 },
                 AirInstr::Binary { dest, op, left, right } => {
@@ -58,6 +82,7 @@ fn fold_constants_and_branches(function: &mut AirFunction) {
                 };
                 op.unwind = None;
                 constants.insert(dest, value);
+                changed = true;
             }
         }
         let folded_terminator = match &block.terminator {
@@ -75,8 +100,10 @@ fn fold_constants_and_branches(function: &mut AirFunction) {
         };
         if let Some(terminator) = folded_terminator {
             block.terminator = terminator;
+            changed = true;
         }
     }
+    changed
 }
 
 fn simple_string_literal_inner(raw: &str) -> Option<&str> {
@@ -87,7 +114,53 @@ fn simple_string_literal_inner(raw: &str) -> Option<&str> {
     Some(inner)
 }
 
+fn parse_int_const(raw: &str) -> Option<i64> {
+    let text = raw.trim();
+    if text.contains('.') || text.contains('e') || text.contains('E') {
+        return None;
+    }
+    text.parse::<i64>().ok()
+}
+
 fn fold_binary(op: BinaryOp, left: &AirConst, right: &AirConst) -> Option<AirConst> {
+    if let (AirConst::Number(a), AirConst::Number(b)) = (left, right) {
+        let a = parse_int_const(a)?;
+        let b = parse_int_const(b)?;
+        let folded = match op {
+            BinaryOp::Add => a.checked_add(b).map(|value| AirConst::Number(value.to_string())),
+            BinaryOp::Sub => a.checked_sub(b).map(|value| AirConst::Number(value.to_string())),
+            BinaryOp::Mul => a.checked_mul(b).map(|value| AirConst::Number(value.to_string())),
+            BinaryOp::Div => {
+                if b == 0 {
+                    None
+                } else if a.checked_rem(b) == Some(0) {
+                    a.checked_div(b).map(|value| AirConst::Number(value.to_string()))
+                } else {
+                    // Exact integer division only; non-exact results are Decimal.
+                    None
+                }
+            }
+            BinaryOp::Mod => {
+                if b == 0 {
+                    None
+                } else {
+                    Some(AirConst::Number(
+                        a.checked_rem(b).unwrap_or(0).to_string(),
+                    ))
+                }
+            }
+            BinaryOp::Eq => Some(AirConst::Bool(a == b)),
+            BinaryOp::NotEq => Some(AirConst::Bool(a != b)),
+            BinaryOp::Lt => Some(AirConst::Bool(a < b)),
+            BinaryOp::Le => Some(AirConst::Bool(a <= b)),
+            BinaryOp::Gt => Some(AirConst::Bool(a > b)),
+            BinaryOp::Ge => Some(AirConst::Bool(a >= b)),
+            _ => None,
+        };
+        if folded.is_some() {
+            return folded;
+        }
+    }
     match (op, left, right) {
         (BinaryOp::Add, AirConst::String(a), AirConst::String(b)) => {
             let left = simple_string_literal_inner(a)?;
@@ -230,21 +303,26 @@ fn instr_uses(instr: &AirInstr, used: &mut HashSet<ValueId>) {
     }
 }
 
-fn eliminate_dead_pure_ops(function: &mut AirFunction) {
+fn eliminate_dead_pure_ops(function: &mut AirFunction) -> bool {
+    let mut any_changed = false;
     loop {
         let used = collect_used_values(function);
         let mut changed = false;
         for block in &mut function.blocks {
             let before = block.ops.len();
             block.ops.retain(|op| {
-                // Unused pure ops with an unwind target are may-throw
-                // instructions (literal decoding, aliased slot access), so
-                // dropping them would remove an observable exception.
-                if op.unwind.is_some() {
-                    return true;
-                }
                 match instr_dest_if_pure(&op.instr) {
-                    Some(dest) if !used.contains(&dest) => false,
+                    Some(dest) if !used.contains(&dest) => {
+                        // Dropping an unused may-throw instruction would remove
+                        // an observable exception, whether or not it is inside
+                        // a `Попытка` block (`unwind` is `None` outside try, so
+                        // it cannot be used as the throwability predicate).
+                        match &op.instr {
+                            AirInstr::SlotGet { .. } => true,
+                            AirInstr::Const { value, .. } => const_may_throw(value),
+                            _ => false,
+                        }
+                    }
                     _ => true,
                 }
             });
@@ -252,16 +330,218 @@ fn eliminate_dead_pure_ops(function: &mut AirFunction) {
                 changed = true;
             }
         }
-        if !changed {
+        if changed {
+            any_changed = true;
+        } else {
             break;
         }
     }
+    any_changed
 }
 
-fn remove_unreachable_blocks(function: &mut AirFunction) {
+/// Returns true when decoding the constant at runtime can raise a BSL
+/// exception (invalid number/date literal). The checks mirror
+/// `parse_number_literal` / `Decimal::parse` / `parse_date_literal` in
+/// `bsl-runtime` without allocating.
+fn const_may_throw(value: &AirConst) -> bool {
+    match value {
+        AirConst::Number(raw) => !number_literal_is_valid(raw),
+        AirConst::Date(raw) => !date_literal_is_valid(raw),
+        AirConst::String(_) => false,
+        AirConst::Undefined
+        | AirConst::Null
+        | AirConst::Bool(_)
+        | AirConst::Omitted => false,
+    }
+}
+
+fn number_literal_is_valid(raw: &str) -> bool {
+    let text = raw.trim();
+    let plain_integer = !text.contains('.') && !text.contains('e') && !text.contains('E');
+    if plain_integer && text.parse::<i64>().is_ok() {
+        return true;
+    }
+    decimal_parse_is_valid(text)
+}
+
+fn decimal_parse_is_valid(text: &str) -> bool {
+    const MAX_SCALE: i128 = 28;
+    let bytes = text.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    let mut pos = 0usize;
+    let mut negative = false;
+    match bytes[0] {
+        b'+' => pos += 1,
+        b'-' => {
+            negative = true;
+            pos += 1;
+        }
+        _ => {}
+    }
+    let int_start = pos;
+    let mut mantissa: i128 = 0;
+    while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+        let digit = i128::from(bytes[pos] - b'0');
+        let Some(next) = mantissa
+            .checked_mul(10)
+            .and_then(|value| value.checked_add(digit))
+        else {
+            return false;
+        };
+        mantissa = next;
+        pos += 1;
+    }
+    if pos == int_start {
+        return false;
+    }
+    let mut scale: i128 = 0;
+    if pos < bytes.len() && bytes[pos] == b'.' {
+        pos += 1;
+        let frac_start = pos;
+        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+            if scale == MAX_SCALE {
+                return false;
+            }
+            let digit = i128::from(bytes[pos] - b'0');
+            let Some(next) = mantissa
+                .checked_mul(10)
+                .and_then(|value| value.checked_add(digit))
+            else {
+                return false;
+            };
+            mantissa = next;
+            pos += 1;
+            scale += 1;
+        }
+        if pos == frac_start {
+            return false;
+        }
+    }
+    if pos < bytes.len() && matches!(bytes[pos], b'e' | b'E') {
+        pos += 1;
+        let mut exponent_negative = false;
+        match bytes.get(pos) {
+            Some(b'+') => pos += 1,
+            Some(b'-') => {
+                exponent_negative = true;
+                pos += 1;
+            }
+            _ => {}
+        }
+        let exp_start = pos;
+        let mut exponent: i64 = 0;
+        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+            let digit = i64::from(bytes[pos] - b'0');
+            let Some(next) = exponent
+                .checked_mul(10)
+                .and_then(|value| value.checked_add(digit))
+            else {
+                return false;
+            };
+            exponent = next;
+            pos += 1;
+        }
+        if pos == exp_start {
+            return false;
+        }
+        let signed_exponent = if exponent_negative { -exponent } else { exponent };
+        let final_scale = scale - i128::from(signed_exponent);
+        if final_scale < 0 {
+            let extra = (-final_scale) as u128;
+            if mantissa != 0 {
+                if extra > 39 {
+                    return false;
+                }
+                let Some(factor) = pow10_checked(extra as u32) else {
+                    return false;
+                };
+                let Some(next) = mantissa.checked_mul(factor) else {
+                    return false;
+                };
+                mantissa = next;
+            }
+        } else if final_scale > MAX_SCALE {
+            return false;
+        }
+    }
+    if pos != bytes.len() {
+        return false;
+    }
+    if negative && mantissa.checked_neg().is_none() {
+        return false;
+    }
+    true
+}
+
+fn pow10_checked(exp: u32) -> Option<i128> {
+    let mut value: i128 = 1;
+    for _ in 0..exp {
+        value = value.checked_mul(10)?;
+    }
+    Some(value)
+}
+
+fn date_literal_is_valid(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let inner = if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    let digits: Vec<u8> = inner
+        .bytes()
+        .filter(|byte| byte.is_ascii_digit())
+        .map(|byte| byte - b'0')
+        .collect();
+    if !matches!(digits.len(), 8 | 12 | 14) {
+        return false;
+    }
+    if digits.iter().all(|&digit| digit == 0) {
+        return true;
+    }
+    let number = |start: usize, end: usize| -> i64 {
+        digits[start..end]
+            .iter()
+            .fold(0i64, |value, &digit| value * 10 + i64::from(digit))
+    };
+    let year = number(0, 4);
+    let month = number(4, 6);
+    let day = number(6, 8);
+    let (hour, minute, second) = match digits.len() {
+        8 => (0, 0, 0),
+        12 => (number(8, 10), number(10, 12), 0),
+        _ => (number(8, 10), number(10, 12), number(12, 14)),
+    };
+    year != 0
+        && (1..=12).contains(&month)
+        && day >= 1
+        && day <= days_in_month(year, month)
+        && (0..=23).contains(&hour)
+        && (0..=59).contains(&minute)
+        && (0..=59).contains(&second)
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn remove_unreachable_blocks(function: &mut AirFunction) -> bool {
     let count = function.blocks.len();
     if count == 0 || function.entry as usize >= count {
-        return;
+        return false;
     }
     let mut reachable = HashSet::new();
     let mut stack = vec![function.entry];
@@ -299,7 +579,7 @@ fn remove_unreachable_blocks(function: &mut AirFunction) {
         }
     }
     if new_blocks.len() == count {
-        return;
+        return false;
     }
 
     let fallback = function.entry;
@@ -326,4 +606,5 @@ fn remove_unreachable_blocks(function: &mut AirFunction) {
     }
     function.entry = mapping.get(&function.entry).copied().unwrap_or(fallback);
     function.blocks = new_blocks;
+    true
 }

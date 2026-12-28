@@ -246,14 +246,6 @@ fn assert_status_helper(ir: &str, helper: &str, unwind_target: &str) {
                 Some(format!("{cont_name}:").as_str()),
                 "expected continuation label after @{helper}"
             );
-            assert!(
-                lines
-                    .get(index + 3)
-                    .copied()
-                    .unwrap_or("")
-                    .contains("call void @bsl_safepoint(ptr %rt)"),
-                "continuation after @{helper} must start with a safepoint"
-            );
         }
     }
     assert!(found, "missing helper @{helper} in:\n{ir}");
@@ -464,7 +456,7 @@ fn advanced_ops_emit_expected_helpers_strings_and_status_routing() {
         .expect("resolved New line");
     assert!(
         array_new.contains(&format!(
-            "(ptr %rt, ptr {array_type}, i32 {}, ptr %bsl.args.0, i32 2, ptr ",
+            "(ptr %rt, ptr {array_type}, i32 {}, ptr %bsl.args, i32 2, ptr ",
             "Массив".len()
         )),
         "{array_new}"
@@ -481,11 +473,7 @@ fn advanced_ops_emit_expected_helpers_strings_and_status_routing() {
         "{structure_new}"
     );
     assert!(
-        function.contains("%bsl.args.0 = alloca [2 x %bsl.Value], align 8"),
-        "{function}"
-    );
-    assert!(
-        function.contains("%bsl.args.1 = alloca [2 x %bsl.Value], align 8"),
+        function.contains("%bsl.args = alloca [2 x %bsl.Value], align 8"),
         "{function}"
     );
     assert!(
@@ -517,7 +505,7 @@ fn advanced_ops_emit_expected_helpers_strings_and_status_routing() {
     assert_eq!(dynamic_lines.len(), 2, "{dynamic_lines:?}");
     let with_args = dynamic_lines
         .iter()
-        .find(|line| line.contains("ptr %bsl.args.1"))
+        .find(|line| line.contains("ptr %bsl.args, i32 2"))
         .expect("dynamic call with args");
     assert!(
         with_args.contains(&format!("call i32 @bsl_call_dynamic(ptr %rt, ptr %slotp"),)

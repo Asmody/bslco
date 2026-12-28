@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use bsl_ir::{
-    encode_module, lower_program, optimize_module, AirModule, AirValidationError,
+    encode_module, lower_program, optimize_module_in_place, AirModule, AirValidationError,
     BytecodeValidationError,
 };
 use bsl_semantics::{bind_graph, LinkedProgram, ModuleId, ModuleLoader};
@@ -113,11 +113,10 @@ fn compile_file_to_air(path: &Path) -> Result<LinkedAirProgram, CompileError> {
         )));
     }
 
-    let modules = lowered
-        .modules
-        .iter()
-        .map(optimize_module)
-        .collect::<Vec<_>>();
+    let mut modules = lowered.modules;
+    for module in &mut modules {
+        optimize_module_in_place(module);
+    }
     Ok(LinkedAirProgram {
         linked,
         modules,

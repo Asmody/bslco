@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::decimal::Decimal;
 use crate::error::RuntimeError;
@@ -30,17 +32,14 @@ struct DateParts {
 
 impl DateParts {
     fn from_ticks(ticks: i64) -> DateParts {
-        let seconds = ticks.div_euclid(crate::datetime::TICKS_PER_SECOND);
-        let days = seconds.div_euclid(86_400);
-        let seconds_of_day = seconds.rem_euclid(86_400);
-        let (year, month, day) = ops::civil_from_days(days);
+        let parts = crate::datetime::ticks_to_parts(ticks);
         DateParts {
-            year,
-            month,
-            day,
-            hour: seconds_of_day / 3_600,
-            minute: (seconds_of_day % 3_600) / 60,
-            second: seconds_of_day % 60,
+            year: parts.year,
+            month: parts.month,
+            day: parts.day,
+            hour: parts.hour,
+            minute: parts.minute,
+            second: parts.second,
         }
     }
 
@@ -65,15 +64,39 @@ pub(crate) fn format_value(
         ValueTag::Str => return Ok(value),
         ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => String::new(),
         ValueTag::Bool => format_bool(value.as_bool().unwrap_or(false), format),
-        ValueTag::Int => format_number(&Decimal::from_i64(value.as_int().unwrap_or(0)), format),
+        ValueTag::Int => format_number(&Decimal::from_i64(value.as_int().unwrap_or(0)), format)?,
         ValueTag::Decimal => {
             let decimal = ops::decimal_from_value(&runtime.heap, value)?;
-            format_number(&decimal, format)
+            format_number(&decimal, format)?
         }
         ValueTag::Date | ValueTag::EmptyDate => format_date_value(value, format),
         _ => ops::value_to_string(&runtime.heap, value)?,
     };
     Ok(runtime.alloc_string(&text))
+}
+
+type ParsedFormat = Rc<HashMap<String, Directive>>;
+
+thread_local! {
+    static FORMAT_CACHE: RefCell<HashMap<String, ParsedFormat>> = RefCell::new(HashMap::new());
+}
+
+const FORMAT_CACHE_LIMIT: usize = 256;
+
+fn parsed_format(format: &str) -> ParsedFormat {
+    let cached = FORMAT_CACHE.with(|cache| cache.borrow().get(format).cloned());
+    if let Some(cached) = cached {
+        return cached;
+    }
+    let parsed: ParsedFormat = Rc::new(parse_format(format));
+    FORMAT_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= FORMAT_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(format.to_string(), parsed.clone());
+    });
+    parsed
 }
 
 fn parse_format(format: &str) -> HashMap<String, Directive> {
@@ -194,7 +217,7 @@ fn parse_directive_i64(directive: &Directive) -> Option<i64> {
 }
 
 fn format_bool(value: bool, format: &str) -> String {
-    let directives = parse_format(format);
+    let directives = parsed_format(format);
     let key = if value { "би" } else { "бл" };
     if let Some(text) = directives.get(key).and_then(|dir| dir.value.as_deref()) {
         return text.to_string();
@@ -212,22 +235,43 @@ enum ZeroPresentation {
     Literal(String),
 }
 
-fn format_number(value: &Decimal, format: &str) -> String {
-    let directives = parse_format(format);
-    let locale = locale_from(&directives);
+const MAX_FORMAT_DIGITS: usize = 1024;
+
+fn format_number(value: &Decimal, format: &str) -> Result<String, RuntimeError> {
+    let directives = parsed_format(format);
+    let directives = directives.as_ref();
+    let locale = locale_from(directives);
 
     let width_directive = directives.get("чц");
     let explicit_width = width_directive.is_some();
-    let width = width_directive
+    let width = match width_directive
         .and_then(parse_directive_i64)
         .filter(|&width| width > 0)
-        .map(|width| usize::try_from(width).unwrap_or(usize::MAX));
+    {
+        Some(width) => {
+            let width = usize::try_from(width).map_err(|_| invalid_format_digits())?;
+            if width > MAX_FORMAT_DIGITS {
+                return Err(invalid_format_digits());
+            }
+            Some(width)
+        }
+        None => None,
+    };
 
-    let requested_fraction = directives
+    let requested_fraction = match directives
         .get("чдц")
         .and_then(parse_directive_i64)
         .filter(|&fraction| fraction >= 0)
-        .map(|fraction| usize::try_from(fraction).unwrap_or(usize::MAX));
+    {
+        Some(fraction) => {
+            let fraction = usize::try_from(fraction).map_err(|_| invalid_format_digits())?;
+            if fraction > MAX_FORMAT_DIGITS {
+                return Err(invalid_format_digits());
+            }
+            Some(fraction)
+        }
+        None => None,
+    };
 
     let (int_digits, frac_digits) = decimal_digits(value);
     let natural_fraction = frac_digits.len();
@@ -254,8 +298,8 @@ fn format_number(value: &Decimal, format: &str) -> String {
 
     if is_zero {
         match &zero_presentation {
-            Some(ZeroPresentation::Literal(text)) => return text.clone(),
-            None if explicit_width => return String::new(),
+            Some(ZeroPresentation::Literal(text)) => return Ok(text.clone()),
+            None if explicit_width => return Ok(String::new()),
             Some(ZeroPresentation::DefaultNumeric) | None => {}
         }
     }
@@ -338,7 +382,13 @@ fn format_number(value: &Decimal, format: &str) -> String {
     if negative {
         rendered = apply_negative(rendered, negative_mode);
     }
-    rendered
+    Ok(rendered)
+}
+
+fn invalid_format_digits() -> RuntimeError {
+    RuntimeError::InvalidOperand(format!(
+        "разрядность формата превышает допустимый предел ({MAX_FORMAT_DIGITS})"
+    ))
 }
 
 fn locale_group_separator(locale: Locale) -> &'static str {
@@ -498,7 +548,7 @@ fn apply_negative(text: String, mode: i64) -> String {
 }
 
 fn format_date_value(value: Value, format: &str) -> String {
-    let directives = parse_format(format);
+    let directives = parsed_format(format);
     let parts = date_parts(value);
     let Some(parts) = parts else {
         if let Some(directive) = directives.get("дп") {

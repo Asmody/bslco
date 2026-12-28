@@ -69,8 +69,7 @@ entry:
   %slots = alloca [11 x %bsl.Value], align 8
   %bsl.retval = alloca %bsl.Value, align 8
   %bsl.scratch = alloca %bsl.Value, align 8
-  %bsl.args.0 = alloca [2 x %bsl.Value], align 8
-  %bsl.args.1 = alloca [2 x %bsl.Value], align 8
+  %bsl.args = alloca [2 x %bsl.Value], align 8
   %slotp.0 = getelementptr inbounds %bsl.Value, ptr %slots, i64 0
   store %bsl.Value { i8 0, [7 x i8] zeroinitializer, i64 0 }, ptr %slotp.0, align 8
   %slotp.1 = getelementptr inbounds %bsl.Value, ptr %slots, i64 1
@@ -100,111 +99,99 @@ bsl.bind.too_many:
   %st.11 = call i32 @bsl_raise_message(ptr %rt, ptr @bsl.str.m0.0, i32 69)
   switch i32 %st.11, label %bsl.exit.internal [ i32 1, label %bsl.exit.bsl ]
 air.b0:
-  call void @bsl_safepoint(ptr %rt)
   %slotp.12 = getelementptr inbounds %bsl.Value, ptr %slots, i64 0
   store %bsl.Value { i8 0, [7 x i8] zeroinitializer, i64 0 }, ptr %slotp.12, align 8
   %slotp.13 = getelementptr inbounds %bsl.Value, ptr %slots, i64 1
-  %st.14 = call i32 @bsl_const_number(ptr %rt, ptr @bsl.str.m0.1, i32 1, ptr %slotp.13)
-  switch i32 %st.14, label %bsl.exit.internal [ i32 0, label %air.cont.0 i32 1, label %bsl.exit.bsl ]
+  store %bsl.Value { i8 3, [7 x i8] zeroinitializer, i64 1 }, ptr %slotp.13, align 8
+  %slotp.14 = getelementptr inbounds %bsl.Value, ptr %slots, i64 2
+  %slotp.15 = getelementptr inbounds %bsl.Value, ptr %slots, i64 0
+  %st.16 = call i32 @bsl_member_get(ptr %rt, ptr %slotp.15, ptr @bsl.str.m0.2, i32 8, ptr %slotp.14)
+  switch i32 %st.16, label %bsl.exit.internal [ i32 0, label %air.cont.0 i32 1, label %bsl.exit.bsl ]
 air.cont.0:
-  call void @bsl_safepoint(ptr %rt)
-  %slotp.15 = getelementptr inbounds %bsl.Value, ptr %slots, i64 2
-  %slotp.16 = getelementptr inbounds %bsl.Value, ptr %slots, i64 0
-  %st.17 = call i32 @bsl_member_get(ptr %rt, ptr %slotp.16, ptr @bsl.str.m0.2, i32 8, ptr %slotp.15)
-  switch i32 %st.17, label %bsl.exit.internal [ i32 0, label %air.cont.1 i32 1, label %bsl.exit.bsl ]
+  %slotp.17 = getelementptr inbounds %bsl.Value, ptr %slots, i64 0
+  %slotp.18 = getelementptr inbounds %bsl.Value, ptr %slots, i64 1
+  %st.19 = call i32 @bsl_member_set(ptr %rt, ptr %slotp.17, ptr @bsl.str.m0.2, i32 8, ptr %slotp.18)
+  switch i32 %st.19, label %bsl.exit.internal [ i32 0, label %air.cont.1 i32 1, label %bsl.exit.bsl ]
 air.cont.1:
-  call void @bsl_safepoint(ptr %rt)
-  %slotp.18 = getelementptr inbounds %bsl.Value, ptr %slots, i64 0
-  %slotp.19 = getelementptr inbounds %bsl.Value, ptr %slots, i64 1
-  %st.20 = call i32 @bsl_member_set(ptr %rt, ptr %slotp.18, ptr @bsl.str.m0.2, i32 8, ptr %slotp.19)
-  switch i32 %st.20, label %bsl.exit.internal [ i32 0, label %air.cont.2 i32 1, label %bsl.exit.bsl ]
+  %slotp.20 = getelementptr inbounds %bsl.Value, ptr %slots, i64 3
+  %slotp.21 = getelementptr inbounds %bsl.Value, ptr %slots, i64 0
+  %slotp.22 = getelementptr inbounds %bsl.Value, ptr %slots, i64 1
+  %st.23 = call i32 @bsl_index_get(ptr %rt, ptr %slotp.21, ptr %slotp.22, ptr %slotp.20)
+  switch i32 %st.23, label %bsl.exit.internal [ i32 0, label %air.cont.2 i32 1, label %bsl.exit.bsl ]
 air.cont.2:
-  call void @bsl_safepoint(ptr %rt)
-  %slotp.21 = getelementptr inbounds %bsl.Value, ptr %slots, i64 3
-  %slotp.22 = getelementptr inbounds %bsl.Value, ptr %slots, i64 0
-  %slotp.23 = getelementptr inbounds %bsl.Value, ptr %slots, i64 1
-  %st.24 = call i32 @bsl_index_get(ptr %rt, ptr %slotp.22, ptr %slotp.23, ptr %slotp.21)
-  switch i32 %st.24, label %bsl.exit.internal [ i32 0, label %air.cont.3 i32 1, label %bsl.exit.bsl ]
+  %slotp.24 = getelementptr inbounds %bsl.Value, ptr %slots, i64 0
+  %slotp.25 = getelementptr inbounds %bsl.Value, ptr %slots, i64 1
+  %slotp.26 = getelementptr inbounds %bsl.Value, ptr %slots, i64 3
+  %st.27 = call i32 @bsl_index_set(ptr %rt, ptr %slotp.24, ptr %slotp.25, ptr %slotp.26)
+  switch i32 %st.27, label %bsl.exit.internal [ i32 0, label %air.cont.3 i32 1, label %bsl.exit.bsl ]
 air.cont.3:
-  call void @bsl_safepoint(ptr %rt)
-  %slotp.25 = getelementptr inbounds %bsl.Value, ptr %slots, i64 0
-  %slotp.26 = getelementptr inbounds %bsl.Value, ptr %slots, i64 1
-  %slotp.27 = getelementptr inbounds %bsl.Value, ptr %slots, i64 3
-  %st.28 = call i32 @bsl_index_set(ptr %rt, ptr %slotp.25, ptr %slotp.26, ptr %slotp.27)
-  switch i32 %st.28, label %bsl.exit.internal [ i32 0, label %air.cont.4 i32 1, label %bsl.exit.bsl ]
+  %slotp.28 = getelementptr inbounds %bsl.Value, ptr %slots, i64 4
+  %st.29 = call i32 @bsl_global_property(ptr %rt, ptr @bsl.str.m0.3, i32 16, ptr %slotp.28)
+  switch i32 %st.29, label %bsl.exit.internal [ i32 0, label %air.cont.4 i32 1, label %bsl.exit.bsl ]
 air.cont.4:
-  call void @bsl_safepoint(ptr %rt)
-  %slotp.29 = getelementptr inbounds %bsl.Value, ptr %slots, i64 4
-  %st.30 = call i32 @bsl_global_property(ptr %rt, ptr @bsl.str.m0.3, i32 16, ptr %slotp.29)
-  switch i32 %st.30, label %bsl.exit.internal [ i32 0, label %air.cont.5 i32 1, label %bsl.exit.bsl ]
+  %slotp.30 = getelementptr inbounds %bsl.Value, ptr %slots, i64 0
+  %argval.31 = load %bsl.Value, ptr %slotp.30, align 8
+  %argp.32 = getelementptr inbounds %bsl.Value, ptr %bsl.args, i64 0
+  store %bsl.Value %argval.31, ptr %argp.32, align 8
+  %slotp.33 = getelementptr inbounds %bsl.Value, ptr %slots, i64 1
+  %argval.34 = load %bsl.Value, ptr %slotp.33, align 8
+  %argp.35 = getelementptr inbounds %bsl.Value, ptr %bsl.args, i64 1
+  store %bsl.Value %argval.34, ptr %argp.35, align 8
+  %slotp.36 = getelementptr inbounds %bsl.Value, ptr %slots, i64 5
+  %st.37 = call i32 @bsl_new(ptr %rt, ptr @bsl.str.m0.4, i32 12, ptr %bsl.args, i32 2, ptr %slotp.36)
+  switch i32 %st.37, label %bsl.exit.internal [ i32 0, label %air.cont.5 i32 1, label %bsl.exit.bsl ]
 air.cont.5:
   call void @bsl_safepoint(ptr %rt)
-  %slotp.31 = getelementptr inbounds %bsl.Value, ptr %slots, i64 0
-  %argval.32 = load %bsl.Value, ptr %slotp.31, align 8
-  %argp.33 = getelementptr inbounds %bsl.Value, ptr %bsl.args.0, i64 0
-  store %bsl.Value %argval.32, ptr %argp.33, align 8
-  %slotp.34 = getelementptr inbounds %bsl.Value, ptr %slots, i64 1
-  %argval.35 = load %bsl.Value, ptr %slotp.34, align 8
-  %argp.36 = getelementptr inbounds %bsl.Value, ptr %bsl.args.0, i64 1
-  store %bsl.Value %argval.35, ptr %argp.36, align 8
-  %slotp.37 = getelementptr inbounds %bsl.Value, ptr %slots, i64 5
-  %st.38 = call i32 @bsl_new(ptr %rt, ptr @bsl.str.m0.4, i32 12, ptr %bsl.args.0, i32 2, ptr %slotp.37)
-  switch i32 %st.38, label %bsl.exit.internal [ i32 0, label %air.cont.6 i32 1, label %bsl.exit.bsl ]
+  %slotp.38 = getelementptr inbounds %bsl.Value, ptr %slots, i64 6
+  %st.39 = call i32 @bsl_new(ptr %rt, ptr @bsl.str.m0.5, i32 18, ptr null, i32 0, ptr %slotp.38)
+  switch i32 %st.39, label %bsl.exit.internal [ i32 0, label %air.cont.6 i32 1, label %bsl.exit.bsl ]
 air.cont.6:
   call void @bsl_safepoint(ptr %rt)
-  %slotp.39 = getelementptr inbounds %bsl.Value, ptr %slots, i64 6
-  %st.40 = call i32 @bsl_new(ptr %rt, ptr @bsl.str.m0.5, i32 18, ptr null, i32 0, ptr %slotp.39)
-  switch i32 %st.40, label %bsl.exit.internal [ i32 0, label %air.cont.7 i32 1, label %bsl.exit.bsl ]
+  %slotp.40 = getelementptr inbounds %bsl.Value, ptr %slots, i64 7
+  %slotp.41 = getelementptr inbounds %bsl.Value, ptr %slots, i64 5
+  %st.42 = call i32 @bsl_iterator_create(ptr %rt, ptr %slotp.41, ptr %slotp.40)
+  switch i32 %st.42, label %bsl.exit.internal [ i32 0, label %air.cont.7 i32 1, label %bsl.exit.bsl ]
 air.cont.7:
-  call void @bsl_safepoint(ptr %rt)
-  %slotp.41 = getelementptr inbounds %bsl.Value, ptr %slots, i64 7
-  %slotp.42 = getelementptr inbounds %bsl.Value, ptr %slots, i64 5
-  %st.43 = call i32 @bsl_iterator_create(ptr %rt, ptr %slotp.42, ptr %slotp.41)
-  switch i32 %st.43, label %bsl.exit.internal [ i32 0, label %air.cont.8 i32 1, label %bsl.exit.bsl ]
+  %slotp.43 = getelementptr inbounds %bsl.Value, ptr %slots, i64 8
+  %slotp.44 = getelementptr inbounds %bsl.Value, ptr %slots, i64 9
+  %slotp.45 = getelementptr inbounds %bsl.Value, ptr %slots, i64 7
+  %st.46 = call i32 @bsl_iterator_next(ptr %rt, ptr %slotp.45, ptr %slotp.43, ptr %slotp.44)
+  switch i32 %st.46, label %bsl.exit.internal [ i32 0, label %air.cont.8 i32 1, label %bsl.exit.bsl ]
 air.cont.8:
-  call void @bsl_safepoint(ptr %rt)
-  %slotp.44 = getelementptr inbounds %bsl.Value, ptr %slots, i64 8
-  %slotp.45 = getelementptr inbounds %bsl.Value, ptr %slots, i64 9
-  %slotp.46 = getelementptr inbounds %bsl.Value, ptr %slots, i64 7
-  %st.47 = call i32 @bsl_iterator_next(ptr %rt, ptr %slotp.46, ptr %slotp.44, ptr %slotp.45)
-  switch i32 %st.47, label %bsl.exit.internal [ i32 0, label %air.cont.9 i32 1, label %bsl.exit.bsl ]
+  %slotp.47 = getelementptr inbounds %bsl.Value, ptr %slots, i64 7
+  %st.48 = call i32 @bsl_iterator_close(ptr %rt, ptr %slotp.47)
+  switch i32 %st.48, label %bsl.exit.internal [ i32 0, label %air.cont.9 i32 1, label %bsl.exit.bsl ]
 air.cont.9:
-  call void @bsl_safepoint(ptr %rt)
-  %slotp.48 = getelementptr inbounds %bsl.Value, ptr %slots, i64 7
-  %st.49 = call i32 @bsl_iterator_close(ptr %rt, ptr %slotp.48)
-  switch i32 %st.49, label %bsl.exit.internal [ i32 0, label %air.cont.10 i32 1, label %bsl.exit.bsl ]
+  %slotp.49 = getelementptr inbounds %bsl.Value, ptr %slots, i64 0
+  %slotp.50 = getelementptr inbounds %bsl.Value, ptr %slots, i64 1
+  %argval.51 = load %bsl.Value, ptr %slotp.50, align 8
+  %argp.52 = getelementptr inbounds %bsl.Value, ptr %bsl.args, i64 0
+  store %bsl.Value %argval.51, ptr %argp.52, align 8
+  %slotp.53 = getelementptr inbounds %bsl.Value, ptr %slots, i64 3
+  %argval.54 = load %bsl.Value, ptr %slotp.53, align 8
+  %argp.55 = getelementptr inbounds %bsl.Value, ptr %bsl.args, i64 1
+  store %bsl.Value %argval.54, ptr %argp.55, align 8
+  %slotp.56 = getelementptr inbounds %bsl.Value, ptr %slots, i64 10
+  %st.57 = call i32 @bsl_call_dynamic(ptr %rt, ptr %slotp.49, ptr %bsl.args, i32 2, ptr %slotp.56)
+  switch i32 %st.57, label %bsl.exit.internal [ i32 0, label %air.cont.10 i32 1, label %bsl.exit.bsl ]
 air.cont.10:
   call void @bsl_safepoint(ptr %rt)
-  %slotp.50 = getelementptr inbounds %bsl.Value, ptr %slots, i64 0
-  %slotp.51 = getelementptr inbounds %bsl.Value, ptr %slots, i64 1
-  %argval.52 = load %bsl.Value, ptr %slotp.51, align 8
-  %argp.53 = getelementptr inbounds %bsl.Value, ptr %bsl.args.1, i64 0
-  store %bsl.Value %argval.52, ptr %argp.53, align 8
-  %slotp.54 = getelementptr inbounds %bsl.Value, ptr %slots, i64 3
-  %argval.55 = load %bsl.Value, ptr %slotp.54, align 8
-  %argp.56 = getelementptr inbounds %bsl.Value, ptr %bsl.args.1, i64 1
-  store %bsl.Value %argval.55, ptr %argp.56, align 8
-  %slotp.57 = getelementptr inbounds %bsl.Value, ptr %slots, i64 10
-  %st.58 = call i32 @bsl_call_dynamic(ptr %rt, ptr %slotp.50, ptr %bsl.args.1, i32 2, ptr %slotp.57)
-  switch i32 %st.58, label %bsl.exit.internal [ i32 0, label %air.cont.11 i32 1, label %bsl.exit.bsl ]
+  %slotp.58 = getelementptr inbounds %bsl.Value, ptr %slots, i64 1
+  %st.59 = call i32 @bsl_call_dynamic(ptr %rt, ptr %slotp.58, ptr null, i32 0, ptr %bsl.scratch)
+  switch i32 %st.59, label %bsl.exit.internal [ i32 0, label %air.cont.11 i32 1, label %bsl.exit.bsl ]
 air.cont.11:
   call void @bsl_safepoint(ptr %rt)
-  %slotp.59 = getelementptr inbounds %bsl.Value, ptr %slots, i64 1
-  %st.60 = call i32 @bsl_call_dynamic(ptr %rt, ptr %slotp.59, ptr null, i32 0, ptr %bsl.scratch)
-  switch i32 %st.60, label %bsl.exit.internal [ i32 0, label %air.cont.12 i32 1, label %bsl.exit.bsl ]
-air.cont.12:
-  call void @bsl_safepoint(ptr %rt)
-  %slotp.61 = getelementptr inbounds %bsl.Value, ptr %slots, i64 10
-  %retv.62 = load %bsl.Value, ptr %slotp.61, align 8
-  store %bsl.Value %retv.62, ptr %bsl.retval, align 8
+  %slotp.60 = getelementptr inbounds %bsl.Value, ptr %slots, i64 10
+  %retv.61 = load %bsl.Value, ptr %slotp.60, align 8
+  store %bsl.Value %retv.61, ptr %bsl.retval, align 8
   br label %bsl.exit.ok
 bsl.exit.ok:
   call void @bsl_safepoint(ptr %rt)
-  %outnull.63 = icmp eq ptr %out, null
-  br i1 %outnull.63, label %bsl.exit.ok.ret, label %bsl.exit.ok.write
+  %outnull.62 = icmp eq ptr %out, null
+  br i1 %outnull.62, label %bsl.exit.ok.ret, label %bsl.exit.ok.write
 bsl.exit.ok.write:
-  %ret.64 = load %bsl.Value, ptr %bsl.retval, align 8
-  store %bsl.Value %ret.64, ptr %out, align 8
+  %ret.63 = load %bsl.Value, ptr %bsl.retval, align 8
+  store %bsl.Value %ret.63, ptr %out, align 8
   br label %bsl.exit.ok.ret
 bsl.exit.ok.ret:
   call void @bsl_frame_pop(ptr %rt)

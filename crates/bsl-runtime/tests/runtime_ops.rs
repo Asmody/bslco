@@ -1096,3 +1096,23 @@ fn gc_keeps_runtime_allocations_reachable_from_roots() {
     assert!(!done);
     assert!(eq(&rt, value, alive_text));
 }
+
+#[test]
+fn fixed_array_iterators_reference_the_immutable_snapshot() {
+    let mut rt = Runtime::new();
+    let source = rt.alloc_array(vec![Value::int(1), Value::int(2)]);
+    let fixed = rt
+        .new_object("ФиксированныйМассив", &[source])
+        .expect("fixed array");
+    rt.call_method(source, "Добавить", &[Value::int(3)])
+        .unwrap();
+    let iterator = rt.alloc_iterator(fixed).unwrap();
+    // The fixed array stays alive through the iterator source reference.
+    assert_eq!(rt.heap.collect(&[iterator]), 1);
+    assert_eq!(rt.iterator_next(iterator).unwrap(), (Value::int(1), false));
+    assert_eq!(rt.iterator_next(iterator).unwrap(), (Value::int(2), false));
+    assert_eq!(
+        rt.iterator_next(iterator).unwrap(),
+        (Value::undefined(), true)
+    );
+}

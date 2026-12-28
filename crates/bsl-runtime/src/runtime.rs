@@ -56,6 +56,9 @@ pub struct Runtime {
     pub named_globals: HashMap<String, Value>,
     pub(crate) script_presentations: HashMap<ObjId, String>,
     pub(crate) file_locks: filesystem::FileLocks,
+    /// Interned `Type` objects keyed by canonical name; cached handles are GC
+    /// roots returned by [`Runtime::type_cache_roots`].
+    type_cache: HashMap<String, ObjId>,
     output: String,
 }
 
@@ -73,6 +76,7 @@ impl Runtime {
             named_globals: HashMap::new(),
             script_presentations: HashMap::new(),
             file_locks: filesystem::FileLocks::default(),
+            type_cache: HashMap::new(),
             output: String::new(),
         }
     }
@@ -156,13 +160,13 @@ impl Runtime {
         let id = self.heap.alloc(HeapObject::ScriptInstance {
             module,
             type_name: type_name.to_string(),
-            fields,
+            fields: fields.map(Box::new),
         });
         Value::obj(id)
     }
 
     pub fn alloc_map(&mut self) -> Value {
-        let id = self.heap.alloc(HeapObject::Map(crate::heap::MapState::new()));
+        let id = self.heap.alloc(HeapObject::Map(Box::new(crate::heap::MapState::new())));
         Value::obj(id)
     }
 
@@ -193,9 +197,37 @@ impl Runtime {
     }
 
     pub fn new_type(&mut self, name: &str) -> Value {
-        let canonical = ops::canonical_type_name(name);
-        let id = self.heap.alloc(HeapObject::Type { name: canonical });
+        if let Some(id) = self.valid_cached_type(name) {
+            return Value::obj(id);
+        }
+        let canonical = ops::canonical_type_name_ref(name);
+        if let Some(id) = self.valid_cached_type(canonical.as_ref()) {
+            return Value::obj(id);
+        }
+        let canonical = canonical.into_owned();
+        let id = self.heap.alloc(HeapObject::Type {
+            name: canonical.clone(),
+        });
+        self.type_cache.insert(canonical, id);
         Value::obj(id)
+    }
+
+    fn valid_cached_type(&mut self, key: &str) -> Option<ObjId> {
+        let id = self.type_cache.get(key).copied()?;
+        if matches!(self.heap.get(id), Ok(HeapObject::Type { .. })) {
+            Some(id)
+        } else {
+            self.type_cache.remove(key);
+            None
+        }
+    }
+
+    /// GC roots for interned type objects.
+    pub fn type_cache_roots(&self) -> Vec<Value> {
+        self.type_cache
+            .values()
+            .map(|id| Value::obj(*id))
+            .collect()
     }
 
     pub fn type_of(&mut self, value: Value) -> Value {
@@ -257,7 +289,7 @@ impl Runtime {
     }
 
     pub fn alloc_error_info_state(&mut self, state: ErrorInfoState) -> Value {
-        let id = self.heap.alloc(HeapObject::ErrorInfo(state));
+        let id = self.heap.alloc(HeapObject::ErrorInfo(Box::new(state)));
         Value::obj(id)
     }
 
@@ -270,7 +302,7 @@ impl Runtime {
     }
 
     pub fn set_named_global(&mut self, name: &str, value: Value) {
-        self.named_globals.insert(name.to_lowercase(), value);
+        self.named_globals.insert(crate::ops::lower_name(name).into_owned(), value);
     }
 
     pub fn named_global_roots(&self) -> Vec<Value> {
@@ -669,7 +701,6 @@ impl Runtime {
                 }
             }
             ObjectKind::EnumType => {
-                let key = name.to_lowercase();
                 let (enum_name, found) = match self.heap.get(object_id)? {
                     HeapObject::EnumType {
                         name: enum_name,
@@ -677,7 +708,7 @@ impl Runtime {
                     } => {
                         let found = values
                             .iter()
-                            .find(|value| value.to_lowercase() == key)
+                            .find(|value| crate::ops::names_equal_ci(value, name))
                             .cloned();
                         (enum_name.clone(), found)
                     }
@@ -824,7 +855,7 @@ impl Runtime {
                     Ok(self.make_bound_method(object, name))
                 }
             }
-            ObjectKind::ErrorInfo => match name.to_lowercase().as_str() {
+            ObjectKind::ErrorInfo => match crate::ops::lower_name(name).as_str() {
                 "описание" => {
                     let description = match self.heap.get(object_id)? {
                         HeapObject::ErrorInfo(state) => crate::decode_utf16(&state.description),
@@ -1290,7 +1321,7 @@ impl Runtime {
     }
 
     pub fn call_builtin(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
-        let lower = name.to_lowercase();
+        let lower = crate::ops::lower_name(name);
         self.call_builtin_normalized(&lower, args)
     }
 
@@ -1300,22 +1331,47 @@ impl Runtime {
         name: &str,
         args: &[Value],
     ) -> Result<Value, RuntimeError> {
+        let Some(id) = crate::builtins::lookup_builtin(name) else {
+            return Err(RuntimeError::UnknownMethod(name.to_string()));
+        };
+        self.call_builtin_resolved(name, id, args)
+    }
+
+    /// Dispatches a builtin through the unified [`crate::builtins::BuiltinId`]
+    /// table instead of probing every module dispatcher in turn.
+    pub fn call_builtin_resolved(
+        &mut self,
+        name: &str,
+        id: crate::builtins::BuiltinId,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
         let args = self.deref_args_cow(args)?;
-        if let Some(result) = crate::bitwise::call_builtin(self, name, &args) {
-            return result;
+        let unknown = || RuntimeError::UnknownMethod(name.to_string());
+        match id.kind() {
+            crate::builtins::BuiltinKind::Core => self.call_core_builtin(name, &args),
+            crate::builtins::BuiltinKind::Bitwise => {
+                crate::bitwise::call_builtin(self, name, &args).unwrap_or_else(|| Err(unknown()))
+            }
+            crate::builtins::BuiltinKind::Strings => {
+                crate::strings::call_builtin(self, name, &args).unwrap_or_else(|| Err(unknown()))
+            }
+            crate::builtins::BuiltinKind::Math => {
+                crate::math::call_builtin(self, name, &args).unwrap_or_else(|| Err(unknown()))
+            }
+            crate::builtins::BuiltinKind::Json => {
+                crate::json::call_builtin(self, name, &args).unwrap_or_else(|| Err(unknown()))
+            }
+            crate::builtins::BuiltinKind::Streams => {
+                crate::streams::call_builtin(self, name, &args).unwrap_or_else(|| Err(unknown()))
+            }
         }
-        if let Some(result) = crate::strings::call_builtin(self, name, &args) {
-            return result;
-        }
-        if let Some(result) = crate::math::call_builtin(self, name, &args) {
-            return result;
-        }
-        if let Some(result) = crate::json::call_builtin(self, name, &args) {
-            return result;
-        }
-        if let Some(result) = crate::streams::call_builtin(self, name, &args) {
-            return result;
-        }
+    }
+
+    fn call_core_builtin(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
         match name {
             "тип" => {
                 let arg = single_builtin_arg(name, &args)?;
@@ -2110,8 +2166,8 @@ impl Runtime {
             HeapObject::EnumValue {
                 enum_name,
                 value_name,
-            } if enum_name.to_lowercase() == "способкодированиястроки" => {
-                match value_name.to_lowercase().as_str() {
+            } if crate::ops::lower_name(enum_name).as_str() == "способкодированиястроки" => {
+                match crate::ops::lower_name(value_name).as_str() {
                     "кодировкаurl" => Ok(crate::encoding::UrlEncodingMode::Standard),
                     "urlвкодировкеurl" => Ok(crate::encoding::UrlEncodingMode::InUrl),
                     _ => Err(RuntimeError::Bsl(format!(
@@ -2241,7 +2297,7 @@ impl Runtime {
                     HeapObject::Structure(fields) | HeapObject::FixedStructure(fields) => {
                         Ok(!fields.is_empty())
                     }
-                    HeapObject::Map(state) => Ok(!state.entries.is_empty()),
+                    HeapObject::Map(state) => Ok(!state.is_empty()),
                     HeapObject::FixedMap(entries) => Ok(!entries.is_empty()),
                     HeapObject::ValueList(state) => Ok(!state.items.is_empty()),
                     HeapObject::ValueTable(state) => Ok(!state.rows.is_empty()),
@@ -2304,7 +2360,7 @@ impl Runtime {
             ValueTag::Omitted | ValueTag::Undefined | ValueTag::Null => Ok(None),
             ValueTag::Str => {
                 let raw = ops::decode_string(&self.heap, value)?;
-                let normalized = raw.trim().to_lowercase();
+                let normalized = crate::ops::lower_name(raw.trim());
                 let encoding = match normalized.as_str() {
                     "utf-8" | "utf8" => TextEncoding::Utf8,
                     "utf8nobom" | "utf-8nobom" | "utf_8nobom" => TextEncoding::Utf8NoBom,
@@ -2324,7 +2380,7 @@ impl Runtime {
                         enum_name,
                         value_name,
                     } if enum_name.eq_ignore_ascii_case("КодировкаТекста") => {
-                        match value_name.to_lowercase().as_str() {
+                        match crate::ops::lower_name(value_name).as_str() {
                             "ansi" => Some(TextEncoding::Ansi),
                             "utf8nobom" => Some(TextEncoding::Utf8NoBom),
                             "utf8" => Some(TextEncoding::Utf8),
@@ -2615,7 +2671,7 @@ impl Runtime {
     }
 
     fn new_text_writer_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
-        let id = self.heap.alloc(HeapObject::TextWriter(TextWriterState {
+        let id = self.heap.alloc(HeapObject::TextWriter(Box::new(TextWriterState {
             target: None,
             file: None,
             closed: true,
@@ -2624,7 +2680,7 @@ impl Runtime {
             eol_replacement: "\r\n".to_string(),
             bom_pending: false,
             lock_owner: None,
-        }));
+        })));
         if args.is_empty() {
             return Ok(Value::obj(id));
         }
@@ -2635,7 +2691,7 @@ impl Runtime {
 
     fn new_text_reader_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
         if args.is_empty() {
-            let id = self.heap.alloc(HeapObject::TextReader(TextReaderState {
+            let id = self.heap.alloc(HeapObject::TextReader(Box::new(TextReaderState {
                 source: None,
                 encoding: None,
                 line_delimiter: vec![10],
@@ -2646,12 +2702,12 @@ impl Runtime {
                 lock_owner: None,
                 content: None,
                 cursor: 0,
-            }));
+            })));
             return Ok(Value::obj(id));
         }
         let params = self.parse_text_reader_args(args)?;
         let analyze_default_line_feed = !params.line_delimiter_explicit;
-        let id = self.heap.alloc(HeapObject::TextReader(TextReaderState {
+        let id = self.heap.alloc(HeapObject::TextReader(Box::new(TextReaderState {
             source: None,
             encoding: None,
             line_delimiter: vec![10],
@@ -2662,7 +2718,7 @@ impl Runtime {
             lock_owner: None,
             content: None,
             cursor: 0,
-        }));
+        })));
         let lock_owner = self.open_text_reader_source(id, &params.source, params.exclusive)?;
         match self.heap.get_mut(id)? {
             HeapObject::TextReader(state) => {
@@ -2730,6 +2786,7 @@ impl Runtime {
         }
         let id = reference.heap_obj().ok_or(RuntimeError::InvalidHandle)?;
         let target = match self.heap.get(id)? {
+            HeapObject::Ref(RefTarget::Cell(value)) => return Ok(*value),
             HeapObject::Ref(target) => target.clone(),
             _ => {
                 return Err(RuntimeError::InvalidOperand(
@@ -2739,280 +2796,8 @@ impl Runtime {
         };
         match target {
             RefTarget::Cell(value) => Ok(value),
-            RefTarget::Member { object, name } => match object.tag() {
-                ValueTag::Obj => {
-                    let object_id = object.as_obj().ok_or(RuntimeError::InvalidHandle)?;
-                    match classify_object(&self.heap, object_id)? {
-                        ObjectKind::Structure => {
-                            collections::structure_get_field(&self.heap, object_id, &name)?
-                                .ok_or_else(|| RuntimeError::UnknownMember(name.clone()))
-                        }
-                        ObjectKind::FixedStructure => {
-                            collections::fixed_structure_get_field(
-                                &self.heap,
-                                object_id,
-                                &name,
-                            )?
-                            .ok_or_else(|| RuntimeError::UnknownMember(name.clone()))
-                        }
-                        ObjectKind::ValueList => collections::value_list_get_property(
-                            &self.heap,
-                            object_id,
-                            &name,
-                        )?
-                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
-                        ObjectKind::ValueListItem => {
-                            collections::value_list_item_get_property(
-                                &self.heap,
-                                object_id,
-                                &name,
-                            )?
-                            .ok_or_else(|| RuntimeError::UnknownMember(name.clone()))
-                        }
-                        ObjectKind::TypeDescription => {
-                            collections::type_description_get_property(
-                                &self.heap,
-                                object_id,
-                                &name,
-                            )?
-                            .ok_or_else(|| RuntimeError::UnknownMember(name.clone()))
-                        }
-                        ObjectKind::NumberQualifiers => {
-                            collections::number_qualifiers_get_property(
-                                self,
-                                object_id,
-                                &name,
-                            )?
-                            .ok_or_else(|| RuntimeError::UnknownMember(name.clone()))
-                        }
-                        ObjectKind::StringQualifiers => {
-                            collections::string_qualifiers_get_property(
-                                &self.heap,
-                                object_id,
-                                &name,
-                            )?
-                            .ok_or_else(|| RuntimeError::UnknownMember(name.clone()))
-                        }
-                        ObjectKind::DateQualifiers => {
-                            collections::date_qualifiers_get_property(
-                                &self.heap,
-                                object_id,
-                                &name,
-                            )?
-                            .ok_or_else(|| RuntimeError::UnknownMember(name.clone()))
-                        }
-                        ObjectKind::ValueTable => table::table_get_property(
-                            self,
-                            object_id,
-                            &name,
-                        )?
-                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
-                        ObjectKind::TableColumns => table::table_columns_get_property(
-                            self,
-                            object_id,
-                            &name,
-                        )?
-                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
-                        ObjectKind::TableColumn => table::table_column_get_property(
-                            self,
-                            object_id,
-                            &name,
-                        )?
-                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
-                        ObjectKind::TableRow => table::table_row_get_property(
-                            self,
-                            object_id,
-                            &name,
-                        )?
-                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
-                        ObjectKind::TableIndices => table::table_indices_member_get(
-                            self,
-                            object_id,
-                            &name,
-                        )?
-                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
-                        ObjectKind::TableIndex => table::table_index_member_get(
-                            self,
-                            object_id,
-                            &name,
-                        )?
-                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
-                        ObjectKind::ValueTree => tree::tree_get_property(
-                            self,
-                            object_id,
-                            &name,
-                        )?
-                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
-                        ObjectKind::TreeColumns => tree::tree_columns_get_property(
-                            self,
-                            object_id,
-                            &name,
-                        )?
-                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
-                        ObjectKind::TreeColumn => tree::tree_column_get_property(
-                            self,
-                            object_id,
-                            &name,
-                        )?
-                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
-                        ObjectKind::TreeRow => tree::tree_row_get_property(
-                            self,
-                            object_id,
-                            &name,
-                        )?
-                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
-                        ObjectKind::TreeRows => tree::tree_rows_member_get(
-                            self,
-                            object_id,
-                            &name,
-                        )?
-                        .ok_or_else(|| RuntimeError::UnknownMember(name.clone())),
-                        ObjectKind::Host(_) => Err(RuntimeError::Unsupported(
-                            "Чтение свойства внешнего объекта по ссылке не поддерживается"
-                                .to_string(),
-                        )),
-                        ObjectKind::EnumType
-                        | ObjectKind::EnumValue
-                        | ObjectKind::Reflector
-                        | ObjectKind::TextWriter
-                        | ObjectKind::TextReader
-                        | ObjectKind::TextDocument
-                        | ObjectKind::MemoryStream
-                        | ObjectKind::BinaryData
-                        | ObjectKind::DataWriter
-                        | ObjectKind::File
-                        | ObjectKind::RegexPattern
-                        | ObjectKind::RegexMatchCollection
-                        | ObjectKind::RegexMatch
-                        | ObjectKind::RegexGroupCollection
-                        | ObjectKind::RegexGroup
-                        | ObjectKind::HttpConnection
-                        | ObjectKind::HttpRequest
-                        | ObjectKind::HttpResponse
-                        | ObjectKind::ErrorInfo => self.member_get(object, &name),
-                        ObjectKind::Array
-                        | ObjectKind::FixedArray
-                        | ObjectKind::Map
-                        | ObjectKind::FixedMap
-                        | ObjectKind::JsonReader
-                        | ObjectKind::JsonWriter
-                        | ObjectKind::Other => {
-                            Err(RuntimeError::UnknownMember(name.clone()))
-                        }
-                    }
-                }
-                _ => Err(RuntimeError::TypeMismatch {
-                    expected: "Объект",
-                    actual: ops::type_name(&self.heap, object),
-                }),
-            },
-            RefTarget::Index { object, index } => match object.tag() {
-                ValueTag::Obj => {
-                    let object_id = object.as_obj().ok_or(RuntimeError::InvalidHandle)?;
-                    match classify_object(&self.heap, object_id)? {
-                        ObjectKind::Array | ObjectKind::FixedArray => {
-                            collections::array_index_get(&self.heap, object_id, index)
-                        }
-                        ObjectKind::Structure => {
-                            let key = ops::decode_string(&self.heap, index)?;
-                            Ok(
-                                collections::structure_get_field(&self.heap, object_id, &key)?
-                                    .unwrap_or(Value::undefined()),
-                            )
-                        }
-                        ObjectKind::FixedStructure => {
-                            let key = ops::decode_string(&self.heap, index)?;
-                            Ok(collections::fixed_structure_get_field(
-                                &self.heap,
-                                object_id,
-                                &key,
-                            )?
-                            .unwrap_or(Value::undefined()))
-                        }
-                        ObjectKind::Map => {
-                            Ok(collections::map_find(&self.heap, object_id, index)?
-                                .unwrap_or(Value::undefined()))
-                        }
-                        ObjectKind::FixedMap => {
-                            collections::fixed_map_index_get(&self.heap, object_id, index)
-                        }
-                        ObjectKind::ValueList => {
-                            collections::value_list_index_get(&self.heap, object_id, index)
-                        }
-                        ObjectKind::ValueTable => {
-                            table::table_index_get(self, object_id, index)
-                        }
-                        ObjectKind::TableColumns => {
-                            table::table_columns_index_get(self, object_id, index)
-                        }
-                        ObjectKind::TableRow => {
-                            table::table_row_index_get(self, object_id, index)
-                        }
-                        ObjectKind::TableIndices => {
-                            table::table_indices_index_get(self, object_id, index)
-                        }
-                        ObjectKind::TableIndex => {
-                            table::table_index_index_get(self, object_id, index)
-                        }
-                        ObjectKind::TreeColumns => {
-                            tree::tree_columns_index_get(self, object_id, index)
-                        }
-                        ObjectKind::TreeRow => {
-                            tree::tree_row_index_get(self, object_id, index)
-                        }
-                        ObjectKind::TreeRows => {
-                            tree::tree_rows_index_get(self, object_id, index)
-                        }
-                        ObjectKind::RegexMatchCollection => {
-                            crate::regex::match_collection_index_get(self, object_id, index)
-                        }
-                        ObjectKind::RegexGroupCollection => {
-                            crate::regex::group_collection_index_get(self, object_id, index)
-                        }
-                        ObjectKind::RegexPattern
-                        | ObjectKind::RegexMatch
-                        | ObjectKind::RegexGroup
-                        | ObjectKind::HttpConnection
-                        | ObjectKind::HttpRequest
-                        | ObjectKind::HttpResponse
-                        | ObjectKind::ValueTree
-                        | ObjectKind::TreeColumn
-                        | ObjectKind::ValueListItem
-                        | ObjectKind::TableColumn
-                        | ObjectKind::TypeDescription
-                        | ObjectKind::NumberQualifiers
-                        | ObjectKind::StringQualifiers
-                        | ObjectKind::DateQualifiers
-                        | ObjectKind::EnumType
-                        | ObjectKind::EnumValue
-                        | ObjectKind::Reflector
-                        | ObjectKind::TextWriter
-                        | ObjectKind::TextReader
-                        | ObjectKind::TextDocument
-                        | ObjectKind::MemoryStream
-                        | ObjectKind::BinaryData
-                        | ObjectKind::DataWriter
-                        | ObjectKind::File
-                        | ObjectKind::JsonReader
-                        | ObjectKind::JsonWriter
-                        | ObjectKind::ErrorInfo
-                        | ObjectKind::Host(_)
-                        | ObjectKind::Other => {
-                            Err(RuntimeError::TypeMismatch {
-                                expected: "Массив, Структура или Соответствие",
-                                actual: ops::type_name(&self.heap, object),
-                            })
-                        }
-                    }
-                }
-                ValueTag::Str => Err(RuntimeError::Unsupported(
-                    "Чтение элемента строки по ссылке не поддерживается".to_string(),
-                )),
-                _ => Err(RuntimeError::TypeMismatch {
-                    expected: "Массив или Строка",
-                    actual: ops::type_name(&self.heap, object),
-                }),
-            },
+            RefTarget::Member { object, name } => self.member_get(object, &name),
+            RefTarget::Index { object, index } => self.index_get(object, index),
         }
     }
 
@@ -3024,6 +2809,10 @@ impl Runtime {
             });
         }
         let id = reference.heap_obj().ok_or(RuntimeError::InvalidHandle)?;
+        if let HeapObject::Ref(RefTarget::Cell(slot)) = self.heap.get_mut(id)? {
+            *slot = value;
+            return Ok(());
+        }
         let target = match self.heap.get(id)? {
             HeapObject::Ref(target) => target.clone(),
             _ => {
@@ -3033,15 +2822,20 @@ impl Runtime {
             }
         };
         match target {
-            RefTarget::Cell(_) => match self.heap.get_mut(id)? {
-                HeapObject::Ref(target) => {
-                    *target = RefTarget::Cell(value);
-                    Ok(())
+            RefTarget::Cell(old_value) => {
+                // Kept only for a concurrently replaced cell; the fast path
+                // above handles ordinary cell writes.
+                let _ = old_value;
+                match self.heap.get_mut(id)? {
+                    HeapObject::Ref(target) => {
+                        *target = RefTarget::Cell(value);
+                        Ok(())
+                    }
+                    _ => Err(RuntimeError::InvalidOperand(
+                        "Значение не является ссылкой".to_string(),
+                    )),
                 }
-                _ => Err(RuntimeError::InvalidOperand(
-                    "Значение не является ссылкой".to_string(),
-                )),
-            },
+            }
             RefTarget::Member { object, name } => self.member_set(object, &name, value),
             RefTarget::Index { object, index } => self.index_set(object, index, value),
         }
@@ -3057,7 +2851,7 @@ impl Runtime {
 
     pub fn new_object(&mut self, type_name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
         let args = self.deref_args(args)?;
-        match type_name.to_lowercase().as_str() {
+        match crate::ops::lower_name(type_name).as_str() {
             "массив" | "array" => self.new_array_object(&args),
             "фиксированныймассив" | "fixedarray" => self.new_fixed_array_object(&args),
             "структура" | "structure" => {
@@ -3359,7 +3153,7 @@ impl Runtime {
             }
         };
         let state = collections::build_map_state(&self.heap, entries)?;
-        let id = self.heap.alloc(HeapObject::Map(state));
+        let id = self.heap.alloc(HeapObject::Map(Box::new(state)));
         Ok(Value::obj(id))
     }
 
@@ -3410,7 +3204,7 @@ impl Runtime {
             return Ok(None);
         };
         match self.heap.get(id)? {
-            HeapObject::Map(state) => Ok(Some(state.entries.clone())),
+            HeapObject::Map(state) => Ok(Some(state.live_entries().cloned().collect())),
             HeapObject::FixedMap(entries) => Ok(Some(entries.clone())),
             _ => Ok(None),
         }
@@ -3438,6 +3232,21 @@ impl Runtime {
     }
 
     pub fn alloc_iterator(&mut self, collection: Value) -> Result<Value, RuntimeError> {
+        if collection.tag() == ValueTag::Obj {
+            let Some(object_id) = collection.as_obj() else {
+                return Err(RuntimeError::InvalidHandle);
+            };
+            if let HeapObject::FixedArray(items) = self.heap.get(object_id)? {
+                let length = items.len();
+                let id = self.heap.alloc(HeapObject::Iterator(IteratorState {
+                    items: Vec::new(),
+                    index: 0,
+                    source: Some(collection),
+                    length,
+                }));
+                return Ok(Value::obj(id));
+            }
+        }
         let items = match collection.tag() {
             ValueTag::Obj => {
                 let object_id = collection.as_obj().ok_or(RuntimeError::InvalidHandle)?;
@@ -3528,12 +3337,39 @@ impl Runtime {
         let id = self.heap.alloc(HeapObject::Iterator(IteratorState {
             items,
             index: 0,
+            source: None,
+            length: 0,
         }));
         Ok(Value::obj(id))
     }
 
     pub fn iterator_next(&mut self, iterator: Value) -> Result<(Value, bool), RuntimeError> {
         let id = self.iterator_id(iterator)?;
+        let (index, source, length) = match self.heap.get(id)? {
+            HeapObject::Iterator(state) => (state.index, state.source, state.length),
+            _ => {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "Итератор",
+                    actual: "Объект".to_string(),
+                })
+            }
+        };
+        if let Some(source) = source {
+            if index >= length {
+                return Ok((Value::undefined(), true));
+            }
+            let source_id = source.as_obj().ok_or(RuntimeError::InvalidHandle)?;
+            let value = match self.heap.get(source_id)? {
+                HeapObject::FixedArray(items) => {
+                    items.get(index).copied().unwrap_or(Value::undefined())
+                }
+                _ => return Ok((Value::undefined(), true)),
+            };
+            if let HeapObject::Iterator(state) = self.heap.get_mut(id)? {
+                state.index = index + 1;
+            }
+            return Ok((value, false));
+        }
         let state = match self.heap.get_mut(id)? {
             HeapObject::Iterator(state) => state,
             _ => {
@@ -3563,13 +3399,17 @@ impl Runtime {
                 })
             }
         };
-        state.index = state.items.len();
+        state.index = if state.source.is_some() {
+            state.length
+        } else {
+            state.items.len()
+        };
         Ok(())
     }
 
     pub fn global_property(&self, name: &str) -> Result<Value, RuntimeError> {
         self.named_globals
-            .get(&name.to_lowercase())
+            .get(crate::ops::lower_name(name).as_ref())
             .copied()
             .ok_or_else(|| RuntimeError::UnknownMember(name.to_string()))
     }
@@ -3621,7 +3461,7 @@ impl Runtime {
 
 fn is_reflector_method(name: &str) -> bool {
     matches!(
-        name.to_lowercase().as_str(),
+        crate::ops::lower_name(name).as_str(),
         "получитьтаблицуметодов" | "получитьтаблицусвойств"
     )
 }
@@ -3647,7 +3487,7 @@ struct ReaderOpenParams {
 
 fn text_writer_state(runtime: &Runtime, id: ObjId) -> Result<TextWriterState, RuntimeError> {
     match runtime.heap.get(id)? {
-        HeapObject::TextWriter(state) => Ok(state.clone()),
+        HeapObject::TextWriter(state) => Ok((**state).clone()),
         _ => Err(RuntimeError::InvalidOperand(
             "Ожидался объект ЗаписьТекста".to_string(),
         )),
@@ -3656,7 +3496,7 @@ fn text_writer_state(runtime: &Runtime, id: ObjId) -> Result<TextWriterState, Ru
 
 fn is_text_writer_method(name: &str) -> bool {
     matches!(
-        name.to_lowercase().as_str(),
+        crate::ops::lower_name(name).as_str(),
         "записать" | "write" | "записатьстроку" | "writeline" | "открыть" | "open"
             | "закрыть" | "close"
     )
@@ -3676,7 +3516,8 @@ fn call_text_writer_method(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let args = runtime.deref_args(args)?;
-    match name.to_lowercase().as_str() {
+    let lower = crate::ops::lower_name(name);
+    match lower.as_str() {
         "записать" | "write" | "записатьстроку" | "writeline" => {
             if args.is_empty() {
                 return Err(RuntimeError::InsufficientArguments(name.to_string()));
@@ -3687,51 +3528,59 @@ fn call_text_writer_method(
                     actual: args.len().to_string(),
                 });
             }
-            let snapshot = text_writer_state(runtime, id)?;
-            if snapshot.closed {
-                return Err(RuntimeError::Bsl("Файл не открыт".to_string()));
-            }
-            let Some(target) = snapshot.target else {
-                return Err(RuntimeError::Bsl("Файл не открыт".to_string()));
-            };
-            let mut text = ops::value_to_string(&runtime.heap, args[0])?;
-            if matches!(
-                name.to_lowercase().as_str(),
-                "записатьстроку" | "writeline"
-            ) {
-                text.push_str(&snapshot.line_delimiter);
-            }
-            let translated = translate_line_feeds(&text, &snapshot.eol_replacement);
-            let bytes = filesystem::encode_text(&translated, snapshot.encoding);
-            match target {
-                TextWriterTarget::File(path) => {
-                    let Some(handle) = &snapshot.file else {
-                        return Err(RuntimeError::Bsl("Файл не открыт".to_string()));
-                    };
-                    let result = {
-                        use std::io::Write;
-                        handle.borrow_mut().write_all(&bytes)
-                    };
-                    result.map_err(|error| {
-                        RuntimeError::Bsl(format!("Ошибка записи в файл '{path}': {error}"))
-                    })?;
+            let (bytes, stream_write) = {
+                let state = match runtime.heap.get(id)? {
+                    HeapObject::TextWriter(state) => state,
+                    _ => {
+                        return Err(RuntimeError::InvalidOperand(
+                            "Ожидался объект ЗаписьТекста".to_string(),
+                        ))
+                    }
+                };
+                if state.closed || state.target.is_none() {
+                    return Err(RuntimeError::Bsl("Файл не открыт".to_string()));
                 }
-                TextWriterTarget::Stream(stream) => {
-                    if snapshot.bom_pending {
-                        crate::streams::write_bytes(&stream, &filesystem::UTF8_BOM)?;
-                        match runtime.heap.get_mut(id)? {
-                            HeapObject::TextWriter(state) => {
-                                state.bom_pending = false;
-                            }
-                            _ => {
-                                return Err(RuntimeError::InvalidOperand(
-                                    "Ожидался объект ЗаписьТекста".to_string(),
-                                ))
-                            }
+                let mut text = ops::value_to_string(&runtime.heap, args[0])?;
+                if matches!(lower.as_str(), "записатьстроку" | "writeline") {
+                    text.push_str(&state.line_delimiter);
+                }
+                let translated = translate_line_feeds(&text, &state.eol_replacement);
+                let bytes = filesystem::encode_text(&translated, state.encoding);
+                match &state.target {
+                    Some(TextWriterTarget::File(path)) => {
+                        let Some(handle) = &state.file else {
+                            return Err(RuntimeError::Bsl("Файл не открыт".to_string()));
+                        };
+                        let result = {
+                            use std::io::Write;
+                            handle.borrow_mut().write_all(&bytes)
+                        };
+                        result.map_err(|error| {
+                            RuntimeError::Bsl(format!("Ошибка записи в файл '{path}': {error}"))
+                        })?;
+                        (bytes, None)
+                    }
+                    Some(TextWriterTarget::Stream(stream)) => {
+                        (bytes, Some((stream.clone(), state.bom_pending)))
+                    }
+                    None => return Err(RuntimeError::Bsl("Файл не открыт".to_string())),
+                }
+            };
+            if let Some((stream, bom_pending)) = stream_write {
+                if bom_pending {
+                    crate::streams::write_bytes(&stream, &filesystem::UTF8_BOM)?;
+                    match runtime.heap.get_mut(id)? {
+                        HeapObject::TextWriter(state) => {
+                            state.bom_pending = false;
+                        }
+                        _ => {
+                            return Err(RuntimeError::InvalidOperand(
+                                "Ожидался объект ЗаписьТекста".to_string(),
+                            ))
                         }
                     }
-                    crate::streams::write_bytes(&stream, &bytes)?;
                 }
+                crate::streams::write_bytes(&stream, &bytes)?;
             }
             Ok(Value::undefined())
         }
@@ -3795,30 +3644,41 @@ fn call_text_writer_method(
 
 fn is_text_reader_method(name: &str) -> bool {
     matches!(
-        name.to_lowercase().as_str(),
+        crate::ops::lower_name(name).as_str(),
         "прочитать" | "read" | "прочитатьстроку" | "readline" | "открыть" | "open"
             | "закрыть" | "close"
     )
 }
 
-fn replace_units(haystack: &[u16], needle: &[u16], replacement: &[u16]) -> Vec<u16> {
-    if needle.is_empty() || needle.len() > haystack.len() {
-        return haystack.to_vec();
+fn replace_units_in_place(units: &mut Vec<u16>, needle: &[u16], replacement: &[u16]) {
+    if needle.is_empty() {
+        return;
     }
-    let mut result = Vec::with_capacity(haystack.len());
-    let mut index = 0;
-    while index < haystack.len() {
-        if index + needle.len() <= haystack.len()
-            && &haystack[index..index + needle.len()] == needle
-        {
-            result.extend_from_slice(replacement);
-            index += needle.len();
+    let mut read = 0usize;
+    let mut write = 0usize;
+    while read < units.len() {
+        if read + needle.len() <= units.len() && &units[read..read + needle.len()] == needle {
+            for &unit in replacement {
+                if write < units.len() {
+                    units[write] = unit;
+                } else {
+                    units.push(unit);
+                }
+                write += 1;
+            }
+            read += needle.len();
         } else {
-            result.push(haystack[index]);
-            index += 1;
+            let unit = units[read];
+            if write < units.len() {
+                units[write] = unit;
+            } else {
+                units.push(unit);
+            }
+            write += 1;
+            read += 1;
         }
     }
-    result
+    units.truncate(write);
 }
 
 fn find_units(haystack: &[u16], needle: &[u16], from: usize) -> Option<usize> {
@@ -3872,18 +3732,29 @@ fn ensure_reader_content(runtime: &mut Runtime, id: ObjId) -> Result<(), Runtime
         }
         TextReaderSource::Stream(stream) => crate::streams::read_bytes(&stream, None)?,
     };
-    let decoded = filesystem::decode_text(&bytes, meta.encoding);
-    let mut units = crate::encode_utf16(&decoded);
+    let mut units = filesystem::decode_text_units(&bytes, meta.encoding);
     if meta.analyze_default_line_feed {
-        units = replace_units(&units, &[13, 10], &[10]);
-        for unit in &mut units {
-            if *unit == 13 {
-                *unit = 10;
+        // Normalize CRLF/CR to LF in place: drop the CR of a CRLF pair and
+        // map standalone CR to LF.
+        let mut write = 0usize;
+        let len = units.len();
+        for read in 0..len {
+            let unit = units[read];
+            if unit == 13 {
+                if read + 1 < len && units[read + 1] == 10 {
+                    continue;
+                }
+                units[write] = 10;
+                write += 1;
+            } else {
+                units[write] = unit;
+                write += 1;
             }
         }
+        units.truncate(write);
     }
     if meta.eol_delimiter_explicit && !meta.eol_delimiter.is_empty() {
-        units = replace_units(&units, &meta.eol_delimiter, &[10]);
+        replace_units_in_place(&mut units, &meta.eol_delimiter, &[10]);
     }
     match runtime.heap.get_mut(id)? {
         HeapObject::TextReader(state) => {
@@ -4096,7 +3967,7 @@ fn call_text_reader_method(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let args = runtime.deref_args(args)?;
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "прочитать" | "read" => {
             if args.len() > 1 {
                 return Err(RuntimeError::TypeMismatch {
@@ -4147,7 +4018,7 @@ fn call_text_reader_method(
 
 fn is_file_method(name: &str) -> bool {
     matches!(
-        name.to_lowercase().as_str(),
+        crate::ops::lower_name(name).as_str(),
         "существует"
             | "exists"
             | "размер"
@@ -4182,7 +4053,7 @@ fn file_member_get(
     }
     let source = file_source(runtime, id)?;
     let parts = filesystem::path_parts(&source);
-    let value = match name.to_lowercase().as_str() {
+    let value = match crate::ops::lower_name(name).as_str() {
         "источник" => source,
         "полноеимя" => source.clone(),
         "путь" => parts.parent_trailing,
@@ -4209,7 +4080,7 @@ fn call_file_method(
         });
     }
     let source = file_source(runtime, id)?;
-    match name.to_lowercase().as_str() {
+    match crate::ops::lower_name(name).as_str() {
         "существует" | "exists" => Ok(Value::bool(filesystem::exists(&source))),
         "размер" | "size" => Ok(Value::int(filesystem::file_size(&source))),
         "этофайл" | "isfile" => {

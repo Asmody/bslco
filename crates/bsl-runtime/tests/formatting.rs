@@ -395,3 +395,17 @@ fn format_handles_strings_empty_values_and_malformed_patterns() {
     let defaulted = rt.call_builtin("Формат", &[Value::int(42)]).expect("Формат(value)");
     assert_eq!(value_to_string(&rt.heap, defaulted).unwrap(), "42");
 }
+
+#[test]
+fn format_and_qualifiers_reject_unbounded_digit_limits() {
+    let mut rt = Runtime::new();
+    for format in ["ЧДЦ=999999999999", "ЧЦ=999999999999"] {
+        let format_value = s(&mut rt, format);
+        let result = rt.call_builtin("Формат", &[Value::int(42), format_value]);
+        assert!(result.is_err(), "format {format:?} must be rejected: {result:?}");
+    }
+    let result = rt.new_object("КвалификаторыСтроки", &[Value::int(4_000_000_000)]);
+    assert!(result.is_err(), "huge string qualifier length must be rejected");
+    let result = rt.new_object("КвалификаторыЧисла", &[Value::int(4_000_000_000)]);
+    assert!(result.is_err(), "huge number qualifier digits must be rejected");
+}
