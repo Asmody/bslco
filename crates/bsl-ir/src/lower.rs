@@ -8,6 +8,9 @@ use bsl_syntax::{Annotation, BinaryOp, Diagnostic, DiagnosticBag, Span, UnaryOp}
 
 use crate::air::*;
 
+const MAX_EXPRESSION_DEPTH: usize = 256;
+const MAX_STATEMENT_DEPTH: usize = 64;
+
 pub struct LowerResult {
     pub module: AirModule,
     pub diagnostics: Vec<Diagnostic>,
@@ -297,6 +300,8 @@ struct FunctionLowerer<'a> {
     label_catch_depths: HashMap<String, usize>,
     current_handler: Option<HandlerScope>,
     catch_depth: usize,
+    expr_depth: usize,
+    stmt_depth: usize,
 }
 
 impl<'a> FunctionLowerer<'a> {
@@ -334,6 +339,8 @@ impl<'a> FunctionLowerer<'a> {
             label_catch_depths: HashMap::new(),
             current_handler: None,
             catch_depth: 0,
+            expr_depth: 0,
+            stmt_depth: 0,
         }
     }
 
@@ -504,7 +511,7 @@ impl<'a> FunctionLowerer<'a> {
 
     fn predeclare_labels(&mut self, stmts: &[HirStmt]) {
         let mut seen = HashMap::new();
-        self.collect_labels(stmts, &mut seen, 0, 0);
+        self.collect_labels(stmts, &mut seen, 0, 0, 0);
     }
 
     fn collect_labels(
@@ -513,7 +520,18 @@ impl<'a> FunctionLowerer<'a> {
         seen: &mut HashMap<String, BlockId>,
         depth: usize,
         catch_depth: usize,
+        recursion: usize,
     ) {
+        if recursion >= MAX_STATEMENT_DEPTH {
+            if let Some(stmt) = stmts.first() {
+                self.diag(
+                    stmt.span(),
+                    "air.nesting_too_deep",
+                    "Превышена допустимая глубина вложенности конструкций",
+                );
+            }
+            return;
+        }
         for stmt in stmts {
             match stmt {
                 HirStmt::Label { name, span } => {
@@ -538,21 +556,21 @@ impl<'a> FunctionLowerer<'a> {
                     ..
                 } => {
                     for (_, body) in branches {
-                        self.collect_labels(body, seen, depth, catch_depth);
+                        self.collect_labels(body, seen, depth, catch_depth, recursion + 1);
                     }
                     if let Some(body) = else_branch {
-                        self.collect_labels(body, seen, depth, catch_depth);
+                        self.collect_labels(body, seen, depth, catch_depth, recursion + 1);
                     }
                 }
                 HirStmt::While { body, .. } | HirStmt::For { body, .. } => {
-                    self.collect_labels(body, seen, depth, catch_depth);
+                    self.collect_labels(body, seen, depth, catch_depth, recursion + 1);
                 }
                 HirStmt::ForEach { body, .. } => {
-                    self.collect_labels(body, seen, depth + 1, catch_depth);
+                    self.collect_labels(body, seen, depth + 1, catch_depth, recursion + 1);
                 }
                 HirStmt::Try { body, except_body, .. } => {
-                    self.collect_labels(body, seen, depth, catch_depth);
-                    self.collect_labels(except_body, seen, depth, catch_depth + 1);
+                    self.collect_labels(body, seen, depth, catch_depth, recursion + 1);
+                    self.collect_labels(except_body, seen, depth, catch_depth + 1, recursion + 1);
                 }
                 _ => {}
             }
@@ -560,9 +578,21 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn lower_statements(&mut self, stmts: &[HirStmt]) {
+        if self.stmt_depth >= MAX_STATEMENT_DEPTH {
+            if let Some(stmt) = stmts.first() {
+                self.diag(
+                    stmt.span(),
+                    "air.nesting_too_deep",
+                    "Превышена допустимая глубина вложенности конструкций",
+                );
+            }
+            return;
+        }
+        self.stmt_depth += 1;
         for stmt in stmts {
             self.lower_stmt(stmt);
         }
+        self.stmt_depth -= 1;
     }
 
     fn lower_stmt(&mut self, stmt: &HirStmt) {
@@ -698,6 +728,21 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn lower_expr(&mut self, expr: &HirExpr) -> ValueId {
+        if self.expr_depth >= MAX_EXPRESSION_DEPTH {
+            self.diag(
+                expr.span(),
+                "air.nesting_too_deep",
+                "Превышена допустимая глубина вложенности выражения",
+            );
+            return self.emit_const(AirConst::Undefined);
+        }
+        self.expr_depth += 1;
+        let dest = self.lower_expr_inner(expr);
+        self.expr_depth -= 1;
+        dest
+    }
+
+    fn lower_expr_inner(&mut self, expr: &HirExpr) -> ValueId {
         match expr {
             HirExpr::Number { raw, .. } => self.emit_const(AirConst::Number(raw.clone())),
             HirExpr::String { raw, .. } => self.emit_const(AirConst::String(raw.clone())),

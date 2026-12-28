@@ -11,6 +11,8 @@ const PREC_CMP: u8 = 4;
 const PREC_ADD: u8 = 5;
 const PREC_MUL: u8 = 6;
 const PREC_UNARY: u8 = 7;
+const MAX_EXPRESSION_DEPTH: usize = 256;
+const MAX_STATEMENT_DEPTH: usize = 64;
 
 pub struct Parser<'a> {
     source: &'a SourceText,
@@ -23,6 +25,8 @@ pub struct Parser<'a> {
     module_imports: Vec<Import>,
     regions: Vec<Region>,
     region_stack: Vec<usize>,
+    expr_depth: usize,
+    stmt_depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -42,6 +46,8 @@ impl<'a> Parser<'a> {
             module_imports: Vec::new(),
             regions: Vec::new(),
             region_stack: Vec::new(),
+            expr_depth: 0,
+            stmt_depth: 0,
         }
     }
 
@@ -168,9 +174,28 @@ impl<'a> Parser<'a> {
         self.parse_bp(1)
     }
 
+    fn abort_nesting(&mut self, span: Span, message: &'static str) {
+        self.error(span, "parse.nesting_too_deep", message);
+        // Parsing is aborted after reporting excessive nesting: skipping the
+        // rest of the token stream avoids cascading diagnostics and, more
+        // importantly, unbounded recursion in error recovery.
+        self.pos = self.tokens.len();
+    }
+
     fn parse_bp(&mut self, min_bp: u8) -> Expr {
+        if self.expr_depth >= MAX_EXPRESSION_DEPTH {
+            let span = self.peek_span();
+            self.abort_nesting(
+                span,
+                "Превышена допустимая глубина вложенности выражения",
+            );
+            return Expr::Undefined { span };
+        }
+        self.expr_depth += 1;
         let lhs = self.parse_prefix();
-        self.continue_infix(lhs, min_bp)
+        let result = self.continue_infix(lhs, min_bp);
+        self.expr_depth -= 1;
+        result
     }
 
     fn continue_infix(&mut self, mut lhs: Expr, min_bp: u8) -> Expr {
@@ -560,6 +585,15 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_statements_until(&mut self, stop: &[TokenKind]) -> Vec<Stmt> {
+        if self.stmt_depth >= MAX_STATEMENT_DEPTH {
+            let span = self.peek_span();
+            self.abort_nesting(
+                span,
+                "Превышена допустимая глубина вложенности конструкций",
+            );
+            return Vec::new();
+        }
+        self.stmt_depth += 1;
         let mut statements = Vec::new();
         loop {
             while self.match_kind(TokenKind::Semicolon) {}
@@ -584,6 +618,7 @@ impl<'a> Parser<'a> {
                 );
             }
         }
+        self.stmt_depth -= 1;
         statements
     }
 

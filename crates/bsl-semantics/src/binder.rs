@@ -68,6 +68,9 @@ struct MethodPredecl {
     params: Vec<ParamInfo>,
 }
 
+const MAX_EXPRESSION_DEPTH: usize = 256;
+const MAX_STATEMENT_DEPTH: usize = 64;
+
 struct Binder<'a> {
     ast: &'a Module,
     registry: &'a ContextRegistry,
@@ -76,6 +79,8 @@ struct Binder<'a> {
     diagnostics: DiagnosticBag,
     module_vars: HashMap<String, SymbolId>,
     module_methods: HashMap<String, SymbolId>,
+    expr_depth: usize,
+    stmt_depth: usize,
 }
 
 impl<'a> Binder<'a> {
@@ -92,6 +97,8 @@ impl<'a> Binder<'a> {
             diagnostics: DiagnosticBag::default(),
             module_vars: HashMap::new(),
             module_methods: HashMap::new(),
+            expr_depth: 0,
+            stmt_depth: 0,
         }
     }
 
@@ -431,6 +438,21 @@ impl<'a> Binder<'a> {
     }
 
     fn bind_expr(&mut self, expr: &Expr, locals: &HashMap<String, SymbolId>) -> HirExpr {
+        if self.expr_depth >= MAX_EXPRESSION_DEPTH {
+            self.diag(
+                expr.span(),
+                "sem.nesting_too_deep",
+                "Превышена допустимая глубина вложенности выражения",
+            );
+            return HirExpr::Undefined { span: expr.span() };
+        }
+        self.expr_depth += 1;
+        let result = self.bind_expr_inner(expr, locals);
+        self.expr_depth -= 1;
+        result
+    }
+
+    fn bind_expr_inner(&mut self, expr: &Expr, locals: &HashMap<String, SymbolId>) -> HirExpr {
         match expr {
             Expr::Number { raw, span } => HirExpr::Number { raw: raw.clone(), span: *span },
             Expr::String { raw, span } => HirExpr::String { raw: raw.clone(), span: *span },
@@ -759,10 +781,23 @@ impl<'a> Binder<'a> {
         stmts: &[Stmt],
         locals: &HashMap<String, SymbolId>,
     ) -> Vec<HirStmt> {
-        stmts
+        if self.stmt_depth >= MAX_STATEMENT_DEPTH {
+            if let Some(stmt) = stmts.first() {
+                self.diag(
+                    stmt.span(),
+                    "sem.nesting_too_deep",
+                    "Превышена допустимая глубина вложенности конструкций",
+                );
+            }
+            return Vec::new();
+        }
+        self.stmt_depth += 1;
+        let result = stmts
             .iter()
             .filter_map(|stmt| self.bind_stmt(stmt, locals))
-            .collect()
+            .collect();
+        self.stmt_depth -= 1;
+        result
     }
 
     fn bind_stmt(

@@ -105,3 +105,17 @@ fn bare_raise_has_no_value() {
         other => panic!("expected Try, got {other:?}"),
     }
 }
+
+#[test]
+fn excessively_nested_statements_report_depth_diagnostic() {
+    let source = format!(
+        "{}А = 1;{}",
+        "Если Истина Тогда ".repeat(300),
+        " КонецЕсли;".repeat(300)
+    );
+    let (_statements, diagnostics) = parse(&source);
+    assert!(
+        diagnostics.iter().any(|d| d.code == "parse.nesting_too_deep"),
+        "expected nesting diagnostic, got {diagnostics:?}"
+    );
+}

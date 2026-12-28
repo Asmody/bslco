@@ -905,3 +905,66 @@ fn raise_span_propagates_to_bytecode_and_survives_optimization() {
         .expect("bytecode raise op");
     assert_eq!(raise_op.span, span);
 }
+
+#[test]
+fn deeply_nested_hir_reports_lowering_depth_diagnostic() {
+    let span = Span::new(SourceId(0), 0, 1);
+    let mut expr = HirExpr::Number {
+        raw: "1".to_string(),
+        span,
+    };
+    for _ in 0..300 {
+        expr = HirExpr::Unary {
+            op: bsl_syntax::UnaryOp::Not,
+            operand: Box::new(expr),
+            span,
+        };
+    }
+    let hir = HirModule {
+        imports: vec![],
+        module_objects: std::collections::HashMap::new(),
+        vars: vec![],
+        methods: vec![],
+        body: vec![HirStmt::Expr { expr, span }],
+        symbols: SymbolTable::default(),
+        span,
+    };
+    let lowered = lower_module(&hir, "t");
+    assert!(
+        lowered
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "air.nesting_too_deep"),
+        "{:?}",
+        lowered.diagnostics
+    );
+    assert_eq!(lowered.module.validate(), Ok(()));
+
+    let mut stmt = HirStmt::Break { span };
+    for _ in 0..300 {
+        stmt = HirStmt::While {
+            condition: HirExpr::Bool { value: true, span },
+            body: vec![stmt],
+            span,
+        };
+    }
+    let hir = HirModule {
+        imports: vec![],
+        module_objects: std::collections::HashMap::new(),
+        vars: vec![],
+        methods: vec![],
+        body: vec![stmt],
+        symbols: SymbolTable::default(),
+        span,
+    };
+    let lowered = lower_module(&hir, "t");
+    assert!(
+        lowered
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "air.nesting_too_deep"),
+        "{:?}",
+        lowered.diagnostics
+    );
+    assert_eq!(lowered.module.validate(), Ok(()));
+}

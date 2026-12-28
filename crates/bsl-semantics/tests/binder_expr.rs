@@ -266,3 +266,59 @@ fn module_body_unknown_identifier_is_an_error() {
     let result = bind("Неизвестно = 1;");
     assert!(error_codes(&result).contains(&"sem.unknown_identifier"));
 }
+
+#[test]
+fn deeply_nested_ast_reports_binding_depth_diagnostic() {
+    let text = SourceText::new(
+        SourceId(0),
+        "t.os",
+        "Функция Ф()\nВозврат 1;\nКонецФункции",
+    );
+    let mut parsed = parse_module(&text);
+    assert!(parsed.diagnostics.is_empty());
+    let span = parsed.module.span;
+
+    let mut expr = bsl_syntax::Expr::Number {
+        raw: "1".to_string(),
+        span,
+    };
+    for _ in 0..300 {
+        expr = bsl_syntax::Expr::Unary {
+            op: bsl_syntax::UnaryOp::Not,
+            operand: Box::new(expr),
+            span,
+        };
+    }
+    parsed.module.methods[0].body = vec![bsl_syntax::Stmt::Return {
+        value: Some(expr),
+        span,
+    }];
+    let result = bind_module(&parsed.module, &registry());
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "sem.nesting_too_deep"),
+        "{:?}",
+        result.diagnostics
+    );
+
+    let mut stmt = bsl_syntax::Stmt::Break { span };
+    for _ in 0..300 {
+        stmt = bsl_syntax::Stmt::While {
+            condition: bsl_syntax::Expr::Bool { value: true, span },
+            body: vec![stmt],
+            span,
+        };
+    }
+    parsed.module.methods[0].body = vec![stmt];
+    let result = bind_module(&parsed.module, &registry());
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "sem.nesting_too_deep"),
+        "{:?}",
+        result.diagnostics
+    );
+}

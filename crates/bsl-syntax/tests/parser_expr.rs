@@ -147,3 +147,15 @@ fn omitted_call_arguments_become_placeholders() {
         other => panic!("unexpected AST: {other:?}"),
     }
 }
+
+#[test]
+fn excessively_nested_expression_reports_depth_diagnostic() {
+    let source = format!("{}1{}", "(".repeat(300), ")".repeat(300));
+    let text = SourceText::new(SourceId(0), "t.os", &source);
+    let (expr, diagnostics) = parse_expression(&text);
+    assert!(expr.is_none());
+    assert!(
+        diagnostics.iter().any(|d| d.code == "parse.nesting_too_deep"),
+        "expected nesting diagnostic, got {diagnostics:?}"
+    );
+}
