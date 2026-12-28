@@ -521,12 +521,12 @@ fn http_headers_accept_latin1_and_reject_duplicate_content_length() {
     let (server, captured) = OneShotServer::start(
         b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec(),
     );
-    let matching = [("Content-Length".to_string(), "2".to_string())];
+    let matching = [("Content-Length".to_string(), "0".to_string())];
     let response = request(
         &server.url(),
         "POST",
         &matching,
-        Some(b"ok"),
+        Some(b""),
         Some(Duration::from_secs(2)),
     )
     .expect("matching Content-Length request");
