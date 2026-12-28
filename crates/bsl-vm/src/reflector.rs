@@ -1,3 +1,4 @@
+use bsl_runtime::table::{append_table_row, new_table_with_columns};
 use bsl_runtime::{
     parse_date_literal, parse_number_literal, DateLiteral, HeapObject, NumberLiteral, Runtime,
     RuntimeError, UnOp, Value,
@@ -158,29 +159,16 @@ fn reflector_globals_metadata(vm: &Vm, module: ModuleId, include_all: bool) -> V
         .collect()
 }
 
-fn reflection_table(runtime: &mut Runtime, columns: &[&str]) -> Result<Value, RuntimeError> {
-    let table = runtime.new_object("ТаблицаЗначений", &[])?;
-    let columns_value = runtime.member_get(table, "Колонки")?;
-    for column in columns {
-        let name = runtime.alloc_string(column);
-        runtime.call_method(columns_value, "Добавить", &[name])?;
-    }
-    Ok(table)
-}
-
 fn build_methods_table(
     runtime: &mut Runtime,
     methods: &[MethodMeta],
 ) -> Result<Value, RuntimeError> {
-    let table = reflection_table(runtime, &["Имя", "Аннотации", "Параметры"])?;
+    let table = new_table_with_columns(runtime, &["Имя", "Аннотации", "Параметры"])?;
     for method in methods {
-        let row = runtime.call_method(table, "Добавить", &[])?;
         let name = runtime.alloc_string(&method.name);
-        runtime.member_set(row, "Имя", name)?;
         let annotations = build_annotations_table(runtime, &method.annotations)?;
-        runtime.member_set(row, "Аннотации", annotations)?;
         let params = build_params_table(runtime, &method.params)?;
-        runtime.member_set(row, "Параметры", params)?;
+        append_table_row(runtime, table, vec![name, annotations, params])?;
     }
     Ok(table)
 }
@@ -189,13 +177,11 @@ fn build_properties_table(
     runtime: &mut Runtime,
     globals: &[GlobalMeta],
 ) -> Result<Value, RuntimeError> {
-    let table = reflection_table(runtime, &["Имя", "Аннотации"])?;
+    let table = new_table_with_columns(runtime, &["Имя", "Аннотации"])?;
     for global in globals {
-        let row = runtime.call_method(table, "Добавить", &[])?;
         let name = runtime.alloc_string(&global.name);
-        runtime.member_set(row, "Имя", name)?;
         let annotations = build_annotations_table(runtime, &global.annotations)?;
-        runtime.member_set(row, "Аннотации", annotations)?;
+        append_table_row(runtime, table, vec![name, annotations])?;
     }
     Ok(table)
 }
@@ -204,64 +190,71 @@ fn build_enum_properties_table(
     runtime: &mut Runtime,
     values: &[String],
 ) -> Result<Value, RuntimeError> {
-    let table = reflection_table(runtime, &["Имя"])?;
+    let table = new_table_with_columns(runtime, &["Имя"])?;
     for value in values {
-        let row = runtime.call_method(table, "Добавить", &[])?;
         let name = runtime.alloc_string(value);
-        runtime.member_set(row, "Имя", name)?;
+        append_table_row(runtime, table, vec![name])?;
     }
     Ok(table)
 }
 
 fn build_params_table(runtime: &mut Runtime, params: &[ParamMeta]) -> Result<Value, RuntimeError> {
-    let table = reflection_table(runtime, &["Имя", "Аннотации"])?;
+    let table = new_table_with_columns(runtime, &["Имя", "Аннотации"])?;
     for param in params {
-        let row = runtime.call_method(table, "Добавить", &[])?;
         let name = runtime.alloc_string(&param.name);
-        runtime.member_set(row, "Имя", name)?;
         let annotations = build_annotations_table(runtime, &param.annotations)?;
-        runtime.member_set(row, "Аннотации", annotations)?;
+        append_table_row(runtime, table, vec![name, annotations])?;
     }
     Ok(table)
+}
+
+fn append_annotation_row(
+    runtime: &mut Runtime,
+    table: Value,
+    annotation: &Annotation,
+) -> Result<Value, RuntimeError> {
+    let name = runtime.alloc_string(&annotation.name.name);
+    let params = build_annotation_params_table(runtime, &annotation.params)?;
+    append_table_row(runtime, table, vec![name, params])
 }
 
 fn build_annotations_table(
     runtime: &mut Runtime,
     annotations: &[Annotation],
 ) -> Result<Value, RuntimeError> {
-    let table = reflection_table(runtime, &["Имя", "Параметры"])?;
+    let table = new_table_with_columns(runtime, &["Имя", "Параметры"])?;
     for annotation in annotations {
-        let row = runtime.call_method(table, "Добавить", &[])?;
-        let name = runtime.alloc_string(&annotation.name.name);
-        runtime.member_set(row, "Имя", name)?;
-        let params = build_annotation_params_table(runtime, &annotation.params)?;
-        runtime.member_set(row, "Параметры", params)?;
+        append_annotation_row(runtime, table, annotation)?;
     }
     Ok(table)
+}
+
+fn build_annotation_row(
+    runtime: &mut Runtime,
+    annotation: &Annotation,
+) -> Result<Value, RuntimeError> {
+    let table = new_table_with_columns(runtime, &["Имя", "Параметры"])?;
+    append_annotation_row(runtime, table, annotation)
 }
 
 fn build_annotation_params_table(
     runtime: &mut Runtime,
     params: &[AnnotationParam],
 ) -> Result<Value, RuntimeError> {
-    let table = reflection_table(runtime, &["Имя", "Значение"])?;
+    let table = new_table_with_columns(runtime, &["Имя", "Значение"])?;
     for param in params {
-        let row = runtime.call_method(table, "Добавить", &[])?;
         let name = match &param.name {
             Some(ident) => runtime.alloc_string(&ident.name),
             None => Value::undefined(),
         };
-        runtime.member_set(row, "Имя", name)?;
         let value = match &param.value {
             None => Value::undefined(),
             Some(AnnotationValue::Annotation(inner)) => {
-                let annotation_table =
-                    build_annotations_table(runtime, std::slice::from_ref(inner.as_ref()))?;
-                runtime.index_get(annotation_table, Value::int(0))?
+                build_annotation_row(runtime, inner.as_ref())?
             }
             Some(AnnotationValue::Expr(expr)) => eval_annotation_expr(runtime, expr)?,
         };
-        runtime.member_set(row, "Значение", value)?;
+        append_table_row(runtime, table, vec![name, value])?;
     }
     Ok(table)
 }

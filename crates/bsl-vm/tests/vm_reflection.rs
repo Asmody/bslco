@@ -515,9 +515,24 @@ fn reflector_tables_survive_gc_stress() {
         .expect("methods under GC stress");
     assert!(table_count(&mut vm, methods) >= 3);
     let method = find_row(&mut vm, methods, "АннотированныйМетод");
+    assert_eq!(cell_text(&mut vm, method, "Имя"), "АннотированныйМетод");
+    assert_eq!(cell(&mut vm, method, "Индекс").tag(), ValueTag::Int);
     assert_eq!(cell_table_count(&mut vm, method, "Параметры"), 4);
     let annotations = cell(&mut vm, method, "Аннотации");
     assert_eq!(table_count(&mut vm, annotations), 5);
+    let columns = vm
+        .runtime_mut()
+        .member_get(methods, "Колонки")
+        .expect("reflection columns");
+    let name_column = vm
+        .runtime_mut()
+        .member_get(columns, "Имя")
+        .expect("reflection column Имя");
+    let name_type = vm
+        .runtime_mut()
+        .member_get(name_column, "ТипЗначения")
+        .expect("reflection column type");
+    assert_eq!(type_label(&vm, name_type), "ОписаниеТипов");
 
     let props = vm
         .call_export("main", "ВсеСвойства", vec![])

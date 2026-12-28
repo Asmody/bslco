@@ -1675,3 +1675,86 @@ fn table_index_lookup_handles_non_integral_decimals() {
     let column = s(&mut rt, "К");
     assert_eq!(call(&mut rt, table, "Найти", &[other, column]), Value::undefined());
 }
+
+#[test]
+fn direct_table_builder_creates_columns_rows_and_survives_gc() {
+    let mut rt = Runtime::new();
+    let table = bsl_runtime::table::new_table_with_columns(
+        &mut rt,
+        &["Имя", "Аннотации", "Параметры"],
+    )
+    .expect("new_table_with_columns");
+    assert_eq!(type_name(&rt.heap, table), "ТаблицаЗначений");
+    let cols = columns(&mut rt, table);
+    assert_eq!(column_count(&mut rt, table), 3);
+    let name_col = call_s(&mut rt, cols, "Найти", "Имя");
+    assert_eq!(type_name(&rt.heap, name_col), "КолонкаТаблицыЗначений");
+    let type_desc = field(&mut rt, name_col, "ТипЗначения");
+    assert_eq!(type_name(&rt.heap, type_desc), "ОписаниеТипов");
+    assert_eq!(field(&mut rt, name_col, "Ширина"), Value::int(0));
+
+    let annotations =
+        bsl_runtime::table::new_table_with_columns(&mut rt, &["Имя", "Параметры"])
+            .expect("new annotation table");
+    let annotation_name = s(&mut rt, "Аннотация");
+    let annotation_row = bsl_runtime::table::append_table_row(
+        &mut rt,
+        annotations,
+        vec![annotation_name],
+    )
+    .expect("append annotation row");
+    assert_eq!(int_value(&mut rt, annotations, "Количество", &[]), 1);
+    assert_eq!(cell_text(&mut rt, annotation_row, "Имя"), "Аннотация");
+    assert_eq!(cell(&mut rt, annotation_row, "Параметры"), Value::undefined());
+    assert_eq!(field(&mut rt, annotation_row, "Индекс"), Value::int(0));
+
+    let row_name = s(&mut rt, "Метод");
+    let row = bsl_runtime::table::append_table_row(
+        &mut rt,
+        table,
+        vec![row_name, annotations],
+    )
+    .expect("append method row");
+    assert_eq!(row_count(&mut rt, table), 1);
+    assert_eq!(cell_text(&mut rt, row, "Имя"), "Метод");
+    assert_eq!(cell(&mut rt, row, "Параметры"), Value::undefined());
+    let annotations_cell = cell(&mut rt, row, "Аннотации");
+    assert!(values_equal(&rt.heap, annotations_cell, annotations).unwrap());
+
+    let extra = call_s(&mut rt, cols, "Добавить", "Доп");
+    assert_eq!(type_name(&rt.heap, extra), "КолонкаТаблицыЗначений");
+    assert_eq!(cell(&mut rt, row, "Доп"), Value::undefined());
+
+    let table_id = table.as_obj().unwrap();
+    let row_id = row.as_obj().unwrap();
+    let annotation_id = annotations.as_obj().unwrap();
+    let annotation_row_id = annotation_row.as_obj().unwrap();
+    let name_id = row_name.heap_obj().unwrap();
+    let _ = rt.heap.collect(&[table]);
+    for id in [table_id, row_id, annotation_id, annotation_row_id, name_id] {
+        assert!(rt.heap.get(id).is_ok(), "direct table value must stay alive");
+    }
+    let _ = rt.heap.collect(&[row]);
+    assert!(rt.heap.get(table_id).is_ok(), "row owner keeps table alive");
+    assert!(
+        rt.heap.get(annotation_id).is_ok(),
+        "cell keeps nested table alive"
+    );
+}
+
+#[test]
+fn direct_table_builder_rejects_duplicate_and_invalid_columns() {
+    let mut rt = Runtime::new();
+    match bsl_runtime::table::new_table_with_columns(&mut rt, &["Имя", "имя"]) {
+        Err(RuntimeError::Bsl(message)) => {
+            assert_eq!(message, "Колонка с именем 'имя' уже существует")
+        }
+        other => panic!("expected duplicate column error, got {other:?}"),
+    }
+    match bsl_runtime::table::new_table_with_columns(&mut rt, &["1Имя"]) {
+        Err(RuntimeError::Bsl(message)) => {
+            assert_eq!(message, "Недопустимое имя колонки: 1Имя")
+        }
+        other => panic!("expected invalid column name error, got {other:?}"),
+    }
+}

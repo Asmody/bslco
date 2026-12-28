@@ -20,6 +20,7 @@ pub mod runtime;
 pub mod streams;
 pub mod strings;
 pub mod table;
+mod tabular;
 pub mod test_host;
 pub mod text_document;
 pub mod tree;

@@ -14,6 +14,7 @@ use crate::ops::{
     self, decimal_from_value, decode_string, parse_number_text, values_equal, BinOp, ParsedNumber,
 };
 use crate::runtime::Runtime;
+use crate::tabular;
 use crate::value::{ObjId, Value, ValueTag};
 
 const NOT_IN_TABLE_MESSAGE: &str = "Строка не принадлежит таблице значений";
@@ -73,6 +74,61 @@ pub(crate) fn new_value_table(runtime: &mut Runtime) -> Value {
         column_name_cache: std::cell::RefCell::new(None),
     })));
     Value::obj(id)
+}
+
+/// Builds a table with the given columns without going through BSL method
+/// dispatch. Intended for cold paths such as reflection table construction.
+pub fn new_table_with_columns(
+    runtime: &mut Runtime,
+    columns: &[&str],
+) -> Result<Value, RuntimeError> {
+    let table = new_value_table(runtime);
+    let table_id = table.as_obj().ok_or(RuntimeError::InvalidHandle)?;
+    let mut seen = HashSet::with_capacity(columns.len());
+    for column in columns {
+        validate_column_name(column)?;
+        let key = crate::ops::lower_name(column).into_owned();
+        if !seen.insert(key) {
+            return Err(duplicate_column_error(column));
+        }
+        let type_desc = validate_type_desc(runtime, Value::undefined())?;
+        let handle = alloc_column(runtime, table_id, column, type_desc, 0);
+        table_state_mut(&mut runtime.heap, table_id)?
+            .columns
+            .push(handle);
+    }
+    Ok(table)
+}
+
+/// Appends a row with already evaluated cell values, applying column type
+/// coercion and keeping table indexes in sync. Cells beyond the column count
+/// are ignored; missing cells receive the column default value.
+pub fn append_table_row(
+    runtime: &mut Runtime,
+    table: Value,
+    cells: Vec<Value>,
+) -> Result<Value, RuntimeError> {
+    let table_id = table
+        .as_obj()
+        .ok_or_else(|| RuntimeError::InvalidOperand("Ожидалась таблица значений".to_string()))?;
+    let columns = table_state(&runtime.heap, table_id)?.columns.clone();
+    let mut filled = Vec::with_capacity(columns.len());
+    for (index, handle) in columns.iter().enumerate() {
+        let column_id = handle.as_obj().ok_or(RuntimeError::InvalidHandle)?;
+        let type_desc = column_state(&runtime.heap, column_id)?.type_desc;
+        let value = match cells.get(index).copied() {
+            Some(value) => coerce_cell(runtime, type_desc, value)?,
+            None => default_cell(runtime, type_desc)?,
+        };
+        filled.push(value);
+    }
+    let position = table_state(&runtime.heap, table_id)?.rows.len();
+    let row = alloc_row(runtime, table_id, &columns, position, &filled)?;
+    table_state_mut(&mut runtime.heap, table_id)?
+        .rows
+        .push(row);
+    add_row_values_to_indices(runtime, table_id, row, &filled)?;
+    Ok(row)
 }
 
 fn name_in(name: &str, names: &[&str]) -> bool {
@@ -864,43 +920,9 @@ fn parse_sort_spec(
     table_id: ObjId,
     text: &str,
 ) -> Result<Vec<(usize, bool)>, RuntimeError> {
-    let mut keys = Vec::new();
-    for segment in text.split(',') {
-        if segment.is_empty() {
-            continue;
-        }
-        let trimmed = segment.trim();
-        if trimmed.is_empty() {
-            return Err(RuntimeError::Bsl("Неверное имя колонки".to_string()));
-        }
-        let mut tokens = trimmed.split_whitespace();
-        let Some(column_token) = tokens.next() else {
-            return Err(RuntimeError::Bsl("Неверное имя колонки".to_string()));
-        };
-        let column_index = find_column_index(&runtime.heap, table_id, column_token)?
-            .ok_or_else(|| missing_column_error(column_token))?;
-        let direction = tokens.next();
-        let extra = tokens.next();
-        if extra.is_some() {
-            return Err(RuntimeError::Bsl(
-                "Неверное значение аргумента номер 1".to_string(),
-            ));
-        }
-        let descending = match direction {
-            None => false,
-            Some(token) => match crate::ops::lower_name(token).as_str() {
-                "возр" | "asc" => false,
-                "убыв" | "desc" => true,
-                _ => {
-                    return Err(RuntimeError::Bsl(
-                        "Неверное значение аргумента номер 1".to_string(),
-                    ))
-                }
-            },
-        };
-        keys.push((column_index, descending));
-    }
-    Ok(keys)
+    tabular::parse_sort_spec_with(text, |name| {
+        find_column_index(&runtime.heap, table_id, name)
+    })
 }
 
 fn row_values_snapshot(runtime: &Runtime, row_handle: Value) -> Result<Vec<Value>, RuntimeError> {
@@ -1475,531 +1497,576 @@ pub(crate) fn call_table_method(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let args = runtime.deref_args_cow(args)?;
+    let args = args.as_ref();
     match crate::ops::lower_name(name).as_str() {
-        "добавить" => {
-            if args.len() > 1 {
-                return Err(RuntimeError::Bsl(
-                    "Слишком много фактических параметров".to_string(),
-                ));
-            }
-            let values = if let Some(arg) = args.first().copied() {
-                if matches!(arg.tag(), ValueTag::Undefined | ValueTag::Omitted) {
-                    default_values(runtime, table_id)?
+        "добавить" => table_cmd_add(runtime, table_id, args),
+        "вставить" => table_cmd_insert(runtime, table_id, name, args),
+        "удалить" => table_cmd_delete(runtime, table_id, name, args),
+        "сдвинуть" => table_cmd_shift(runtime, table_id, name, args),
+        "получить" => table_cmd_get(runtime, table_id, name, args),
+        "количество" => table_cmd_count(runtime, table_id, args),
+        "очистить" => table_cmd_clear(runtime, table_id, args),
+        "индекс" => table_cmd_index(runtime, table_id, name, args),
+        "скопировать" => table_cmd_copy(runtime, table_id, args),
+        "скопироватьколонки" => table_cmd_copy_columns(runtime, table_id, args),
+        "выгрузитьколонку" => table_cmd_unload_column(runtime, table_id, name, args),
+        "загрузитьколонку" => table_cmd_load_column(runtime, table_id, name, args),
+        "найти" => table_cmd_find(runtime, table_id, name, args),
+        "найтистроки" => table_cmd_find_rows(runtime, table_id, name, args),
+        "сортировать" => table_cmd_sort(runtime, table_id, name, args),
+        "свернуть" => table_cmd_collapse(runtime, table_id, name, args),
+        "заполнитьзначения" => table_cmd_fill_values(runtime, table_id, name, args),
+        "итог" => table_cmd_total(runtime, table_id, name, args),
+        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
+    }
+}
+
+fn row_values_for_add(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    arg: Option<Value>,
+) -> Result<Vec<Value>, RuntimeError> {
+    match arg {
+        Some(arg) if !matches!(arg.tag(), ValueTag::Undefined | ValueTag::Omitted) => {
+            copy_row_values(runtime, table_id, arg)
+        }
+        _ => default_values(runtime, table_id),
+    }
+}
+
+fn append_row_with_values(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    values: &[Value],
+) -> Result<Value, RuntimeError> {
+    let position = table_state(&runtime.heap, table_id)?.rows.len();
+    let columns = column_handles(&runtime.heap, table_id)?;
+    let row = alloc_row(runtime, table_id, &columns, position, values)?;
+    table_state_mut(&mut runtime.heap, table_id)?
+        .rows
+        .push(row);
+    add_row_values_to_indices(runtime, table_id, row, values)?;
+    Ok(row)
+}
+
+fn parse_selected_columns_arg(
+    runtime: &Runtime,
+    table_id: ObjId,
+    arg: Option<Value>,
+) -> Result<Option<Vec<usize>>, RuntimeError> {
+    match arg {
+        None => Ok(None),
+        Some(arg) => match arg.tag() {
+            ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => Ok(None),
+            ValueTag::Str => {
+                let text = decode_string(&runtime.heap, arg)?;
+                let list = parse_column_spec_list(runtime, table_id, &text)?;
+                if list.is_empty() {
+                    Ok(None)
                 } else {
-                    copy_row_values(runtime, table_id, arg)?
+                    Ok(Some(list))
                 }
+            }
+            _ => Err(invalid_argument_type_error()),
+        },
+    }
+}
+
+fn selected_columns_or_all(
+    runtime: &Runtime,
+    table_id: ObjId,
+    arg: Option<Value>,
+    column_count: usize,
+) -> Result<Vec<usize>, RuntimeError> {
+    match arg {
+        None => Ok((0..column_count).collect()),
+        Some(arg)
+            if matches!(
+                arg.tag(),
+                ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+            ) =>
+        {
+            Ok((0..column_count).collect())
+        }
+        Some(arg) if arg.tag() == ValueTag::Str => {
+            let text = decode_string(&runtime.heap, arg)?;
+            let list = parse_column_spec_list(runtime, table_id, &text)?;
+            if list.is_empty() {
+                Ok((0..column_count).collect())
             } else {
-                default_values(runtime, table_id)?
-            };
-            let position = table_state(&runtime.heap, table_id)?.rows.len();
-            let columns = column_handles(&runtime.heap, table_id)?;
-            let row = alloc_row(runtime, table_id, &columns, position, &values)?;
-            table_state_mut(&mut runtime.heap, table_id)?
-                .rows
-                .push(row);
-            add_row_values_to_indices(runtime, table_id, row, &values)?;
-            Ok(row)
+                Ok(list)
+            }
         }
-        "вставить" => {
-            if args.is_empty() {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            if args.len() > 2 {
-                return Err(RuntimeError::Bsl(
-                    "Слишком много фактических параметров".to_string(),
-                ));
-            }
-            let raw_index = parse_index_arg(&runtime.heap, args[0])?;
-            if raw_index < 0 {
-                return Err(index_range_error());
-            }
-            let len = table_state(&runtime.heap, table_id)?.rows.len();
-            let position = (raw_index as usize).min(len);
-            let values = if let Some(arg) = args.get(1).copied() {
-                if matches!(arg.tag(), ValueTag::Undefined | ValueTag::Omitted) {
-                    default_values(runtime, table_id)?
-                } else {
-                    copy_row_values(runtime, table_id, arg)?
-                }
-            } else {
-                default_values(runtime, table_id)?
-            };
-            let columns = column_handles(&runtime.heap, table_id)?;
-            let row = alloc_row(runtime, table_id, &columns, position, &values)?;
-            {
-                let state = table_state_mut(&mut runtime.heap, table_id)?;
-                state.rows.insert(position, row);
-            }
-            reindex_rows_from(runtime, table_id, position)?;
-            add_row_values_to_indices(runtime, table_id, row, &values)?;
-            Ok(row)
-        }
-        "удалить" => {
-            if args.len() != 1 {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            let position = resolve_row_position(runtime, table_id, args[0])?;
-            let removed = {
-                let state = table_state_mut(&mut runtime.heap, table_id)?;
-                state.rows.remove(position)
-            };
-            reindex_rows_from(runtime, table_id, position)?;
-            remove_row_from_indexes(runtime, table_id, removed)?;
-            Ok(Value::undefined())
-        }
-        "сдвинуть" => {
-            if args.len() != 2 {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            let source = resolve_row_position(runtime, table_id, args[0])? as i64;
-            let offset = parse_index_arg(&runtime.heap, args[1])?;
-            let len = table_state(&runtime.heap, table_id)?.rows.len() as i64;
-            let target = source as i128 + offset as i128;
-            if target < 0 || target >= len as i128 {
-                return Err(invalid_move_error());
-            }
-            let target = target as usize;
-            let start = (source as usize).min(target);
-            {
-                let state = table_state_mut(&mut runtime.heap, table_id)?;
-                let row = state.rows.remove(source as usize);
-                state.rows.insert(target, row);
-            }
-            reindex_rows_from(runtime, table_id, start)?;
-            Ok(Value::undefined())
-        }
-        "получить" => {
-            if args.len() != 1 {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            table_index_get(runtime, table_id, args[0])
-        }
-        "количество" => {
-            if !args.is_empty() {
-                return Err(RuntimeError::Bsl(
-                    "Слишком много фактических параметров".to_string(),
-                ));
-            }
-            Ok(Value::int(table_state(&runtime.heap, table_id)?.rows.len() as i64))
-        }
-        "очистить" => {
-            if !args.is_empty() {
-                return Err(RuntimeError::Bsl(
-                    "Слишком много фактических параметров".to_string(),
-                ));
-            }
-            let removed_indices = {
-                let state = table_state_mut(&mut runtime.heap, table_id)?;
-                state.rows.clear();
-                std::mem::take(&mut state.indices)
-            };
-            for handle in removed_indices {
-                if let Some(index_id) = handle.as_obj() {
-                    if let HeapObject::TableIndex(state) = runtime.heap.get_mut(index_id)? {
-                        state.map = None;
-                    }
+        Some(_) => Err(invalid_argument_type_error()),
+    }
+}
+
+fn find_row_linear(
+    runtime: &Runtime,
+    table_id: ObjId,
+    needle: Value,
+    selected_columns: &[usize],
+) -> Result<Value, RuntimeError> {
+    let row_count = table_state(&runtime.heap, table_id)?.rows.len();
+    for row_index in 0..row_count {
+        let handle = table_state(&runtime.heap, table_id)?.rows[row_index];
+        let Some(row_id) = handle.as_obj() else {
+            continue;
+        };
+        let mut matched = false;
+        {
+            let state = row_state(&runtime.heap, row_id)?;
+            for column_index in selected_columns {
+                let actual = state
+                    .cells
+                    .get(*column_index)
+                    .copied()
+                    .unwrap_or(Value::undefined());
+                if values_equal(&runtime.heap, actual, needle)? {
+                    matched = true;
+                    break;
                 }
             }
-            Ok(Value::undefined())
         }
-        "индекс" => {
-            if args.len() != 1 {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            let arg = args[0];
-            if arg.tag() != ValueTag::Obj {
-                return Err(invalid_argument_type_error());
-            }
-            let Some(id) = arg.as_obj() else {
-                return Err(invalid_argument_type_error());
-            };
-            if !matches!(runtime.heap.get(id)?, HeapObject::TableRow(_)) {
-                return Err(invalid_argument_type_error());
-            }
-            let rows = &table_state(&runtime.heap, table_id)?.rows;
-            match rows.iter().position(|handle| *handle == arg) {
-                Some(position) => Ok(Value::int(position as i64)),
-                None => Ok(Value::int(-1)),
+        if matched {
+            return Ok(handle);
+        }
+    }
+    Ok(Value::undefined())
+}
+
+fn table_cmd_add(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() > 1 {
+        return Err(tabular::too_many_arguments_error());
+    }
+    let values = row_values_for_add(runtime, table_id, args.first().copied())?;
+    append_row_with_values(runtime, table_id, &values)
+}
+
+fn table_cmd_insert(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.is_empty() {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    if args.len() > 2 {
+        return Err(tabular::too_many_arguments_error());
+    }
+    let raw_index = parse_index_arg(&runtime.heap, args[0])?;
+    if raw_index < 0 {
+        return Err(index_range_error());
+    }
+    let len = table_state(&runtime.heap, table_id)?.rows.len();
+    let position = (raw_index as usize).min(len);
+    let values = row_values_for_add(runtime, table_id, args.get(1).copied())?;
+    let columns = column_handles(&runtime.heap, table_id)?;
+    let row = alloc_row(runtime, table_id, &columns, position, &values)?;
+    {
+        let state = table_state_mut(&mut runtime.heap, table_id)?;
+        state.rows.insert(position, row);
+    }
+    reindex_rows_from(runtime, table_id, position)?;
+    add_row_values_to_indices(runtime, table_id, row, &values)?;
+    Ok(row)
+}
+
+fn table_cmd_delete(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() != 1 {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    let position = resolve_row_position(runtime, table_id, args[0])?;
+    let removed = {
+        let state = table_state_mut(&mut runtime.heap, table_id)?;
+        state.rows.remove(position)
+    };
+    reindex_rows_from(runtime, table_id, position)?;
+    remove_row_from_indexes(runtime, table_id, removed)?;
+    Ok(Value::undefined())
+}
+
+fn table_cmd_shift(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() != 2 {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    let source = resolve_row_position(runtime, table_id, args[0])? as i64;
+    let offset = parse_index_arg(&runtime.heap, args[1])?;
+    let len = table_state(&runtime.heap, table_id)?.rows.len() as i64;
+    let target = source as i128 + offset as i128;
+    if target < 0 || target >= len as i128 {
+        return Err(invalid_move_error());
+    }
+    let target = target as usize;
+    let start = (source as usize).min(target);
+    {
+        let state = table_state_mut(&mut runtime.heap, table_id)?;
+        let row = state.rows.remove(source as usize);
+        state.rows.insert(target, row);
+    }
+    reindex_rows_from(runtime, table_id, start)?;
+    Ok(Value::undefined())
+}
+
+fn table_cmd_get(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() != 1 {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    table_index_get(runtime, table_id, args[0])
+}
+
+fn table_cmd_count(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if !args.is_empty() {
+        return Err(tabular::too_many_arguments_error());
+    }
+    Ok(Value::int(table_state(&runtime.heap, table_id)?.rows.len() as i64))
+}
+
+fn table_cmd_clear(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if !args.is_empty() {
+        return Err(tabular::too_many_arguments_error());
+    }
+    let removed_indices = {
+        let state = table_state_mut(&mut runtime.heap, table_id)?;
+        state.rows.clear();
+        std::mem::take(&mut state.indices)
+    };
+    for handle in removed_indices {
+        if let Some(index_id) = handle.as_obj() {
+            if let HeapObject::TableIndex(state) = runtime.heap.get_mut(index_id)? {
+                state.map = None;
             }
         }
-        "скопировать" => {
-            if args.len() > 2 {
-                return Err(RuntimeError::Bsl(
-                    "Слишком много фактических параметров".to_string(),
-                ));
+    }
+    Ok(Value::undefined())
+}
+
+fn table_cmd_index(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() != 1 {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    let arg = args[0];
+    if arg.tag() != ValueTag::Obj {
+        return Err(invalid_argument_type_error());
+    }
+    let Some(id) = arg.as_obj() else {
+        return Err(invalid_argument_type_error());
+    };
+    if !matches!(runtime.heap.get(id)?, HeapObject::TableRow(_)) {
+        return Err(invalid_argument_type_error());
+    }
+    let rows = &table_state(&runtime.heap, table_id)?.rows;
+    match rows.iter().position(|handle| *handle == arg) {
+        Some(position) => Ok(Value::int(position as i64)),
+        None => Ok(Value::int(-1)),
+    }
+}
+
+fn table_cmd_copy(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() > 2 {
+        return Err(tabular::too_many_arguments_error());
+    }
+    let row_arg = args.first().copied().unwrap_or_else(Value::undefined);
+    let selected_rows = collect_rows_argument(runtime, table_id, row_arg)?;
+    let selected_columns =
+        parse_selected_columns_arg(runtime, table_id, args.get(1).copied())?;
+    copy_table_from(runtime, table_id, selected_columns, selected_rows)
+}
+
+fn table_cmd_copy_columns(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() > 1 {
+        return Err(tabular::too_many_arguments_error());
+    }
+    let selected_columns =
+        parse_selected_columns_arg(runtime, table_id, args.first().copied())?;
+    copy_table_from(runtime, table_id, selected_columns, Vec::new())
+}
+
+fn table_cmd_unload_column(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() != 1 {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    let column_index = resolve_column_spec(runtime, table_id, args[0])?;
+    let rows = row_handles(&runtime.heap, table_id)?;
+    let mut values = Vec::with_capacity(rows.len());
+    for handle in rows {
+        values.push(row_cell_at(&runtime.heap, table_id, handle, column_index)?);
+    }
+    Ok(runtime.alloc_array(values))
+}
+
+fn table_cmd_load_column(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() != 2 {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    let column_index = resolve_column_spec(runtime, table_id, args[1])?;
+    let items = tabular::array_items_from_value(runtime, args[0])?;
+    let rows = row_handles(&runtime.heap, table_id)?;
+    if items.len() != rows.len() {
+        return Err(RuntimeError::Bsl(
+            "Количество значений не совпадает с количеством строк таблицы".to_string(),
+        ));
+    }
+    let type_desc = column_type_desc_at(&runtime.heap, table_id, column_index)?;
+    let values = tabular::coerce_column_values(runtime, type_desc, items)?;
+    for (handle, value) in rows.iter().copied().zip(values.into_iter()) {
+        let Some(id) = handle.as_obj() else {
+            continue;
+        };
+        if let HeapObject::TableRow(state) = runtime.heap.get_mut(id)? {
+            if state.cells.len() <= column_index {
+                state.cells.resize(column_index + 1, Value::undefined());
             }
-            let row_arg = args.first().copied().unwrap_or(Value::undefined());
-            let selected_rows = collect_rows_argument(runtime, table_id, row_arg)?;
-            let selected_columns = if args.len() >= 2 {
-                match args[1].tag() {
-                    ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => None,
-                    ValueTag::Str => {
-                        let text = decode_string(&runtime.heap, args[1])?;
-                        let list = parse_column_spec_list(runtime, table_id, &text)?;
-                        if list.is_empty() {
-                            None
-                        } else {
-                            Some(list)
-                        }
-                    }
-                    _ => return Err(invalid_argument_type_error()),
-                }
-            } else {
-                None
-            };
-            copy_table_from(runtime, table_id, selected_columns, selected_rows)
+            state.cells[column_index] = value;
         }
-        "скопироватьколонки" => {
-            if args.len() > 1 {
-                return Err(RuntimeError::Bsl(
-                    "Слишком много фактических параметров".to_string(),
-                ));
-            }
-            let selected_columns = if let Some(arg) = args.first().copied() {
-                match arg.tag() {
-                    ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => None,
-                    ValueTag::Str => {
-                        let text = decode_string(&runtime.heap, arg)?;
-                        let list = parse_column_spec_list(runtime, table_id, &text)?;
-                        if list.is_empty() {
-                            None
-                        } else {
-                            Some(list)
-                        }
-                    }
-                    _ => return Err(invalid_argument_type_error()),
-                }
-            } else {
-                None
-            };
-            copy_table_from(runtime, table_id, selected_columns, Vec::new())
+    }
+    rebuild_index_maps(runtime, table_id)?;
+    Ok(Value::undefined())
+}
+
+fn table_cmd_find(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.is_empty() {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    if args.len() > 2 {
+        return Err(tabular::too_many_arguments_error());
+    }
+    let needle = args[0];
+    let table_columns = column_count(&runtime.heap, table_id)?;
+    let selected_columns =
+        selected_columns_or_all(runtime, table_id, args.get(1).copied(), table_columns)?;
+    if selected_columns.len() == 1 {
+        match lookup_indexed_row(runtime, table_id, selected_columns[0], needle)? {
+            IndexedLookup::Row(row) => return Ok(row),
+            IndexedLookup::NotFound => return Ok(Value::undefined()),
+            IndexedLookup::NoIndex => {}
         }
-        "выгрузитьколонку" => {
-            if args.len() != 1 {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            let column_index = resolve_column_spec(runtime, table_id, args[0])?;
-            let rows = row_handles(&runtime.heap, table_id)?;
-            let mut values = Vec::with_capacity(rows.len());
-            for handle in rows {
-                values.push(row_cell_at(&runtime.heap, table_id, handle, column_index)?);
-            }
-            Ok(runtime.alloc_array(values))
-        }
-        "загрузитьколонку" => {
-            if args.len() != 2 {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            let column_index = resolve_column_spec(runtime, table_id, args[1])?;
-            let source = args[0];
-            let items = match source.tag() {
-                ValueTag::Obj => {
-                    let id = source.as_obj().ok_or(RuntimeError::InvalidHandle)?;
-                    match runtime.heap.get(id)? {
-                        HeapObject::Array(items) | HeapObject::FixedArray(items) => items.clone(),
-                        _ => return Err(invalid_argument_type_error()),
-                    }
+    }
+    let table_columns = column_count(&runtime.heap, table_id)?;
+    if selected_columns.iter().any(|index| *index >= table_columns) {
+        return Err(index_range_error());
+    }
+    find_row_linear(runtime, table_id, needle, &selected_columns)
+}
+
+fn table_cmd_find_rows(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.is_empty() {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    if args.len() > 2 {
+        return Err(tabular::too_many_arguments_error());
+    }
+    let fields = match args[0].tag() {
+        ValueTag::Obj => {
+            let id = args[0].as_obj().ok_or(RuntimeError::InvalidHandle)?;
+            match runtime.heap.get(id)? {
+                HeapObject::Structure(fields) | HeapObject::FixedStructure(fields) => {
+                    fields.clone()
                 }
                 _ => return Err(invalid_argument_type_error()),
-            };
-            let rows = row_handles(&runtime.heap, table_id)?;
-            if items.len() != rows.len() {
-                return Err(RuntimeError::Bsl(
-                    "Количество значений не совпадает с количеством строк таблицы".to_string(),
-                ));
             }
-            let type_desc = column_type_desc_at(&runtime.heap, table_id, column_index)?;
-            let mut values = Vec::with_capacity(items.len());
-            for item in items {
-                values.push(coerce_cell(runtime, type_desc, item)?);
-            }
-            for (handle, value) in rows.iter().copied().zip(values.into_iter()) {
-                let Some(id) = handle.as_obj() else {
-                    continue;
-                };
+        }
+        _ => return Err(invalid_argument_type_error()),
+    };
+    let selected_columns =
+        parse_selected_columns_arg(runtime, table_id, args.get(1).copied())?;
+    let rows = filter_rows_by_structure(
+        runtime,
+        table_id,
+        &fields,
+        selected_columns.as_deref(),
+    )?;
+    Ok(runtime.alloc_array(rows))
+}
+
+fn table_cmd_sort(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() != 1 {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    if args[0].tag() != ValueTag::Str {
+        return Err(invalid_argument_type_error());
+    }
+    let text = decode_string(&runtime.heap, args[0])?;
+    let sort_keys = parse_sort_spec(runtime, table_id, &text)?;
+    if sort_keys.is_empty() {
+        return Ok(Value::undefined());
+    }
+    let rows = row_handles(&runtime.heap, table_id)?;
+    let mut keyed: Vec<(Value, Vec<SortKey>)> = Vec::with_capacity(rows.len());
+    for handle in rows {
+        let values = row_values_snapshot(runtime, handle)?;
+        let sort_values = sort_keys
+            .iter()
+            .map(|(column_index, _)| {
+                let value = values
+                    .get(*column_index)
+                    .copied()
+                    .unwrap_or(Value::undefined());
+                table_sort_key(runtime, value)
+            })
+            .collect();
+        keyed.push((handle, sort_values));
+    }
+    keyed.sort_by(|left, right| {
+        tabular::compare_sort_key_lists(&left.1, &right.1, &sort_keys)
+    });
+    {
+        let state = table_state_mut(&mut runtime.heap, table_id)?;
+        state.rows = keyed.into_iter().map(|(handle, _)| handle).collect();
+    }
+    reindex_rows(runtime, table_id)?;
+    Ok(Value::undefined())
+}
+
+fn table_cmd_collapse(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.is_empty() {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    if args.len() > 2 {
+        return Err(tabular::too_many_arguments_error());
+    }
+    if args[0].tag() != ValueTag::Str {
+        return Err(invalid_argument_type_error());
+    }
+    let key_text = decode_string(&runtime.heap, args[0])?;
+    let key_indices = parse_column_spec_list(runtime, table_id, &key_text)?;
+    let sum_indices =
+        parse_selected_columns_arg(runtime, table_id, args.get(1).copied())?
+            .unwrap_or_default();
+    collapse_table(runtime, table_id, &key_indices, &sum_indices)?;
+    Ok(Value::undefined())
+}
+
+fn table_cmd_fill_values(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() != 2 {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    let value = args[0];
+    let selected_columns = selected_columns_or_all(
+        runtime,
+        table_id,
+        Some(args[1]),
+        column_handles(&runtime.heap, table_id)?.len(),
+    )?;
+    let rows = row_handles(&runtime.heap, table_id)?;
+    for column_index in selected_columns {
+        let columns = column_handles(&runtime.heap, table_id)?;
+        let column_id = columns
+            .get(column_index)
+            .copied()
+            .ok_or_else(index_range_error)?
+            .as_obj()
+            .ok_or(RuntimeError::InvalidHandle)?;
+        let type_desc = column_state(&runtime.heap, column_id)?.type_desc;
+        let coerced = coerce_cell(runtime, type_desc, value)?;
+        for handle in &rows {
+            if let Some(id) = handle.as_obj() {
                 if let HeapObject::TableRow(state) = runtime.heap.get_mut(id)? {
                     if state.cells.len() <= column_index {
                         state.cells.resize(column_index + 1, Value::undefined());
                     }
-                    state.cells[column_index] = value;
+                    state.cells[column_index] = coerced;
                 }
             }
-            rebuild_index_maps(runtime, table_id)?;
-            Ok(Value::undefined())
         }
-        "найти" => {
-            if args.is_empty() {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            if args.len() > 2 {
-                return Err(RuntimeError::Bsl(
-                    "Слишком много фактических параметров".to_string(),
-                ));
-            }
-            let needle = args[0];
-            let table_columns = column_count(&runtime.heap, table_id)?;
-            let selected_columns: Vec<usize> = if args.len() < 2
-                || matches!(
-                    args[1].tag(),
-                    ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
-                )
-            {
-                (0..table_columns).collect()
-            } else if args[1].tag() == ValueTag::Str {
-                let text = decode_string(&runtime.heap, args[1])?;
-                let list = parse_column_spec_list(runtime, table_id, &text)?;
-                if list.is_empty() {
-                    (0..table_columns).collect()
-                } else {
-                    list
-                }
-            } else {
-                return Err(invalid_argument_type_error());
-            };
-            if selected_columns.len() == 1 {
-                match lookup_indexed_row(runtime, table_id, selected_columns[0], needle)? {
-                    IndexedLookup::Row(row) => return Ok(row),
-                    IndexedLookup::NotFound => return Ok(Value::undefined()),
-                    IndexedLookup::NoIndex => {}
-                }
-            }
-            let table_columns = column_count(&runtime.heap, table_id)?;
-            if selected_columns.iter().any(|index| *index >= table_columns) {
-                return Err(index_range_error());
-            }
-            let row_count = table_state(&runtime.heap, table_id)?.rows.len();
-            for row_index in 0..row_count {
-                let handle = table_state(&runtime.heap, table_id)?.rows[row_index];
-                let Some(row_id) = handle.as_obj() else {
-                    continue;
-                };
-                let mut matched = false;
-                {
-                    let state = row_state(&runtime.heap, row_id)?;
-                    for column_index in &selected_columns {
-                        let actual = state
-                            .cells
-                            .get(*column_index)
-                            .copied()
-                            .unwrap_or(Value::undefined());
-                        if values_equal(&runtime.heap, actual, needle)? {
-                            matched = true;
-                            break;
-                        }
-                    }
-                }
-                if matched {
-                    return Ok(handle);
-                }
-            }
-            Ok(Value::undefined())
-        }
-        "найтистроки" => {
-            if args.is_empty() {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            if args.len() > 2 {
-                return Err(RuntimeError::Bsl(
-                    "Слишком много фактических параметров".to_string(),
-                ));
-            }
-            let fields = match args[0].tag() {
-                ValueTag::Obj => {
-                    let id = args[0].as_obj().ok_or(RuntimeError::InvalidHandle)?;
-                    match runtime.heap.get(id)? {
-                        HeapObject::Structure(fields) | HeapObject::FixedStructure(fields) => {
-                            fields.clone()
-                        }
-                        _ => return Err(invalid_argument_type_error()),
-                    }
-                }
-                _ => return Err(invalid_argument_type_error()),
-            };
-            let selected_columns = if args.len() == 2
-                && !matches!(
-                    args[1].tag(),
-                    ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
-                )
-            {
-                if args[1].tag() != ValueTag::Str {
-                    return Err(invalid_argument_type_error());
-                }
-                let text = decode_string(&runtime.heap, args[1])?;
-                let list = parse_column_spec_list(runtime, table_id, &text)?;
-                if list.is_empty() {
-                    None
-                } else {
-                    Some(list)
-                }
-            } else {
-                None
-            };
-            let rows = filter_rows_by_structure(
-                runtime,
-                table_id,
-                &fields,
-                selected_columns.as_deref(),
-            )?;
-            Ok(runtime.alloc_array(rows))
-        }
-        "сортировать" => {
-            if args.len() != 1 {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            if args[0].tag() != ValueTag::Str {
-                return Err(invalid_argument_type_error());
-            }
-            let text = decode_string(&runtime.heap, args[0])?;
-            let sort_keys = parse_sort_spec(runtime, table_id, &text)?;
-            if sort_keys.is_empty() {
-                return Ok(Value::undefined());
-            }
-            let rows = row_handles(&runtime.heap, table_id)?;
-            let mut keyed: Vec<(Value, Vec<SortKey>)> = Vec::with_capacity(rows.len());
-            for handle in rows {
-                let values = row_values_snapshot(runtime, handle)?;
-                let sort_values = sort_keys
-                    .iter()
-                    .map(|(column_index, _)| {
-                        let value = values
-                            .get(*column_index)
-                            .copied()
-                            .unwrap_or(Value::undefined());
-                        table_sort_key(runtime, value)
-                    })
-                    .collect();
-                keyed.push((handle, sort_values));
-            }
-            keyed.sort_by(|left, right| {
-                for (index, (_, descending)) in sort_keys.iter().enumerate() {
-                    let (Some(left_key), Some(right_key)) =
-                        (left.1.get(index), right.1.get(index))
-                    else {
-                        continue;
-                    };
-                    let ordering = compare_sort_keys(left_key, right_key);
-                    if ordering != Ordering::Equal {
-                        return if *descending { ordering.reverse() } else { ordering };
-                    }
-                }
-                Ordering::Equal
-            });
-            {
-                let state = table_state_mut(&mut runtime.heap, table_id)?;
-                state.rows = keyed.into_iter().map(|(handle, _)| handle).collect();
-            }
-            reindex_rows(runtime, table_id)?;
-            Ok(Value::undefined())
-        }
-        "свернуть" => {
-            if args.is_empty() {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            if args.len() > 2 {
-                return Err(RuntimeError::Bsl(
-                    "Слишком много фактических параметров".to_string(),
-                ));
-            }
-            if args[0].tag() != ValueTag::Str {
-                return Err(invalid_argument_type_error());
-            }
-            let key_text = decode_string(&runtime.heap, args[0])?;
-            let key_indices = parse_column_spec_list(runtime, table_id, &key_text)?;
-            let sum_indices = if args.len() >= 2
-                && !matches!(
-                    args[1].tag(),
-                    ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
-                )
-            {
-                if args[1].tag() != ValueTag::Str {
-                    return Err(invalid_argument_type_error());
-                }
-                let text = decode_string(&runtime.heap, args[1])?;
-                parse_column_spec_list(runtime, table_id, &text)?
-            } else {
-                Vec::new()
-            };
-            collapse_table(runtime, table_id, &key_indices, &sum_indices)?;
-            Ok(Value::undefined())
-        }
-        "заполнитьзначения" => {
-            if args.len() != 2 {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            let value = args[0];
-            let selected_columns: Vec<usize> = match args[1].tag() {
-                ValueTag::Str => {
-                    let text = decode_string(&runtime.heap, args[1])?;
-                    let list = parse_column_spec_list(runtime, table_id, &text)?;
-                    if list.is_empty() {
-                        (0..column_handles(&runtime.heap, table_id)?.len()).collect()
-                    } else {
-                        list
-                    }
-                }
-                ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => {
-                    (0..column_handles(&runtime.heap, table_id)?.len()).collect()
-                }
-                _ => return Err(invalid_argument_type_error()),
-            };
-            let rows = row_handles(&runtime.heap, table_id)?;
-            for column_index in selected_columns {
-                let columns = column_handles(&runtime.heap, table_id)?;
-                let column_id = columns
-                    .get(column_index)
-                    .copied()
-                    .ok_or_else(index_range_error)?
-                    .as_obj()
-                    .ok_or(RuntimeError::InvalidHandle)?;
-                let type_desc = column_state(&runtime.heap, column_id)?.type_desc;
-                let coerced = coerce_cell(runtime, type_desc, value)?;
-                for handle in &rows {
-                    if let Some(id) = handle.as_obj() {
-                        if let HeapObject::TableRow(state) = runtime.heap.get_mut(id)? {
-                            if state.cells.len() <= column_index {
-                                state.cells.resize(column_index + 1, Value::undefined());
-                            }
-                            state.cells[column_index] = coerced;
-                        }
-                    }
-                }
-            }
-            rebuild_index_maps(runtime, table_id)?;
-            Ok(Value::undefined())
-        }
-        "итог" => {
-            if args.len() != 1 {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            let column_index = resolve_column_spec(runtime, table_id, args[0])?;
-            let type_desc = column_type_desc_at(&runtime.heap, table_id, column_index)?;
-            let types = type_desc_names(runtime, type_desc);
-            if !types.is_empty() {
-                let has_number = types.iter().any(|name| names_equal(name, "число"));
-                let has_date = types.iter().any(|name| names_equal(name, "дата"));
-                let single_string = types.len() == 1 && names_equal(&types[0], "строка");
-                if !has_number && has_date {
-                    return Ok(Value::undefined());
-                }
-                if !has_number && !single_string && !types.is_empty() {
-                    return Ok(Value::undefined());
-                }
-                let rows = row_handles(&runtime.heap, table_id)?;
-                let mut values = Vec::with_capacity(rows.len());
-                for handle in rows {
-                    values.push(row_cell_at(&runtime.heap, table_id, handle, column_index)?);
-                }
-                return sum_numeric_values(runtime, &values, single_string && !has_number);
-            }
-            let rows = row_handles(&runtime.heap, table_id)?;
-            let mut values = Vec::with_capacity(rows.len());
-            for handle in rows {
-                values.push(row_cell_at(&runtime.heap, table_id, handle, column_index)?);
-            }
-            sum_numeric_values(runtime, &values, false)
-        }
-        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
     }
+    rebuild_index_maps(runtime, table_id)?;
+    Ok(Value::undefined())
+}
+
+fn table_cmd_total(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() != 1 {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    let column_index = resolve_column_spec(runtime, table_id, args[0])?;
+    let type_desc = column_type_desc_at(&runtime.heap, table_id, column_index)?;
+    let rows = row_handles(&runtime.heap, table_id)?;
+    let mut values = Vec::with_capacity(rows.len());
+    for handle in rows {
+        values.push(row_cell_at(&runtime.heap, table_id, handle, column_index)?);
+    }
+    tabular::total_for_column(runtime, type_desc, &values)
 }
 
 fn default_values(runtime: &mut Runtime, table_id: ObjId) -> Result<Vec<Value>, RuntimeError> {
@@ -2230,21 +2297,15 @@ struct CollapseGroup {
     sums: Vec<Value>,
 }
 
-fn collapse_table(
+fn collect_collapse_groups(
     runtime: &mut Runtime,
-    table_id: ObjId,
+    rows: &[Value],
     key_indices: &[usize],
     sum_indices: &[usize],
-) -> Result<(), RuntimeError> {
-    let old_columns = column_handles(&runtime.heap, table_id)?;
-    let old_rows = row_handles(&runtime.heap, table_id)?;
-    let mut column_metadata = Vec::with_capacity(old_columns.len());
-    for handle in &old_columns {
-        column_metadata.push(column_info(&runtime.heap, *handle)?);
-    }
+) -> Result<Vec<CollapseGroup>, RuntimeError> {
     let mut groups: Vec<CollapseGroup> = Vec::new();
     let mut buckets: HashMap<u64, Vec<usize>> = HashMap::new();
-    for handle in &old_rows {
+    for handle in rows {
         let row_id = handle.as_obj().ok_or(RuntimeError::InvalidHandle)?;
         let (key_values, sum_values) = {
             let state = row_state(&runtime.heap, row_id)?;
@@ -2292,6 +2353,22 @@ fn collapse_table(
             }
         }
     }
+    Ok(groups)
+}
+
+fn collapse_table(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    key_indices: &[usize],
+    sum_indices: &[usize],
+) -> Result<(), RuntimeError> {
+    let old_columns = column_handles(&runtime.heap, table_id)?;
+    let old_rows = row_handles(&runtime.heap, table_id)?;
+    let mut column_metadata = Vec::with_capacity(old_columns.len());
+    for handle in &old_columns {
+        column_metadata.push(column_info(&runtime.heap, *handle)?);
+    }
+    let groups = collect_collapse_groups(runtime, &old_rows, key_indices, sum_indices)?;
     let mut target_indices = Vec::with_capacity(key_indices.len() + sum_indices.len());
     target_indices.extend(key_indices.iter().copied());
     target_indices.extend(sum_indices.iter().copied());
@@ -2367,6 +2444,7 @@ pub(crate) fn call_table_columns_method(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let args = runtime.deref_args_cow(args)?;
+    let args = args.as_ref();
     let table_id = match runtime.heap.get(columns_id)? {
         HeapObject::TableColumns(state) => state.table,
         _ => {
@@ -2376,239 +2454,285 @@ pub(crate) fn call_table_columns_method(
         }
     };
     match crate::ops::lower_name(name).as_str() {
-        "добавить" => {
-            if args.is_empty() {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            if args.len() > 2 {
-                return Err(RuntimeError::Bsl(
-                    "Слишком много фактических параметров".to_string(),
-                ));
-            }
-            if args[0].tag() != ValueTag::Str {
-                return Err(invalid_argument_type_error());
-            }
-            let column_name = decode_string(&runtime.heap, args[0])?;
-            validate_column_name(&column_name)?;
-            if find_column_index(&runtime.heap, table_id, &column_name)?.is_some() {
-                return Err(duplicate_column_error(&column_name));
-            }
-            let type_desc = if let Some(arg) = args.get(1).copied() {
-                validate_type_desc(runtime, arg)?
-            } else {
-                validate_type_desc(runtime, Value::undefined())?
-            };
-            let default = default_cell(runtime, type_desc)?;
-            let column = alloc_column(runtime, table_id, &column_name, type_desc, 0);
-            let row_ids = collect_table_row_ids(&mut runtime.heap, table_id)?;
-            for row_id in row_ids {
-                if let HeapObject::TableRow(state) = runtime.heap.get_mut(row_id)? {
-                    state.cells.push(default);
-                }
-            }
-            {
-                let state = table_state_mut(&mut runtime.heap, table_id)?;
-                state.columns.push(column);
-                state.column_name_cache.borrow_mut().take();
-            }
-            Ok(column)
-        }
-        "вставить" => {
-            if args.len() < 2 {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            if args.len() > 3 {
-                return Err(RuntimeError::Bsl(
-                    "Слишком много фактических параметров".to_string(),
-                ));
-            }
-            let raw_index = parse_strict_index(&runtime.heap, args[0])?;
-            if raw_index < 0 {
-                return Err(index_range_error());
-            }
-            if args[1].tag() != ValueTag::Str {
-                return Err(invalid_argument_type_error());
-            }
-            let column_name = decode_string(&runtime.heap, args[1])?;
-            validate_column_name(&column_name)?;
-            if find_column_index(&runtime.heap, table_id, &column_name)?.is_some() {
-                return Err(duplicate_column_error(&column_name));
-            }
-            let type_desc = if let Some(arg) = args.get(2).copied() {
-                validate_type_desc(runtime, arg)?
-            } else {
-                validate_type_desc(runtime, Value::undefined())?
-            };
-            let default = default_cell(runtime, type_desc)?;
-            let column = alloc_column(runtime, table_id, &column_name, type_desc, 0);
-            let position = {
-                let state = table_state_mut(&mut runtime.heap, table_id)?;
-                let position = (raw_index as usize).min(state.columns.len());
-                state.columns.insert(position, column);
-                state.column_name_cache.borrow_mut().take();
-                position
-            };
-            let row_ids = collect_table_row_ids(&mut runtime.heap, table_id)?;
-            for row_id in row_ids {
-                if let HeapObject::TableRow(state) = runtime.heap.get_mut(row_id)? {
-                    let position = position.min(state.cells.len());
-                    state.cells.insert(position, default);
-                }
-            }
-            Ok(column)
-        }
-        "удалить" => {
-            if args.len() != 1 {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            let position = resolve_column_spec(runtime, table_id, args[0])?;
-            let removed_column = column_handles(&runtime.heap, table_id)?
-                .get(position)
-                .copied()
-                .ok_or_else(index_range_error)?;
-            let removed_name = column_name_of(&runtime.heap, removed_column)?;
-            {
-                let state = table_state_mut(&mut runtime.heap, table_id)?;
-                state.columns.remove(position);
-                state.column_name_cache.borrow_mut().take();
-            }
-            let row_ids = collect_table_row_ids(&mut runtime.heap, table_id)?;
-            for row_id in row_ids {
-                if let HeapObject::TableRow(state) = runtime.heap.get_mut(row_id)? {
-                    if position < state.cells.len() {
-                        state.cells.remove(position);
-                    }
-                }
-            }
-            remove_field_from_indexes(runtime, table_id, &removed_name)?;
-            rebuild_index_maps(runtime, table_id)?;
-            Ok(Value::undefined())
-        }
-        "сдвинуть" => {
-            if args.len() != 2 {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            let source = resolve_column_spec(runtime, table_id, args[0])? as i64;
-            let offset = parse_index_arg(&runtime.heap, args[1])?;
-            let len = column_count(&runtime.heap, table_id)? as i64;
-            let target = source as i128 + offset as i128;
-            if target < 0 || target >= len as i128 {
-                return Err(invalid_move_error());
-            }
-            let target = target as usize;
-            {
-                let state = table_state_mut(&mut runtime.heap, table_id)?;
-                let column = state.columns.remove(source as usize);
-                state.columns.insert(target, column);
-                state.column_name_cache.borrow_mut().take();
-            }
-            let row_ids = collect_table_row_ids(&mut runtime.heap, table_id)?;
-            for row_id in row_ids {
-                if let HeapObject::TableRow(state) = runtime.heap.get_mut(row_id)? {
-                    let source = source as usize;
-                    if source < state.cells.len() {
-                        let value = state.cells.remove(source);
-                        let target = target.min(state.cells.len());
-                        state.cells.insert(target, value);
-                    }
-                }
-            }
-            Ok(Value::undefined())
-        }
-        "найти" => {
-            if args.len() != 1 {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            if args[0].tag() != ValueTag::Str {
-                return Err(invalid_argument_type_error());
-            }
-            let column_name = decode_string(&runtime.heap, args[0])?;
-            match find_column_index(&runtime.heap, table_id, &column_name)? {
-                Some(position) => {
-                    let columns = column_handles(&runtime.heap, table_id)?;
-                    Ok(columns.get(position).copied().unwrap_or(Value::undefined()))
-                }
-                None => Ok(Value::undefined()),
-            }
-        }
-        "индекс" => {
-            if args.len() != 1 {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            match args[0].tag() {
-                ValueTag::Str => {
-                    let column_name = decode_string(&runtime.heap, args[0])?;
-                    match find_column_index(&runtime.heap, table_id, &column_name)? {
-                        Some(position) => Ok(Value::int(position as i64)),
-                        None => Ok(Value::int(-1)),
-                    }
-                }
-                ValueTag::Obj => {
-                    let Some(id) = args[0].as_obj() else {
-                        return Err(invalid_argument_type_error());
-                    };
-                    let is_column = matches!(runtime.heap.get(id)?, HeapObject::TableColumn(_));
-                    if !is_column {
-                        return Err(invalid_argument_type_error());
-                    }
-                    let columns = column_handles(&runtime.heap, table_id)?;
-                    match columns.iter().position(|handle| *handle == args[0]) {
-                        Some(position) => Ok(Value::int(position as i64)),
-                        None => Err(invalid_argument_type_error()),
-                    }
-                }
-                _ => Err(invalid_argument_type_error()),
-            }
-        }
-        "получить" => {
-            if args.len() != 1 {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            let position = parse_strict_index(&runtime.heap, args[0])?;
-            let columns = column_handles(&runtime.heap, table_id)?;
-            if position < 0 || position as u128 >= columns.len() as u128 {
-                return Err(index_range_error());
-            }
-            Ok(columns[position as usize])
-        }
-        "количество" => {
-            if !args.is_empty() {
-                return Err(RuntimeError::Bsl(
-                    "Слишком много фактических параметров".to_string(),
-                ));
-            }
-            Ok(Value::int(column_handles(&runtime.heap, table_id)?.len() as i64))
-        }
-        "очистить" => {
-            if !args.is_empty() {
-                return Err(RuntimeError::Bsl(
-                    "Слишком много фактических параметров".to_string(),
-                ));
-            }
-            {
-                let state = table_state_mut(&mut runtime.heap, table_id)?;
-                state.columns.clear();
-                state.column_name_cache.borrow_mut().take();
-            }
-            let row_ids = collect_table_row_ids(&mut runtime.heap, table_id)?;
-            for row_id in row_ids {
-                if let HeapObject::TableRow(state) = runtime.heap.get_mut(row_id)? {
-                    state.cells.clear();
-                }
-            }
-            let index_handles = table_state(&runtime.heap, table_id)?.indices.clone();
-            for handle in index_handles {
-                if let Some(index_id) = handle.as_obj() {
-                    if let HeapObject::TableIndex(state) = runtime.heap.get_mut(index_id)? {
-                        state.columns.clear();
-                        state.map = None;
-                    }
-                }
-            }
-            Ok(Value::undefined())
-        }
+        "добавить" => table_columns_cmd_add(runtime, table_id, name, args),
+        "вставить" => table_columns_cmd_insert(runtime, table_id, name, args),
+        "удалить" => table_columns_cmd_delete(runtime, table_id, name, args),
+        "сдвинуть" => table_columns_cmd_shift(runtime, table_id, name, args),
+        "найти" => table_columns_cmd_find(runtime, table_id, name, args),
+        "индекс" => table_columns_cmd_index(runtime, table_id, name, args),
+        "получить" => table_columns_cmd_get(runtime, table_id, name, args),
+        "количество" => table_columns_cmd_count(runtime, table_id, args),
+        "очистить" => table_columns_cmd_clear(runtime, table_id, args),
         _ => Err(RuntimeError::UnknownMethod(name.to_string())),
     }
+}
+
+fn for_each_table_row_cells_mut(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    mut update: impl FnMut(&mut Vec<Value>),
+) -> Result<(), RuntimeError> {
+    let row_ids = collect_table_row_ids(&mut runtime.heap, table_id)?;
+    for row_id in row_ids {
+        if let HeapObject::TableRow(state) = runtime.heap.get_mut(row_id)? {
+            update(&mut state.cells);
+        }
+    }
+    Ok(())
+}
+
+fn table_columns_cmd_add(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.is_empty() {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    if args.len() > 2 {
+        return Err(tabular::too_many_arguments_error());
+    }
+    if args[0].tag() != ValueTag::Str {
+        return Err(invalid_argument_type_error());
+    }
+    let column_name = decode_string(&runtime.heap, args[0])?;
+    validate_column_name(&column_name)?;
+    if find_column_index(&runtime.heap, table_id, &column_name)?.is_some() {
+        return Err(duplicate_column_error(&column_name));
+    }
+    let type_desc = validate_type_desc(
+        runtime,
+        args.get(1).copied().unwrap_or_else(Value::undefined),
+    )?;
+    let default = default_cell(runtime, type_desc)?;
+    let column = alloc_column(runtime, table_id, &column_name, type_desc, 0);
+    for_each_table_row_cells_mut(runtime, table_id, |cells| cells.push(default))?;
+    {
+        let state = table_state_mut(&mut runtime.heap, table_id)?;
+        state.columns.push(column);
+        state.column_name_cache.borrow_mut().take();
+    }
+    Ok(column)
+}
+
+fn table_columns_cmd_insert(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() < 2 {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    if args.len() > 3 {
+        return Err(tabular::too_many_arguments_error());
+    }
+    let raw_index = parse_strict_index(&runtime.heap, args[0])?;
+    if raw_index < 0 {
+        return Err(index_range_error());
+    }
+    if args[1].tag() != ValueTag::Str {
+        return Err(invalid_argument_type_error());
+    }
+    let column_name = decode_string(&runtime.heap, args[1])?;
+    validate_column_name(&column_name)?;
+    if find_column_index(&runtime.heap, table_id, &column_name)?.is_some() {
+        return Err(duplicate_column_error(&column_name));
+    }
+    let type_desc = validate_type_desc(
+        runtime,
+        args.get(2).copied().unwrap_or_else(Value::undefined),
+    )?;
+    let default = default_cell(runtime, type_desc)?;
+    let column = alloc_column(runtime, table_id, &column_name, type_desc, 0);
+    let position = {
+        let state = table_state_mut(&mut runtime.heap, table_id)?;
+        let position = (raw_index as usize).min(state.columns.len());
+        state.columns.insert(position, column);
+        state.column_name_cache.borrow_mut().take();
+        position
+    };
+    for_each_table_row_cells_mut(runtime, table_id, |cells| {
+        let position = position.min(cells.len());
+        cells.insert(position, default);
+    })?;
+    Ok(column)
+}
+
+fn table_columns_cmd_delete(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() != 1 {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    let position = resolve_column_spec(runtime, table_id, args[0])?;
+    let removed_column = column_handles(&runtime.heap, table_id)?
+        .get(position)
+        .copied()
+        .ok_or_else(index_range_error)?;
+    let removed_name = column_name_of(&runtime.heap, removed_column)?;
+    {
+        let state = table_state_mut(&mut runtime.heap, table_id)?;
+        state.columns.remove(position);
+        state.column_name_cache.borrow_mut().take();
+    }
+    for_each_table_row_cells_mut(runtime, table_id, |cells| {
+        if position < cells.len() {
+            cells.remove(position);
+        }
+    })?;
+    remove_field_from_indexes(runtime, table_id, &removed_name)?;
+    rebuild_index_maps(runtime, table_id)?;
+    Ok(Value::undefined())
+}
+
+fn table_columns_cmd_shift(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() != 2 {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    let source = resolve_column_spec(runtime, table_id, args[0])? as i64;
+    let offset = parse_index_arg(&runtime.heap, args[1])?;
+    let len = column_count(&runtime.heap, table_id)? as i64;
+    let target = source as i128 + offset as i128;
+    if target < 0 || target >= len as i128 {
+        return Err(invalid_move_error());
+    }
+    let target = target as usize;
+    {
+        let state = table_state_mut(&mut runtime.heap, table_id)?;
+        let column = state.columns.remove(source as usize);
+        state.columns.insert(target, column);
+        state.column_name_cache.borrow_mut().take();
+    }
+    for_each_table_row_cells_mut(runtime, table_id, |cells| {
+        let source = source as usize;
+        if source < cells.len() {
+            let value = cells.remove(source);
+            let target = target.min(cells.len());
+            cells.insert(target, value);
+        }
+    })?;
+    Ok(Value::undefined())
+}
+
+fn table_columns_cmd_find(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() != 1 {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    if args[0].tag() != ValueTag::Str {
+        return Err(invalid_argument_type_error());
+    }
+    let column_name = decode_string(&runtime.heap, args[0])?;
+    match find_column_index(&runtime.heap, table_id, &column_name)? {
+        Some(position) => {
+            let columns = column_handles(&runtime.heap, table_id)?;
+            Ok(columns.get(position).copied().unwrap_or(Value::undefined()))
+        }
+        None => Ok(Value::undefined()),
+    }
+}
+
+fn table_columns_cmd_index(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() != 1 {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    match args[0].tag() {
+        ValueTag::Str => {
+            let column_name = decode_string(&runtime.heap, args[0])?;
+            match find_column_index(&runtime.heap, table_id, &column_name)? {
+                Some(position) => Ok(Value::int(position as i64)),
+                None => Ok(Value::int(-1)),
+            }
+        }
+        ValueTag::Obj => {
+            let Some(id) = args[0].as_obj() else {
+                return Err(invalid_argument_type_error());
+            };
+            let is_column = matches!(runtime.heap.get(id)?, HeapObject::TableColumn(_));
+            if !is_column {
+                return Err(invalid_argument_type_error());
+            }
+            let columns = column_handles(&runtime.heap, table_id)?;
+            match columns.iter().position(|handle| *handle == args[0]) {
+                Some(position) => Ok(Value::int(position as i64)),
+                None => Err(invalid_argument_type_error()),
+            }
+        }
+        _ => Err(invalid_argument_type_error()),
+    }
+}
+
+fn table_columns_cmd_get(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() != 1 {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    let position = parse_strict_index(&runtime.heap, args[0])?;
+    let columns = column_handles(&runtime.heap, table_id)?;
+    if position < 0 || position as u128 >= columns.len() as u128 {
+        return Err(index_range_error());
+    }
+    Ok(columns[position as usize])
+}
+
+fn table_columns_cmd_count(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if !args.is_empty() {
+        return Err(tabular::too_many_arguments_error());
+    }
+    Ok(Value::int(column_handles(&runtime.heap, table_id)?.len() as i64))
+}
+
+fn table_columns_cmd_clear(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if !args.is_empty() {
+        return Err(tabular::too_many_arguments_error());
+    }
+    {
+        let state = table_state_mut(&mut runtime.heap, table_id)?;
+        state.columns.clear();
+        state.column_name_cache.borrow_mut().take();
+    }
+    for_each_table_row_cells_mut(runtime, table_id, |cells| cells.clear())?;
+    let index_handles = table_state(&runtime.heap, table_id)?.indices.clone();
+    for handle in index_handles {
+        if let Some(index_id) = handle.as_obj() {
+            if let HeapObject::TableIndex(state) = runtime.heap.get_mut(index_id)? {
+                state.columns.clear();
+                state.map = None;
+            }
+        }
+    }
+    Ok(Value::undefined())
 }
 
 pub(crate) fn call_table_column_method(
@@ -2671,112 +2795,139 @@ pub(crate) fn call_table_indices_method(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     let args = runtime.deref_args_cow(args)?;
-    let table_id = match runtime.heap.get(indices_id)? {
-        HeapObject::TableIndices(state) => state.table,
-        _ => {
-            return Err(RuntimeError::InvalidOperand(
-                "Ожидалась коллекция индексов".to_string(),
-            ))
-        }
-    };
+    let args = args.as_ref();
+    let table_id = table_indices_table_id(runtime, indices_id)?;
     match crate::ops::lower_name(name).as_str() {
-        "добавить" => {
-            if args.len() != 1 {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            if args[0].tag() != ValueTag::Str {
-                return Err(invalid_argument_type_error());
-            }
-            let text = decode_string(&runtime.heap, args[0])?;
-            let indices = parse_column_spec_list(runtime, table_id, &text)?;
-            if indices.is_empty() {
-                return Err(invalid_argument_type_error());
-            }
-            let mut column_names = Vec::with_capacity(indices.len());
-            for index in indices {
-                column_names.push(column_name_at(&runtime.heap, table_id, index)?);
-            }
-            let index_id = runtime.heap.alloc(HeapObject::TableIndex(Box::new(TableIndexState {
-                table: table_id,
-                columns: column_names,
-                map: None,
-            })));
-            let index = Value::obj(index_id);
-            table_state_mut(&mut runtime.heap, table_id)?
-                .indices
-                .push(index);
-            rebuild_index_maps(runtime, table_id)?;
-            Ok(index)
-        }
-        "удалить" => {
-            if args.len() != 1 {
-                return Err(RuntimeError::InsufficientArguments(name.to_string()));
-            }
-            match args[0].tag() {
-                ValueTag::Obj => {
-                    let indices = table_state(&runtime.heap, table_id)?.indices.clone();
-                    let Some(position) = indices.iter().position(|handle| *handle == args[0]) else {
-                        return Err(invalid_argument_type_error());
-                    };
-                    let removed = table_state_mut(&mut runtime.heap, table_id)?
-                        .indices
-                        .remove(position);
-                    if let Some(index_id) = removed.as_obj() {
-                        if let HeapObject::TableIndex(state) = runtime.heap.get_mut(index_id)? {
-                            state.map = None;
-                        }
-                    }
-                }
-                ValueTag::Int | ValueTag::Decimal => {
-                    let position = parse_strict_index(&runtime.heap, args[0])?;
-                    let len = table_state(&runtime.heap, table_id)?.indices.len();
-                    if position < 0 || position as u128 >= len as u128 {
-                        return Err(index_range_error());
-                    }
-                    let removed = table_state_mut(&mut runtime.heap, table_id)?
-                        .indices
-                        .remove(position as usize);
-                    if let Some(index_id) = removed.as_obj() {
-                        if let HeapObject::TableIndex(state) = runtime.heap.get_mut(index_id)? {
-                            state.map = None;
-                        }
-                    }
-                }
-                _ => return Err(invalid_argument_type_error()),
-            }
-            Ok(Value::undefined())
-        }
-        "количество" => {
-            if !args.is_empty() {
-                return Err(RuntimeError::Bsl(
-                    "Слишком много фактических параметров".to_string(),
-                ));
-            }
-            Ok(Value::int(
-                table_state(&runtime.heap, table_id)?.indices.len() as i64,
-            ))
-        }
-        "очистить" => {
-            if !args.is_empty() {
-                return Err(RuntimeError::Bsl(
-                    "Слишком много фактических параметров".to_string(),
-                ));
-            }
-            let removed = {
-                let state = table_state_mut(&mut runtime.heap, table_id)?;
-                std::mem::take(&mut state.indices)
-            };
-            for handle in removed {
-                if let Some(index_id) = handle.as_obj() {
-                    if let HeapObject::TableIndex(state) = runtime.heap.get_mut(index_id)? {
-                        state.map = None;
-                    }
-                }
-            }
-            Ok(Value::undefined())
-        }
+        "добавить" => table_indices_cmd_add(runtime, table_id, name, args),
+        "удалить" => table_indices_cmd_delete(runtime, table_id, name, args),
+        "количество" => table_indices_cmd_count(runtime, table_id, args),
+        "очистить" => table_indices_cmd_clear(runtime, table_id, args),
         _ => Err(RuntimeError::UnknownMethod(name.to_string())),
     }
+}
+
+fn table_indices_table_id(runtime: &Runtime, indices_id: ObjId) -> Result<ObjId, RuntimeError> {
+    match runtime.heap.get(indices_id)? {
+        HeapObject::TableIndices(state) => Ok(state.table),
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидалась коллекция индексов".to_string(),
+        )),
+    }
+}
+
+fn remove_index_at(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    position: usize,
+) -> Result<(), RuntimeError> {
+    let removed = table_state_mut(&mut runtime.heap, table_id)?
+        .indices
+        .remove(position);
+    if let Some(index_id) = removed.as_obj() {
+        if let HeapObject::TableIndex(state) = runtime.heap.get_mut(index_id)? {
+            state.map = None;
+        }
+    }
+    Ok(())
+}
+
+fn table_indices_cmd_add(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() != 1 {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    if args[0].tag() != ValueTag::Str {
+        return Err(invalid_argument_type_error());
+    }
+    let text = decode_string(&runtime.heap, args[0])?;
+    let indices = parse_column_spec_list(runtime, table_id, &text)?;
+    if indices.is_empty() {
+        return Err(invalid_argument_type_error());
+    }
+    let mut column_names = Vec::with_capacity(indices.len());
+    for index in indices {
+        column_names.push(column_name_at(&runtime.heap, table_id, index)?);
+    }
+    let index_id = runtime.heap.alloc(HeapObject::TableIndex(Box::new(TableIndexState {
+        table: table_id,
+        columns: column_names,
+        map: None,
+    })));
+    let index = Value::obj(index_id);
+    table_state_mut(&mut runtime.heap, table_id)?
+        .indices
+        .push(index);
+    rebuild_index_maps(runtime, table_id)?;
+    Ok(index)
+}
+
+fn table_indices_cmd_delete(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() != 1 {
+        return Err(tabular::insufficient_arguments_error(name));
+    }
+    match args[0].tag() {
+        ValueTag::Obj => {
+            let indices = table_state(&runtime.heap, table_id)?.indices.clone();
+            let Some(position) = indices.iter().position(|handle| *handle == args[0]) else {
+                return Err(invalid_argument_type_error());
+            };
+            remove_index_at(runtime, table_id, position)?;
+        }
+        ValueTag::Int | ValueTag::Decimal => {
+            let position = parse_strict_index(&runtime.heap, args[0])?;
+            let len = table_state(&runtime.heap, table_id)?.indices.len();
+            if position < 0 || position as u128 >= len as u128 {
+                return Err(index_range_error());
+            }
+            remove_index_at(runtime, table_id, position as usize)?;
+        }
+        _ => return Err(invalid_argument_type_error()),
+    }
+    Ok(Value::undefined())
+}
+
+fn table_indices_cmd_count(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if !args.is_empty() {
+        return Err(tabular::too_many_arguments_error());
+    }
+    Ok(Value::int(
+        table_state(&runtime.heap, table_id)?.indices.len() as i64,
+    ))
+}
+
+fn table_indices_cmd_clear(
+    runtime: &mut Runtime,
+    table_id: ObjId,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if !args.is_empty() {
+        return Err(tabular::too_many_arguments_error());
+    }
+    let removed = {
+        let state = table_state_mut(&mut runtime.heap, table_id)?;
+        std::mem::take(&mut state.indices)
+    };
+    for handle in removed {
+        if let Some(index_id) = handle.as_obj() {
+            if let HeapObject::TableIndex(state) = runtime.heap.get_mut(index_id)? {
+                state.map = None;
+            }
+        }
+    }
+    Ok(Value::undefined())
 }
 
 pub(crate) fn call_table_index_method(
