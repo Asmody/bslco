@@ -1738,3 +1738,31 @@ fn e2e_error_info_cause_rerase_and_short_runtime_errors() {
         expected_error: None,
     });
 }
+
+#[test]
+fn e2e_one_c_regex_global_api_matches_vm() {
+    let source = r#"
+Процедура Запустить()
+    Результат = СтрНайтиПоРегулярномуВыражению("abc 123", "(\d+)");
+    Сообщить("start=" + Строка(Результат.НачальнаяПозиция));
+    Сообщить("len=" + Строка(Результат.Длина));
+    Сообщить("value=" + Результат.Значение);
+    Группы = Результат.ПолучитьГруппы();
+    Сообщить("groups=" + Строка(Группы.Количество()));
+    Сообщить("g1=" + Группы[1].Значение);
+    Последнее = СтрНайтиПоРегулярномуВыражению(
+        "abc abc", "abc", НаправлениеПоиска.СКонца);
+    Сообщить("last=" + Строка(Последнее.НачальнаяПозиция));
+    Сообщить("replace=" + СтрЗаменитьПоРегулярномуВыражению("a1 b2", "([a-z])(\d)", "$2$1"));
+КонецПроцедуры
+Запустить();
+"#;
+    run_differential(DifferentialCase {
+        name: "regex_1c_api",
+        files: &[("main.os", source)],
+        main: "main.os",
+        expected_stdout: "start=5\nlen=3\nvalue=123\ngroups=2\ng1=123\nlast=5\nreplace=1a 2b\n",
+        expected_exit: 0,
+        expected_error: None,
+    });
+}

@@ -814,6 +814,24 @@ impl Runtime {
                     Err(RuntimeError::UnknownMember(name.to_string()))
                 }
             }
+            ObjectKind::RegexSearchResult => {
+                if let Some(value) =
+                    crate::regex::search_result_member_get(self, object_id, name)?
+                {
+                    Ok(value)
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::RegexSearchGroup => {
+                if let Some(value) =
+                    crate::regex::search_group_member_get(self, object_id, name)?
+                {
+                    Ok(value)
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
             ObjectKind::HttpConnection => {
                 if let Some(value) = crate::http::connection_member_get(self, object_id, name)? {
                     Ok(value)
@@ -931,7 +949,11 @@ impl Runtime {
             ObjectKind::RegexMatchCollection
             | ObjectKind::RegexMatch
             | ObjectKind::RegexGroupCollection
-            | ObjectKind::RegexGroup => Err(RuntimeError::UnknownMember(name.to_string())),
+            | ObjectKind::RegexGroup
+            | ObjectKind::RegexSearchResult
+            | ObjectKind::RegexSearchGroup => {
+                Err(RuntimeError::UnknownMember(name.to_string()))
+            }
             ObjectKind::HttpConnection => {
                 crate::http::connection_member_set(self, object_id, name, value)
             }
@@ -1046,6 +1068,8 @@ impl Runtime {
                     ObjectKind::RegexPattern
                     | ObjectKind::RegexMatch
                     | ObjectKind::RegexGroup
+                    | ObjectKind::RegexSearchResult
+                    | ObjectKind::RegexSearchGroup
                     | ObjectKind::HttpConnection
                     | ObjectKind::HttpRequest
                     | ObjectKind::HttpResponse
@@ -1140,6 +1164,8 @@ impl Runtime {
                     ObjectKind::RegexPattern
                     | ObjectKind::RegexMatch
                     | ObjectKind::RegexGroup
+                    | ObjectKind::RegexSearchResult
+                    | ObjectKind::RegexSearchGroup
                     | ObjectKind::HttpConnection
                     | ObjectKind::HttpRequest
                     | ObjectKind::HttpResponse
@@ -1282,6 +1308,12 @@ impl Runtime {
                 crate::regex::call_group_collection_method(self, object_id, name, args)
             }
             ObjectKind::RegexGroup => Err(RuntimeError::UnknownMethod(name.to_string())),
+            ObjectKind::RegexSearchResult => {
+                crate::regex::call_search_result_method(self, object_id, name, args)
+            }
+            ObjectKind::RegexSearchGroup => {
+                Err(RuntimeError::UnknownMethod(name.to_string()))
+            }
             ObjectKind::HttpConnection => {
                 crate::http::call_connection_method(self, object_id, name, args)
             }
@@ -1363,6 +1395,9 @@ impl Runtime {
             }
             crate::builtins::BuiltinKind::Streams => {
                 crate::streams::call_builtin(self, name, &args).unwrap_or_else(|| Err(unknown()))
+            }
+            crate::builtins::BuiltinKind::Regex => {
+                crate::regex::call_builtin(self, name, &args).unwrap_or_else(|| Err(unknown()))
             }
         }
     }
@@ -3315,6 +3350,8 @@ impl Runtime {
                     | HeapObject::RegexPattern(_)
                     | HeapObject::RegexMatch(_)
                     | HeapObject::RegexGroup(_)
+                    | HeapObject::RegexSearchResult(_)
+                    | HeapObject::RegexSearchGroup(_)
                     | HeapObject::HttpConnection(_)
                     | HeapObject::HttpRequest(_)
                     | HeapObject::HttpResponse(_)
@@ -4149,6 +4186,8 @@ enum ObjectKind {
     RegexMatch,
     RegexGroupCollection,
     RegexGroup,
+    RegexSearchResult,
+    RegexSearchGroup,
     HttpConnection,
     HttpRequest,
     HttpResponse,
@@ -4199,6 +4238,8 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::RegexMatch(_) => ObjectKind::RegexMatch,
         HeapObject::RegexGroupCollection(_) => ObjectKind::RegexGroupCollection,
         HeapObject::RegexGroup(_) => ObjectKind::RegexGroup,
+        HeapObject::RegexSearchResult(_) => ObjectKind::RegexSearchResult,
+        HeapObject::RegexSearchGroup(_) => ObjectKind::RegexSearchGroup,
         HeapObject::HttpConnection(_) => ObjectKind::HttpConnection,
         HeapObject::HttpRequest(_) => ObjectKind::HttpRequest,
         HeapObject::HttpResponse(_) => ObjectKind::HttpResponse,

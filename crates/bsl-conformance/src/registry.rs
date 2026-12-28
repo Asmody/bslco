@@ -49,6 +49,17 @@ fn build_standard_registry() -> ContextRegistry {
         ("СовпадениеРегулярногоВыражения", &[][..]),
         ("КоллекцияГруппРегулярногоВыражения", &[][..]),
         ("ГруппаРегулярногоВыражения", &[][..]),
+        (
+            "РезультатПоискаПоРегулярномуВыражению",
+            &[
+                "ResultOfSearchByRegularExpression",
+                "SearchResultByRegularExpression",
+            ][..],
+        ),
+        (
+            "ГруппаРезультатаПоискаПоРегулярномуВыражению",
+            &["ResultOfSearchByRegularExpressionGroup"][..],
+        ),
         ("ИнформацияОбОшибке", &[][..]),
         (
             "HTTPСоединение",
@@ -138,6 +149,30 @@ fn build_standard_registry() -> ContextRegistry {
     register("Сред", &[], 3, 0);
     register("Лев", &["Left"], 2, 0);
     register("СтрЗаменить", &[], 3, 0);
+    register(
+        "СтрПодобнаПоРегулярномуВыражению",
+        &["StrLikeByRegularExpression"],
+        2,
+        2,
+    );
+    register(
+        "СтрНайтиПоРегулярномуВыражению",
+        &["StrFindByRegularExpression"],
+        2,
+        5,
+    );
+    register(
+        "СтрНайтиВсеПоРегулярномуВыражению",
+        &["StrFindAllByRegularExpression"],
+        2,
+        2,
+    );
+    register(
+        "СтрЗаменитьПоРегулярномуВыражению",
+        &["StrReplaceByRegularExpression"],
+        3,
+        2,
+    );
     register("НСтр", &[], 1, 1);
     register("Вычислить", &["Eval"], 1, 0);
     register("Сообщить", &[], 1, 1);

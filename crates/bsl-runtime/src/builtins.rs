@@ -13,6 +13,7 @@ pub enum BuiltinKind {
     Math,
     Json,
     Streams,
+    Regex,
 }
 
 #[allow(non_camel_case_types)]
@@ -116,6 +117,10 @@ pub enum BuiltinId {
     Znacheniezapolneno,
     Priostanovit,
     Podklyuchitvneshnyuyukomponentu,
+    Strpodobnaporegulyarnomuvyrazheniyu,
+    Strnaytiporegulyarnomuvyrazheniyu,
+    Strnaytivseporegulyarnomuvyrazheniyu,
+    Strzamenitporegulyarnomuvyrazheniyu,
 }
 
 impl BuiltinId {
@@ -218,6 +223,10 @@ impl BuiltinId {
         BuiltinId::Znacheniezapolneno,
         BuiltinId::Priostanovit,
         BuiltinId::Podklyuchitvneshnyuyukomponentu,
+        BuiltinId::Strpodobnaporegulyarnomuvyrazheniyu,
+        BuiltinId::Strnaytiporegulyarnomuvyrazheniyu,
+        BuiltinId::Strnaytivseporegulyarnomuvyrazheniyu,
+        BuiltinId::Strzamenitporegulyarnomuvyrazheniyu,
     ];
 
     pub const fn kind(self) -> BuiltinKind {
@@ -320,6 +329,10 @@ impl BuiltinId {
             BuiltinId::Znacheniezapolneno => BuiltinKind::Core,
             BuiltinId::Priostanovit => BuiltinKind::Core,
             BuiltinId::Podklyuchitvneshnyuyukomponentu => BuiltinKind::Core,
+            BuiltinId::Strpodobnaporegulyarnomuvyrazheniyu
+            | BuiltinId::Strnaytiporegulyarnomuvyrazheniyu
+            | BuiltinId::Strnaytivseporegulyarnomuvyrazheniyu
+            | BuiltinId::Strzamenitporegulyarnomuvyrazheniyu => BuiltinKind::Regex,
         }
     }
 
@@ -423,6 +436,18 @@ impl BuiltinId {
             BuiltinId::Znacheniezapolneno => "значениезаполнено",
             BuiltinId::Priostanovit => "приостановить",
             BuiltinId::Podklyuchitvneshnyuyukomponentu => "подключитьвнешнююкомпоненту",
+            BuiltinId::Strpodobnaporegulyarnomuvyrazheniyu => {
+                "стрподобнапорегулярномувыражению"
+            }
+            BuiltinId::Strnaytiporegulyarnomuvyrazheniyu => {
+                "стрнайтипорегулярномувыражению"
+            }
+            BuiltinId::Strnaytivseporegulyarnomuvyrazheniyu => {
+                "стрнайтивсепорегулярномувыражению"
+            }
+            BuiltinId::Strzamenitporegulyarnomuvyrazheniyu => {
+                "стрзаменитьпорегулярномувыражению"
+            }
         }
     }
 }
@@ -527,6 +552,18 @@ pub fn lookup_builtin(name: &str) -> Option<BuiltinId> {
         "значениезаполнено" => Some(BuiltinId::Znacheniezapolneno),
         "приостановить" => Some(BuiltinId::Priostanovit),
         "подключитьвнешнююкомпоненту" => Some(BuiltinId::Podklyuchitvneshnyuyukomponentu),
+        "стрподобнапорегулярномувыражению" | "strlikebyregularexpression" => {
+            Some(BuiltinId::Strpodobnaporegulyarnomuvyrazheniyu)
+        }
+        "стрнайтипорегулярномувыражению" | "strfindbyregularexpression" => {
+            Some(BuiltinId::Strnaytiporegulyarnomuvyrazheniyu)
+        }
+        "стрнайтивсепорегулярномувыражению" | "strfindallbyregularexpression" => {
+            Some(BuiltinId::Strnaytivseporegulyarnomuvyrazheniyu)
+        }
+        "стрзаменитьпорегулярномувыражению" | "strreplacebyregularexpression" => {
+            Some(BuiltinId::Strzamenitporegulyarnomuvyrazheniyu)
+        }
         _ => None,
     }
 }

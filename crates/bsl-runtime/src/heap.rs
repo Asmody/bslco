@@ -380,6 +380,17 @@ pub struct TableRowState {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct RegexSearchResultState {
+    /// `None` represents a 1C "not found" result (StartIndex/Length are 0).
+    pub mat: Option<crate::regex::RegexMatch>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegexSearchGroupState {
+    pub group: crate::regex::Capture,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct RegexPatternState {
     pub regex: crate::regex::Regex,
     pub ignore_case: bool,
@@ -537,6 +548,8 @@ pub enum HeapObject {
     RegexMatch(Box<RegexMatchState>),
     RegexGroupCollection(RegexGroupCollectionState),
     RegexGroup(Box<RegexGroupState>),
+    RegexSearchResult(Box<RegexSearchResultState>),
+    RegexSearchGroup(Box<RegexSearchGroupState>),
     HttpConnection(Box<HttpConnectionState>),
     HttpRequest(Box<HttpRequestState>),
     HttpResponse(HttpResponseState),
@@ -910,6 +923,8 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::RegexMatch(_)
         | HeapObject::RegexGroupCollection(_)
         | HeapObject::RegexGroup(_)
+        | HeapObject::RegexSearchResult(_)
+        | HeapObject::RegexSearchGroup(_)
         | HeapObject::HttpConnection(_)
         | HeapObject::HttpRequest(_)
         | HeapObject::HttpResponse(_)

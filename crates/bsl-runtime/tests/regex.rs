@@ -815,3 +815,185 @@ fn property_access_is_typed_and_scalar_properties_do_not_allocate() {
         "scalar property access must not allocate"
     );
 }
+
+fn call_global(rt: &mut Runtime, name: &str, args: &[Value]) -> Value {
+    rt.call_builtin(name, args)
+        .unwrap_or_else(|error| panic!("builtin {name}: {error}"))
+}
+
+#[test]
+fn one_c_regex_global_functions_results_groups_and_flags() {
+    let mut rt = Runtime::new();
+    rt.install_standard_globals();
+    let text_input = rt.alloc_string("xabc ABC abc");
+    let pattern = rt.alloc_string("abc");
+
+    let upper_input = rt.alloc_string("ABC");
+    let lower_pattern = rt.alloc_string("abc");
+    assert!(!as_bool(call_global(
+        &mut rt,
+        "СтрПодобнаПоРегулярномуВыражению",
+        &[upper_input, lower_pattern],
+    )));
+    assert!(as_bool(call_global(
+        &mut rt,
+        "СтрПодобнаПоРегулярномуВыражению",
+        &[upper_input, lower_pattern, Value::bool(true)],
+    )));
+    let prefixed = rt.alloc_string("xabc");
+    assert!(!as_bool(call_global(
+        &mut rt,
+        "СтрПодобнаПоРегулярномуВыражению",
+        &[prefixed, lower_pattern, Value::bool(true)],
+    )));
+    let exact = rt.alloc_string("abc");
+    assert!(as_bool(call_global(
+        &mut rt,
+        "СтрПодобнаПоРегулярномуВыражению",
+        &[exact, lower_pattern, Value::bool(false), Value::bool(false)],
+    )));
+    let multiline_input = rt.alloc_string("a\nb");
+    let line_pattern = rt.alloc_string("a\n^b");
+    assert!(!as_bool(call_global(
+        &mut rt,
+        "СтрПодобнаПоРегулярномуВыражению",
+        &[multiline_input, line_pattern],
+    )));
+    assert!(as_bool(call_global(
+        &mut rt,
+        "СтрПодобнаПоРегулярномуВыражению",
+        &[
+            multiline_input,
+            line_pattern,
+            Value::bool(false),
+            Value::bool(true),
+        ],
+    )));
+
+    let result = call_global(
+        &mut rt,
+        "СтрНайтиПоРегулярномуВыражению",
+        &[text_input, pattern],
+    );
+    assert_eq!(
+        type_name(&rt.heap, result),
+        "РезультатПоискаПоРегулярномуВыражению"
+    );
+    assert_eq!(as_text(&rt, result), "РезультатПоискаПоРегулярномуВыражению");
+    assert_eq!(member_int(&mut rt, result, "НачальнаяПозиция"), 2);
+    assert_eq!(member_int(&mut rt, result, "Длина"), 3);
+    assert_eq!(member_text(&mut rt, result, "Значение"), "abc");
+    let groups = call(&mut rt, result, "ПолучитьГруппы", &[]);
+    assert_eq!(call_int(&mut rt, groups, "Количество", &[]), 1);
+    let group = indexed(&mut rt, groups, 0);
+    assert_eq!(
+        type_name(&rt.heap, group),
+        "ГруппаРезультатаПоискаПоРегулярномуВыражению"
+    );
+    assert_eq!(member_int(&mut rt, group, "НачальнаяПозиция"), 2);
+    assert_eq!(member_int(&mut rt, group, "Длина"), 3);
+    assert_eq!(member_text(&mut rt, group, "Значение"), "abc");
+
+    // Capture groups include group 0 and preserve unmatched-group sentinels.
+    let capture_input = rt.alloc_string("b");
+    let capture_pattern = rt.alloc_string("(a)?(b)");
+    let captured = call_global(
+        &mut rt,
+        "СтрНайтиПоРегулярномуВыражению",
+        &[capture_input, capture_pattern],
+    );
+    assert_eq!(member_int(&mut rt, captured, "НачальнаяПозиция"), 1);
+    let captured_groups = call(&mut rt, captured, "ПолучитьГруппы", &[]);
+    assert_eq!(call_int(&mut rt, captured_groups, "Количество", &[]), 3);
+    let unmatched = indexed(&mut rt, captured_groups, 1);
+    assert_eq!(member_int(&mut rt, unmatched, "НачальнаяПозиция"), 0);
+    assert_eq!(member_int(&mut rt, unmatched, "Длина"), 0);
+    assert_eq!(member_text(&mut rt, unmatched, "Значение"), "");
+    let last = indexed(&mut rt, captured_groups, 2);
+    assert_eq!(member_int(&mut rt, last, "НачальнаяПозиция"), 1);
+    assert_eq!(member_text(&mut rt, last, "Значение"), "b");
+
+    // No match returns an empty result object, not Undefined.
+    let missing_input = rt.alloc_string("zzz");
+    let missing = call_global(
+        &mut rt,
+        "СтрНайтиПоРегулярномуВыражению",
+        &[missing_input, pattern],
+    );
+    assert_eq!(member_int(&mut rt, missing, "НачальнаяПозиция"), 0);
+    assert_eq!(member_int(&mut rt, missing, "Длина"), 0);
+    assert_eq!(member_text(&mut rt, missing, "Значение"), "");
+    let empty_groups = call(&mut rt, missing, "ПолучитьГруппы", &[]);
+    assert_eq!(call_int(&mut rt, empty_groups, "Количество", &[]), 0);
+
+    // Case-insensitive search and all matches.
+    let all_input = rt.alloc_string("abc ABC abc");
+    let all = call_global(
+        &mut rt,
+        "СтрНайтиВсеПоРегулярномуВыражению",
+        &[all_input, pattern, Value::bool(true)],
+    );
+    assert_eq!(call_int(&mut rt, all, "Количество", &[]), 3);
+    let all_second = indexed(&mut rt, all, 1);
+    assert_eq!(member_int(&mut rt, all_second, "НачальнаяПозиция"), 5);
+    let none = call_global(
+        &mut rt,
+        "СтрНайтиВсеПоРегулярномуВыражению",
+        &[missing_input, pattern],
+    );
+    assert_eq!(call_int(&mut rt, none, "Количество", &[]), 0);
+
+    // Backward search, start position, occurrence and replacement references.
+    let repeated = rt.alloc_string("abc abc abc");
+    let direction_property = rt.global_property("НаправлениеПоиска").unwrap();
+    let direction = member(&mut rt, direction_property, "СКонца");
+    let backward = call_global(
+        &mut rt,
+        "СтрНайтиПоРегулярномуВыражению",
+        &[repeated, pattern, direction],
+    );
+    assert_eq!(member_int(&mut rt, backward, "НачальнаяПозиция"), 9);
+    let second_backward = call_global(
+        &mut rt,
+        "СтрНайтиПоРегулярномуВыражению",
+        &[repeated, pattern, direction, Value::omitted(), Value::int(2)],
+    );
+    assert_eq!(member_int(&mut rt, second_backward, "НачальнаяПозиция"), 5);
+    let second_forward = call_global(
+        &mut rt,
+        "СтрНайтиПоРегулярномуВыражению",
+        &[
+            repeated,
+            pattern,
+            Value::omitted(),
+            Value::int(2),
+            Value::int(2),
+        ],
+    );
+    assert_eq!(member_int(&mut rt, second_forward, "НачальнаяПозиция"), 9);
+
+    let replace_input = rt.alloc_string("a1b2");
+    let replace_pattern = rt.alloc_string(r"([a-z])(\d)");
+    let replacement = rt.alloc_string("$2$1-$0");
+    let replaced = call_global(
+        &mut rt,
+        "СтрЗаменитьПоРегулярномуВыражению",
+        &[replace_input, replace_pattern, replacement],
+    );
+    assert_eq!(as_text(&rt, replaced), "1a-a12b-b2");
+
+    assert!(rt
+        .call_builtin(
+            "СтрНайтиПоРегулярномуВыражению",
+            &[repeated, pattern, direction, Value::int(0)],
+        )
+        .is_err());
+    let invalid_input = rt.alloc_string("a");
+    let invalid_pattern = rt.alloc_string("(");
+    assert!(rt
+        .call_builtin(
+            "СтрПодобнаПоРегулярномуВыражению",
+            &[invalid_input, invalid_pattern],
+        )
+        .is_err());
+}

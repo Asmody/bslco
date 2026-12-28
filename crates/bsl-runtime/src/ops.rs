@@ -182,6 +182,8 @@ const CANONICAL_TYPE_NAMES: &[&str] = &[
     "СовпадениеРегулярногоВыражения",
     "КоллекцияГруппРегулярногоВыражения",
     "ГруппаРегулярногоВыражения",
+    "РезультатПоискаПоРегулярномуВыражению",
+    "ГруппаРезультатаПоискаПоРегулярномуВыражению",
     "HTTPСоединение",
     "HTTPЗапрос",
     "HTTPОтвет",
@@ -258,6 +260,17 @@ pub(crate) fn canonical_type_name_ref(name: &str) -> std::borrow::Cow<'_, str> {
             Some("КоллекцияГруппРегулярногоВыражения")
         }
         "regexgroup" | "группарегулярноговыражения" => Some("ГруппаРегулярногоВыражения"),
+        "regexsearchresult"
+        | "resultofsearchbyregularexpression"
+        | "searchresultbyregularexpression"
+        | "результатпоискапорегулярномувыражению" => {
+            Some("РезультатПоискаПоРегулярномуВыражению")
+        }
+        "regexsearchgroup"
+        | "resultofsearchbyregularexpressiongroup"
+        | "группарезультатапоискапорегулярномувыражению" => {
+            Some("ГруппаРезультатаПоискаПоРегулярномуВыражению")
+        }
         "httpсоединение" | "httpconnection" => Some("HTTPСоединение"),
         "httpзапрос" | "httprequest" => Some("HTTPЗапрос"),
         "httpответ" | "httpresponse" => Some("HTTPОтвет"),
@@ -539,6 +552,12 @@ pub fn type_name(heap: &Heap, value: Value) -> String {
                     "КоллекцияГруппРегулярногоВыражения".to_string()
                 }
                 Ok(HeapObject::RegexGroup(_)) => "ГруппаРегулярногоВыражения".to_string(),
+                Ok(HeapObject::RegexSearchResult(_)) => {
+                    "РезультатПоискаПоРегулярномуВыражению".to_string()
+                }
+                Ok(HeapObject::RegexSearchGroup(_)) => {
+                    "ГруппаРезультатаПоискаПоРегулярномуВыражению".to_string()
+                }
                 Ok(HeapObject::HttpConnection(_)) => "HTTPСоединение".to_string(),
                 Ok(HeapObject::HttpRequest(_)) => "HTTPЗапрос".to_string(),
                 Ok(HeapObject::HttpResponse(_)) => "HTTPОтвет".to_string(),
@@ -645,6 +664,12 @@ fn value_to_string_at(
                     Ok("КоллекцияГруппРегулярногоВыражения".to_string())
                 }
                 HeapObject::RegexGroup(_) => Ok("ГруппаРегулярногоВыражения".to_string()),
+                HeapObject::RegexSearchResult(_) => {
+                    Ok("РезультатПоискаПоРегулярномуВыражению".to_string())
+                }
+                HeapObject::RegexSearchGroup(_) => {
+                    Ok("ГруппаРезультатаПоискаПоРегулярномуВыражению".to_string())
+                }
                 HeapObject::HttpConnection(_) => Ok("HTTPСоединение".to_string()),
                 HeapObject::HttpRequest(_) => Ok("HTTPЗапрос".to_string()),
                 HeapObject::HttpResponse(_) => Ok("HTTPОтвет".to_string()),
