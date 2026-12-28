@@ -10,8 +10,9 @@ use crate::error::RuntimeError;
 use crate::error_info::{self, ErrorInfoState, ErrorLocation};
 use crate::filesystem;
 use crate::heap::{
-    CallableValue, FileState, Heap, HeapObject, HostId, IteratorState, RefTarget, TextEncoding,
-    TextReaderSource, TextReaderState, TextWriterState, TextWriterTarget,
+    CallableValue, FileState, Heap, HeapObject, HostId, IteratorState, RefTarget,
+    SharedFileHandle, TextEncoding, TextReaderSource, TextReaderState, TextWriterState,
+    TextWriterTarget,
 };
 use crate::ops;
 use crate::table;
@@ -231,6 +232,9 @@ impl Runtime {
     }
 
     pub fn type_of(&mut self, value: Value) -> Value {
+        if let Some(label) = ops::type_name_static(&self.heap, value) {
+            return self.new_type(label);
+        }
         let label = ops::type_name(&self.heap, value);
         self.new_type(&label)
     }
@@ -2684,13 +2688,13 @@ impl Runtime {
         owner: ObjId,
         source: &TextReaderSource,
         exclusive: bool,
-    ) -> Result<Option<ObjId>, RuntimeError> {
+    ) -> Result<(Option<ObjId>, Option<SharedFileHandle>), RuntimeError> {
         match source {
             TextReaderSource::File(path) => {
                 if path.is_empty() {
                     return Err(RuntimeError::Bsl("Не указан путь файла".to_string()));
                 }
-                std::fs::File::open(filesystem::os_path(path)).map_err(|error| {
+                let file = std::fs::File::open(filesystem::os_path(path)).map_err(|error| {
                     RuntimeError::Bsl(format!("Ошибка чтения файла '{path}': {error}"))
                 })?;
                 self.file_locks.acquire(
@@ -2699,9 +2703,9 @@ impl Runtime {
                     owner,
                     filesystem::FileLockKind::Reader { exclusive },
                 )?;
-                Ok(Some(owner))
+                Ok((Some(owner), Some(SharedFileHandle::new(file))))
             }
-            TextReaderSource::Stream(_) => Ok(None),
+            TextReaderSource::Stream(_) => Ok((None, None)),
         }
     }
 
@@ -2735,6 +2739,7 @@ impl Runtime {
                 analyze_default_line_feed: true,
                 closed: true,
                 lock_owner: None,
+                file: None,
                 content: None,
                 cursor: 0,
             })));
@@ -2751,10 +2756,12 @@ impl Runtime {
             analyze_default_line_feed,
             closed: true,
             lock_owner: None,
+            file: None,
             content: None,
             cursor: 0,
         })));
-        let lock_owner = self.open_text_reader_source(id, &params.source, params.exclusive)?;
+        let (lock_owner, file) =
+            self.open_text_reader_source(id, &params.source, params.exclusive)?;
         match self.heap.get_mut(id)? {
             HeapObject::TextReader(state) => {
                 state.source = Some(params.source);
@@ -2764,6 +2771,7 @@ impl Runtime {
                 state.eol_delimiter_explicit = params.eol_delimiter_explicit;
                 state.closed = false;
                 state.lock_owner = lock_owner;
+                state.file = file;
                 state.content = None;
                 state.cursor = 0;
             }
@@ -3522,9 +3530,9 @@ struct ReaderOpenParams {
     exclusive: bool,
 }
 
-fn text_writer_state(runtime: &Runtime, id: ObjId) -> Result<TextWriterState, RuntimeError> {
+fn text_writer_lock_owner(runtime: &Runtime, id: ObjId) -> Result<Option<ObjId>, RuntimeError> {
     match runtime.heap.get(id)? {
-        HeapObject::TextWriter(state) => Ok((**state).clone()),
+        HeapObject::TextWriter(state) => Ok(state.lock_owner),
         _ => Err(RuntimeError::InvalidOperand(
             "Ожидался объект ЗаписьТекста".to_string(),
         )),
@@ -3623,9 +3631,7 @@ fn call_text_writer_method(
         }
         "открыть" | "open" => {
             let params = runtime.parse_text_writer_args(&args)?;
-            let snapshot = text_writer_state(runtime, id)?;
-            let old_lock_owner = snapshot.lock_owner;
-            drop(snapshot);
+            let old_lock_owner = text_writer_lock_owner(runtime, id)?;
             if let Some(owner) = old_lock_owner {
                 runtime.file_locks.release_owner(owner);
             }
@@ -3653,9 +3659,7 @@ fn call_text_writer_method(
                     actual: args.len().to_string(),
                 });
             }
-            let snapshot = text_writer_state(runtime, id)?;
-            let old_lock_owner = snapshot.lock_owner;
-            drop(snapshot);
+            let old_lock_owner = text_writer_lock_owner(runtime, id)?;
             if let Some(owner) = old_lock_owner {
                 runtime.file_locks.release_owner(owner);
             }
@@ -3732,6 +3736,7 @@ struct ReaderLoadMeta {
     analyze_default_line_feed: bool,
     eol_delimiter: Vec<u16>,
     eol_delimiter_explicit: bool,
+    file: Option<SharedFileHandle>,
 }
 
 fn ensure_reader_content(runtime: &mut Runtime, id: ObjId) -> Result<(), RuntimeError> {
@@ -3759,13 +3764,21 @@ fn ensure_reader_content(runtime: &mut Runtime, id: ObjId) -> Result<(), Runtime
             analyze_default_line_feed: state.analyze_default_line_feed,
             eol_delimiter: state.eol_delimiter.clone(),
             eol_delimiter_explicit: state.eol_delimiter_explicit,
+            file: state.file.clone(),
         }
     };
     let bytes = match meta.source {
         TextReaderSource::File(path) => {
-            std::fs::read(filesystem::os_path(&path)).map_err(|error| {
+            use std::io::Read;
+            let handle = meta.file.as_ref().ok_or_else(|| {
+                RuntimeError::Bsl("Файл не открыт".to_string())
+            })?;
+            let mut file = handle.borrow_mut();
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).map_err(|error| {
                 RuntimeError::Bsl(format!("Ошибка чтения файла '{path}': {error}"))
-            })?
+            })?;
+            bytes
         }
         TextReaderSource::Stream(stream) => crate::streams::read_bytes(&stream, None)?,
     };
@@ -3937,6 +3950,7 @@ fn open_text_reader(
             state.source = None;
             state.closed = true;
             state.lock_owner = None;
+            state.file = None;
             state.content = None;
             state.cursor = 0;
         }
@@ -3946,7 +3960,8 @@ fn open_text_reader(
             ))
         }
     }
-    let lock_owner = runtime.open_text_reader_source(id, &params.source, params.exclusive)?;
+    let (lock_owner, file) =
+        runtime.open_text_reader_source(id, &params.source, params.exclusive)?;
     match runtime.heap.get_mut(id)? {
         HeapObject::TextReader(state) => {
             state.source = Some(params.source);
@@ -3956,6 +3971,7 @@ fn open_text_reader(
             state.eol_delimiter_explicit = params.eol_delimiter_explicit;
             state.closed = false;
             state.lock_owner = lock_owner;
+            state.file = file;
             state.content = None;
             state.cursor = 0;
         }
@@ -3985,6 +4001,7 @@ fn close_text_reader(runtime: &mut Runtime, id: ObjId) -> Result<(), RuntimeErro
             state.source = None;
             state.closed = true;
             state.lock_owner = None;
+            state.file = None;
             state.content = None;
             state.cursor = 0;
         }

@@ -487,89 +487,112 @@ pub(crate) fn parse_number_text(text: &str) -> Result<ParsedNumber, RuntimeError
 
 /// Returns the canonical BSL type name of a value.
 pub fn type_name(heap: &Heap, value: Value) -> String {
+    type_name_cow(heap, value).into_owned()
+}
+
+/// Returns a borrowed or static canonical type name, avoiding allocations for
+/// all built-in static types and borrowing heap-owned names for host/enum types.
+pub fn type_name_cow<'a>(heap: &'a Heap, value: Value) -> std::borrow::Cow<'a, str> {
+    if let Some(name) = type_name_static(heap, value) {
+        return std::borrow::Cow::Borrowed(name);
+    }
+    let dynamic = match value.tag() {
+        ValueTag::Obj => value.as_obj().and_then(|id| match heap.get(id) {
+            Ok(HeapObject::Host { type_name, .. }) => Some(type_name.as_str()),
+            Ok(HeapObject::ScriptInstance { type_name, .. }) => Some(type_name.as_str()),
+            Ok(HeapObject::EnumType { name, .. }) => Some(name.as_str()),
+            Ok(HeapObject::EnumValue { enum_name, .. }) => Some(enum_name.as_str()),
+            _ => None,
+        }),
+        _ => None,
+    };
+    std::borrow::Cow::Borrowed(dynamic.unwrap_or("Объект"))
+}
+
+/// Returns the canonical type name when it is a `'static` string, or `None`
+/// when the name is stored in the heap (host objects, scripts, enums).
+pub(crate) fn type_name_static(heap: &Heap, value: Value) -> Option<&'static str> {
     match value.tag() {
-        ValueTag::Undefined | ValueTag::Omitted => "Неопределено".to_string(),
-        ValueTag::Null => "Null".to_string(),
-        ValueTag::Bool => "Булево".to_string(),
-        ValueTag::Int | ValueTag::Decimal => "Число".to_string(),
-        ValueTag::Str => "Строка".to_string(),
-        ValueTag::Date | ValueTag::EmptyDate => "Дата".to_string(),
-        ValueTag::Ref => "Ссылка".to_string(),
+        ValueTag::Undefined | ValueTag::Omitted => Some("Неопределено"),
+        ValueTag::Null => Some("Null"),
+        ValueTag::Bool => Some("Булево"),
+        ValueTag::Int | ValueTag::Decimal => Some("Число"),
+        ValueTag::Str => Some("Строка"),
+        ValueTag::Date | ValueTag::EmptyDate => Some("Дата"),
+        ValueTag::Ref => Some("Ссылка"),
         ValueTag::Obj => {
             let Some(id) = value.as_obj() else {
-                return "Объект".to_string();
+                return Some("Объект");
             };
             match heap.get(id) {
-                Ok(HeapObject::Array(_)) => "Массив".to_string(),
-                Ok(HeapObject::FixedArray(_)) => "ФиксированныйМассив".to_string(),
-                Ok(HeapObject::Structure(_)) => "Структура".to_string(),
-                Ok(HeapObject::FixedStructure(_)) => "ФиксированнаяСтруктура".to_string(),
-                Ok(HeapObject::Map(_)) => "Соответствие".to_string(),
-                Ok(HeapObject::FixedMap(_)) => "ФиксированноеСоответствие".to_string(),
-                Ok(HeapObject::Host { type_name, .. }) => type_name.clone(),
-                Ok(HeapObject::Type { .. }) => "Тип".to_string(),
-                Ok(HeapObject::Script { .. }) => "Сценарий".to_string(),
-                Ok(HeapObject::Uuid { .. }) => "УникальныйИдентификатор".to_string(),
-                Ok(HeapObject::JsonReader { .. }) => "ЧтениеJSON".to_string(),
-                Ok(HeapObject::JsonWriter { .. }) => "ЗаписьJSON".to_string(),
-                Ok(HeapObject::ScriptInstance { type_name, .. }) => type_name.clone(),
-                Ok(HeapObject::ValueList(_)) => "СписокЗначений".to_string(),
-                Ok(HeapObject::ValueListItem(_)) => "ЭлементСпискаЗначений".to_string(),
-                Ok(HeapObject::TypeDescription(_)) => "ОписаниеТипов".to_string(),
-                Ok(HeapObject::NumberQualifiers(_)) => "КвалификаторыЧисла".to_string(),
-                Ok(HeapObject::StringQualifiers(_)) => "КвалификаторыСтроки".to_string(),
-                Ok(HeapObject::DateQualifiers(_)) => "КвалификаторыДаты".to_string(),
-                Ok(HeapObject::XmlWriter) => "ЗаписьXML".to_string(),
-                Ok(HeapObject::ValueTable(_)) => "ТаблицаЗначений".to_string(),
-                Ok(HeapObject::TableColumns(_)) => "КолонкиТаблицыЗначений".to_string(),
-                Ok(HeapObject::TableColumn(_)) => "КолонкаТаблицыЗначений".to_string(),
-                Ok(HeapObject::TableRow(_)) => "СтрокаТаблицыЗначений".to_string(),
-                Ok(HeapObject::TableIndices(_)) => "ИндексыТаблицыЗначений".to_string(),
-                Ok(HeapObject::TableIndex(_)) => "ИндексТаблицыЗначений".to_string(),
-                Ok(HeapObject::ValueTree(_)) => "ДеревоЗначений".to_string(),
-                Ok(HeapObject::TreeColumns(_)) => "КолонкиДереваЗначений".to_string(),
-                Ok(HeapObject::TreeColumn(_)) => "КолонкаДереваЗначений".to_string(),
-                Ok(HeapObject::TreeRow(_)) => "СтрокаДереваЗначений".to_string(),
-                Ok(HeapObject::TreeRows(_)) => "СтрокиДереваЗначений".to_string(),
-                Ok(HeapObject::EnumType { name, .. }) => name.clone(),
-                Ok(HeapObject::EnumValue { enum_name, .. }) => enum_name.clone(),
-                Ok(HeapObject::Reflector) => "Рефлектор".to_string(),
-                Ok(HeapObject::TextWriter(_)) => "ЗаписьТекста".to_string(),
-                Ok(HeapObject::TextReader(_)) => "ЧтениеТекста".to_string(),
-                Ok(HeapObject::TextDocument(_)) => "ТекстовыйДокумент".to_string(),
-                Ok(HeapObject::File(_)) => "Файл".to_string(),
-                Ok(HeapObject::MemoryStream(_)) => "ПотокВПамяти".to_string(),
-                Ok(HeapObject::BinaryData(_)) => "ДвоичныеДанные".to_string(),
-                Ok(HeapObject::DataWriter(_)) => "ЗаписьДанных".to_string(),
-                Ok(HeapObject::RegexPattern(_)) => "РегулярноеВыражение".to_string(),
+                Ok(HeapObject::Array(_)) => Some("Массив"),
+                Ok(HeapObject::FixedArray(_)) => Some("ФиксированныйМассив"),
+                Ok(HeapObject::Structure(_)) => Some("Структура"),
+                Ok(HeapObject::FixedStructure(_)) => Some("ФиксированнаяСтруктура"),
+                Ok(HeapObject::Map(_)) => Some("Соответствие"),
+                Ok(HeapObject::FixedMap(_)) => Some("ФиксированноеСоответствие"),
+                Ok(HeapObject::Host { .. })
+                | Ok(HeapObject::ScriptInstance { .. })
+                | Ok(HeapObject::EnumType { .. })
+                | Ok(HeapObject::EnumValue { .. }) => None,
+                Ok(HeapObject::Type { .. }) => Some("Тип"),
+                Ok(HeapObject::Script { .. }) => Some("Сценарий"),
+                Ok(HeapObject::Uuid { .. }) => Some("УникальныйИдентификатор"),
+                Ok(HeapObject::JsonReader { .. }) => Some("ЧтениеJSON"),
+                Ok(HeapObject::JsonWriter { .. }) => Some("ЗаписьJSON"),
+                Ok(HeapObject::ValueList(_)) => Some("СписокЗначений"),
+                Ok(HeapObject::ValueListItem(_)) => Some("ЭлементСпискаЗначений"),
+                Ok(HeapObject::TypeDescription(_)) => Some("ОписаниеТипов"),
+                Ok(HeapObject::NumberQualifiers(_)) => Some("КвалификаторыЧисла"),
+                Ok(HeapObject::StringQualifiers(_)) => Some("КвалификаторыСтроки"),
+                Ok(HeapObject::DateQualifiers(_)) => Some("КвалификаторыДаты"),
+                Ok(HeapObject::XmlWriter) => Some("ЗаписьXML"),
+                Ok(HeapObject::ValueTable(_)) => Some("ТаблицаЗначений"),
+                Ok(HeapObject::TableColumns(_)) => Some("КолонкиТаблицыЗначений"),
+                Ok(HeapObject::TableColumn(_)) => Some("КолонкаТаблицыЗначений"),
+                Ok(HeapObject::TableRow(_)) => Some("СтрокаТаблицыЗначений"),
+                Ok(HeapObject::TableIndices(_)) => Some("ИндексыТаблицыЗначений"),
+                Ok(HeapObject::TableIndex(_)) => Some("ИндексТаблицыЗначений"),
+                Ok(HeapObject::ValueTree(_)) => Some("ДеревоЗначений"),
+                Ok(HeapObject::TreeColumns(_)) => Some("КолонкиДереваЗначений"),
+                Ok(HeapObject::TreeColumn(_)) => Some("КолонкаДереваЗначений"),
+                Ok(HeapObject::TreeRow(_)) => Some("СтрокаДереваЗначений"),
+                Ok(HeapObject::TreeRows(_)) => Some("СтрокиДереваЗначений"),
+                Ok(HeapObject::Reflector) => Some("Рефлектор"),
+                Ok(HeapObject::TextWriter(_)) => Some("ЗаписьТекста"),
+                Ok(HeapObject::TextReader(_)) => Some("ЧтениеТекста"),
+                Ok(HeapObject::TextDocument(_)) => Some("ТекстовыйДокумент"),
+                Ok(HeapObject::File(_)) => Some("Файл"),
+                Ok(HeapObject::MemoryStream(_)) => Some("ПотокВПамяти"),
+                Ok(HeapObject::BinaryData(_)) => Some("ДвоичныеДанные"),
+                Ok(HeapObject::DataWriter(_)) => Some("ЗаписьДанных"),
+                Ok(HeapObject::RegexPattern(_)) => Some("РегулярноеВыражение"),
                 Ok(HeapObject::RegexMatchCollection(_)) => {
-                    "КоллекцияСовпаденийРегулярногоВыражения".to_string()
+                    Some("КоллекцияСовпаденийРегулярногоВыражения")
                 }
-                Ok(HeapObject::RegexMatch(_)) => {
-                    "СовпадениеРегулярногоВыражения".to_string()
-                }
+                Ok(HeapObject::RegexMatch(_)) => Some("СовпадениеРегулярногоВыражения"),
                 Ok(HeapObject::RegexGroupCollection(_)) => {
-                    "КоллекцияГруппРегулярногоВыражения".to_string()
+                    Some("КоллекцияГруппРегулярногоВыражения")
                 }
-                Ok(HeapObject::RegexGroup(_)) => "ГруппаРегулярногоВыражения".to_string(),
+                Ok(HeapObject::RegexGroup(_)) => Some("ГруппаРегулярногоВыражения"),
                 Ok(HeapObject::RegexSearchResult(_)) => {
-                    "РезультатПоискаПоРегулярномуВыражению".to_string()
+                    Some("РезультатПоискаПоРегулярномуВыражению")
                 }
                 Ok(HeapObject::RegexSearchGroup(_)) => {
-                    "ГруппаРезультатаПоискаПоРегулярномуВыражению".to_string()
+                    Some("ГруппаРезультатаПоискаПоРегулярномуВыражению")
                 }
-                Ok(HeapObject::HttpConnection(_)) => "HTTPСоединение".to_string(),
-                Ok(HeapObject::HttpRequest(_)) => "HTTPЗапрос".to_string(),
-                Ok(HeapObject::HttpResponse(_)) => "HTTPОтвет".to_string(),
-                Ok(HeapObject::ErrorInfo(_)) => "ИнформацияОбОшибке".to_string(),
+                Ok(HeapObject::HttpConnection(_)) => Some("HTTPСоединение"),
+                Ok(HeapObject::HttpRequest(_)) => Some("HTTPЗапрос"),
+                Ok(HeapObject::HttpResponse(_)) => Some("HTTPОтвет"),
+                Ok(HeapObject::ErrorInfo(_)) => Some("ИнформацияОбОшибке"),
                 Ok(HeapObject::Decimal(_))
                 | Ok(HeapObject::String(_))
                 | Ok(HeapObject::Ref(_))
                 | Ok(HeapObject::BoundMethod { .. })
                 | Ok(HeapObject::Callable(_))
                 | Ok(HeapObject::Iterator(_))
-                | Ok(HeapObject::ModuleRef(_)) => "Объект".to_string(),
-                Err(_) => "Объект".to_string(),
+                | Ok(HeapObject::ModuleRef(_)) => Some("Объект"),
+                Err(_) => Some("Объект"),
             }
         }
     }

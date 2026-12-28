@@ -61,52 +61,80 @@ fn base64_value(byte: u8) -> Option<u8> {
 /// Decodes standard Base64 text. ASCII whitespace and line breaks are
 /// ignored; invalid characters, malformed lengths and misplaced or trailing
 /// padding are rejected with a BSL error.
+fn decode_base64_chunk(
+    chunk: &[u8; 4],
+    is_last: bool,
+    output: &mut Vec<u8>,
+) -> Result<(), RuntimeError> {
+    let first = base64_value(chunk[0]).ok_or_else(invalid_base64)?;
+    let second = base64_value(chunk[1]).ok_or_else(invalid_base64)?;
+    if chunk[2] == b'=' {
+        if !is_last || chunk[3] != b'=' {
+            return Err(invalid_base64());
+        }
+        output.push((first << 2) | (second >> 4));
+        return Ok(());
+    }
+    let third = base64_value(chunk[2]).ok_or_else(invalid_base64)?;
+    if chunk[3] == b'=' {
+        if !is_last {
+            return Err(invalid_base64());
+        }
+        output.push((first << 2) | (second >> 4));
+        output.push(((second & 0x0F) << 4) | (third >> 2));
+        return Ok(());
+    }
+    let fourth = base64_value(chunk[3]).ok_or_else(invalid_base64)?;
+    output.push((first << 2) | (second >> 4));
+    output.push(((second & 0x0F) << 4) | (third >> 2));
+    output.push(((third & 0x03) << 6) | fourth);
+    Ok(())
+}
+
 pub fn base64_decode(text: &str) -> Result<Vec<u8>, RuntimeError> {
-    let filtered: Option<Vec<u8>> = if text.bytes().any(is_base64_whitespace) {
-        Some(
-            text.bytes()
-                .filter(|byte| !is_base64_whitespace(*byte))
-                .collect(),
-        )
-    } else {
-        None
-    };
-    let bytes: &[u8] = match &filtered {
-        Some(filtered) => filtered.as_slice(),
-        None => text.as_bytes(),
-    };
+    let bytes = text.as_bytes();
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
-    if bytes.len() % 4 != 0 {
+    if !bytes.iter().any(|byte| is_base64_whitespace(*byte)) {
+        if bytes.len() % 4 != 0 {
+            return Err(invalid_base64());
+        }
+        let mut output = Vec::with_capacity(bytes.len() / 4 * 3);
+        let chunk_count = bytes.len() / 4;
+        for (index, chunk) in bytes.chunks_exact(4).enumerate() {
+            let array = [chunk[0], chunk[1], chunk[2], chunk[3]];
+            decode_base64_chunk(&array, index + 1 == chunk_count, &mut output)?;
+        }
+        return Ok(output);
+    }
+    let mut significant = 0usize;
+    for &byte in bytes {
+        if !is_base64_whitespace(byte) {
+            significant += 1;
+        }
+    }
+    if significant == 0 {
+        return Ok(Vec::new());
+    }
+    if significant % 4 != 0 {
         return Err(invalid_base64());
     }
-    let mut output = Vec::with_capacity(bytes.len() / 4 * 3);
-    let chunk_count = bytes.len() / 4;
-    for (index, chunk) in bytes.chunks_exact(4).enumerate() {
-        let is_last = index + 1 == chunk_count;
-        let first = base64_value(chunk[0]).ok_or_else(invalid_base64)?;
-        let second = base64_value(chunk[1]).ok_or_else(invalid_base64)?;
-        if chunk[2] == b'=' {
-            if !is_last || chunk[3] != b'=' {
-                return Err(invalid_base64());
-            }
-            output.push((first << 2) | (second >> 4));
+    let mut output = Vec::with_capacity(significant / 4 * 3);
+    let mut chunk = [0u8; 4];
+    let mut filled = 0usize;
+    let mut processed = 0usize;
+    for &byte in bytes {
+        if is_base64_whitespace(byte) {
             continue;
         }
-        let third = base64_value(chunk[2]).ok_or_else(invalid_base64)?;
-        if chunk[3] == b'=' {
-            if !is_last {
-                return Err(invalid_base64());
-            }
-            output.push((first << 2) | (second >> 4));
-            output.push(((second & 0x0F) << 4) | (third >> 2));
-            continue;
+        chunk[filled] = byte;
+        filled += 1;
+        processed += 1;
+        if filled == 4 {
+            decode_base64_chunk(&chunk, processed == significant, &mut output)?;
+            filled = 0;
         }
-        let fourth = base64_value(chunk[3]).ok_or_else(invalid_base64)?;
-        output.push((first << 2) | (second >> 4));
-        output.push(((second & 0x0F) << 4) | (third >> 2));
-        output.push(((third & 0x03) << 6) | fourth);
     }
     Ok(output)
 }
@@ -145,9 +173,6 @@ pub fn parse_uuid(text: &str) -> Result<[u8; 16], RuntimeError> {
         let value = hex_value(byte).ok_or_else(|| invalid_uuid(text))?;
         digits[count] = value;
         count += 1;
-    }
-    if count != digits.len() {
-        return Err(invalid_uuid(text));
     }
     let mut output = [0u8; 16];
     for index in 0..16 {

@@ -259,15 +259,6 @@ fn insertion_position(index: i64, len: usize) -> usize {
     usize::try_from(position.min(max)).unwrap_or(len)
 }
 
-fn document_file_text(state: &TextDocumentState, separator: &str) -> String {
-    let mut text = String::new();
-    for line in &state.lines {
-        text.push_str(&crate::decode_utf16(line));
-        text.push_str(separator);
-    }
-    text
-}
-
 pub(crate) fn call_method(
     runtime: &mut Runtime,
     id: ObjId,
@@ -377,12 +368,22 @@ pub(crate) fn call_method(
                 if state.lines.is_empty() {
                     Vec::new()
                 } else {
-                    let text = document_file_text(state, &separator);
-                    let mut bytes = Vec::new();
+                    let separator_units = crate::encode_utf16(&separator);
+                    let estimated: usize = state
+                        .lines
+                        .iter()
+                        .map(|line| line.len() + separator_units.len())
+                        .sum();
+                    let mut bytes = Vec::with_capacity(
+                        estimated + usize::from(encoding == TextEncoding::Utf8) * 3,
+                    );
                     if encoding == TextEncoding::Utf8 {
                         bytes.extend_from_slice(&filesystem::UTF8_BOM);
                     }
-                    bytes.extend_from_slice(&filesystem::encode_text(&text, encoding));
+                    for line in &state.lines {
+                        filesystem::encode_utf16_into(line, encoding, &mut bytes);
+                        filesystem::encode_utf16_into(&separator_units, encoding, &mut bytes);
+                    }
                     bytes
                 }
             };

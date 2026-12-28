@@ -1020,8 +1020,9 @@ fn http_url_copy_and_move_file_transfer_semantics() {
     let server = LocalHttpServer::start();
     let dir = temp_dir("http_transfer");
 
-    // Copy from URL writes exact bytes.
+    // Copy from URL writes exact bytes and replaces an existing destination.
     let copy_dest = dir.join("copy.bin");
+    fs::write(&copy_dest, b"stale-content").unwrap();
     let source = s(&mut rt, &format!("{}/image", server.base_url()));
     let dest = s(&mut rt, &copy_dest.to_string_lossy());
     rt.call_builtin("КопироватьФайл", &[source, dest])

@@ -6,9 +6,10 @@
 //! supports `Content-Length`, chunked transfer encoding and read-to-EOF
 //! bodies, and applies connect/read/write timeouts.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use crate::error::RuntimeError;
 use crate::filesystem;
@@ -288,6 +289,13 @@ fn io_error(context: &str, error: std::io::Error) -> RuntimeError {
     }
 }
 
+fn contains_ascii_case_insensitive(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
 fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers
         .iter()
@@ -344,11 +352,20 @@ fn decode_http_line(bytes: Vec<u8>) -> String {
     }
 }
 
-fn read_response<R: BufRead>(
+struct ResponseHead {
+    status: u16,
+    headers: Vec<(String, String)>,
+    content_length: Option<usize>,
+    is_chunked: bool,
+    header_count: usize,
+    header_bytes: usize,
+}
+
+fn read_response_head<R: BufRead>(
     reader: &mut R,
-    is_head: bool,
     limits: &ResponseLimits,
-) -> Result<HttpResponseData, RuntimeError> {
+    max_body: Option<usize>,
+) -> Result<ResponseHead, RuntimeError> {
     let Some(status_line) =
         read_line_bounded(reader, limits.max_status_line, "чтение строки состояния")?
     else {
@@ -357,7 +374,11 @@ fn read_response<R: BufRead>(
     let status_line = status_line.trim_end_matches(['\r', '\n']);
     let mut parts = status_line.split_whitespace();
     let version = parts.next().unwrap_or("");
-    if !version.to_ascii_uppercase().starts_with("HTTP/") {
+    if !version
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"HTTP/"))
+    {
         return Err(bsl(format!(
             "Некорректная строка состояния HTTP: '{status_line}'"
         )));
@@ -404,9 +425,8 @@ fn read_response<R: BufRead>(
     if content_length_headers > 1 {
         return Err(bsl("Дублирующийся Content-Length HTTP-ответа".to_string()));
     }
-    let mut response_body = Vec::new();
     let is_chunked = header_value(&response_headers, "transfer-encoding")
-        .map(|value| value.to_ascii_lowercase().contains("chunked"))
+        .map(|value| contains_ascii_case_insensitive(value.as_bytes(), b"chunked"))
         .unwrap_or(false);
     let content_length = match header_value(&response_headers, "content-length") {
         Some(value) => {
@@ -417,7 +437,7 @@ fn read_response<R: BufRead>(
             let length = text.parse::<usize>().map_err(|_| {
                 bsl("Превышен допустимый размер тела HTTP-ответа (Content-Length)".to_string())
             })?;
-            if length > limits.max_body {
+            if max_body.is_some_and(|limit| length > limit) {
                 return Err(bsl(
                     "Превышен допустимый размер тела HTTP-ответа (Content-Length)".to_string(),
                 ));
@@ -426,140 +446,248 @@ fn read_response<R: BufRead>(
         }
         None => None,
     };
-    if !is_head {
-        if is_chunked {
-            loop {
-                let Some(size_line) =
-                    read_line_bounded(reader, limits.max_chunk_line, "чтение chunked-ответа")?
-                else {
-                    return Err(bsl(
-                        "Неожиданный конец HTTP-ответа (ожидался размер chunk-блока)".to_string(),
-                    ));
-                };
-                let size_text = size_line.trim().split(';').next().unwrap_or("").trim();
-                if size_text.is_empty()
-                    || !size_text.bytes().all(|byte| byte.is_ascii_hexdigit())
-                {
-                    return Err(bsl("Некорректный chunked-ответ HTTP".to_string()));
-                }
-                let size = usize::from_str_radix(size_text, 16)
-                    .map_err(|_| bsl("Некорректный chunked-ответ HTTP".to_string()))?;
-                if size == 0 {
-                    loop {
-                        let Some(trailer_line) = read_line_bounded(
-                            reader,
-                            limits.max_header_line,
-                            "чтение chunked-заголовков",
-                        )?
-                        else {
-                            return Err(bsl(
-                                "Неожиданный конец HTTP-ответа (chunked-заголовки не завершены)"
-                                    .to_string(),
-                            ));
-                        };
-                        let trailer_len = trailer_line.len();
-                        let trailer = trailer_line.trim_end_matches(['\r', '\n']);
-                        if trailer.is_empty() {
-                            break;
-                        }
-                        header_count += 1;
-                        if header_count > limits.max_header_count {
-                            return Err(bsl("Слишком много заголовков HTTP-ответа".to_string()));
-                        }
-                        header_bytes = header_bytes.checked_add(trailer_len).ok_or_else(|| {
-                            bsl("Превышен допустимый размер заголовков HTTP-ответа".to_string())
-                        })?;
-                        if header_bytes > limits.max_header_total {
-                            return Err(bsl(
-                                "Превышен допустимый размер заголовков HTTP-ответа".to_string(),
-                            ));
-                        }
-                    }
-                    break;
-                }
-                if size > limits.max_chunk_size {
-                    return Err(bsl(
-                        "Превышен допустимый размер chunk-блока HTTP-ответа".to_string(),
-                    ));
-                }
-                let new_len = response_body.len().checked_add(size).ok_or_else(|| {
-                    bsl("Превышен допустимый размер тела HTTP-ответа".to_string())
-                })?;
-                if new_len > limits.max_body {
-                    return Err(bsl(
-                        "Превышен допустимый размер тела HTTP-ответа".to_string(),
-                    ));
-                }
-                let start = response_body.len();
-                {
-                    let mut limited = (&mut *reader).take(size as u64);
-                    limited
-                        .read_to_end(&mut response_body)
-                        .map_err(|error| io_error("чтение chunked-тела", error))?;
-                }
-                if response_body.len() - start != size {
-                    return Err(bsl(
-                        "Неожиданный конец HTTP-ответа (чтение chunked-тела)".to_string(),
-                    ));
-                }
-                let Some(crlf) = read_line_bounded(reader, 16, "чтение chunked-разделителя")?
-                else {
-                    return Err(bsl(
-                        "Неожиданный конец HTTP-ответа (ожидался разделитель после chunk-блока)"
-                            .to_string(),
-                    ));
-                };
-                if crlf != "\r\n" && crlf != "\n" {
-                    return Err(bsl(
-                        "Некорректный chunked-ответ HTTP: отсутствует CRLF после chunk-блока"
-                            .to_string(),
-                    ));
-                }
-            }
-        } else if let Some(length) = content_length {
-            response_body.reserve(length.min(64 * 1024));
-            {
-                let mut limited = (&mut *reader).take(length as u64);
-                limited
-                    .read_to_end(&mut response_body)
-                    .map_err(|error| io_error("чтение тела ответа", error))?;
-            }
-            if response_body.len() != length {
+    Ok(ResponseHead {
+        status,
+        headers: response_headers,
+        content_length,
+        is_chunked,
+        header_count,
+        header_bytes,
+    })
+}
+
+fn read_exact_body<R: BufRead>(
+    reader: &mut R,
+    length: usize,
+    io_context: &str,
+    eof_message: &str,
+    sink: &mut impl FnMut(&[u8]) -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
+    let mut remaining = length;
+    let mut buffer = [0u8; 8192];
+    while remaining > 0 {
+        let want = remaining.min(buffer.len());
+        let count = reader
+            .read(&mut buffer[..want])
+            .map_err(|error| io_error(io_context, error))?;
+        if count == 0 {
+            return Err(bsl(eof_message.to_string()));
+        }
+        sink(&buffer[..count])?;
+        remaining -= count;
+    }
+    Ok(())
+}
+
+fn read_response_body<R: BufRead>(
+    reader: &mut R,
+    is_head: bool,
+    limits: &ResponseLimits,
+    head: &mut ResponseHead,
+    max_body: Option<usize>,
+    mut sink: impl FnMut(&[u8]) -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
+    if is_head {
+        return Ok(());
+    }
+    let is_chunked = head.is_chunked;
+    let content_length = head.content_length;
+    if is_chunked {
+        let mut total = 0usize;
+        loop {
+            let Some(size_line) =
+                read_line_bounded(reader, limits.max_chunk_line, "чтение chunked-ответа")?
+            else {
                 return Err(bsl(
-                    "Неожиданный конец HTTP-ответа (чтение тела ответа)".to_string(),
+                    "Неожиданный конец HTTP-ответа (ожидался размер chunk-блока)".to_string(),
+                ));
+            };
+            let size_text = size_line.trim().split(';').next().unwrap_or("").trim();
+            if size_text.is_empty() || !size_text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(bsl("Некорректный chunked-ответ HTTP".to_string()));
+            }
+            let size = usize::from_str_radix(size_text, 16)
+                .map_err(|_| bsl("Некорректный chunked-ответ HTTP".to_string()))?;
+            if size == 0 {
+                loop {
+                    let Some(trailer_line) = read_line_bounded(
+                        reader,
+                        limits.max_header_line,
+                        "чтение chunked-заголовков",
+                    )?
+                    else {
+                        return Err(bsl(
+                            "Неожиданный конец HTTP-ответа (chunked-заголовки не завершены)"
+                                .to_string(),
+                        ));
+                    };
+                    let trailer_len = trailer_line.len();
+                    let trailer = trailer_line.trim_end_matches(['\r', '\n']);
+                    if trailer.is_empty() {
+                        break;
+                    }
+                    head.header_count += 1;
+                    if head.header_count > limits.max_header_count {
+                        return Err(bsl("Слишком много заголовков HTTP-ответа".to_string()));
+                    }
+                    head.header_bytes = head.header_bytes.checked_add(trailer_len).ok_or_else(|| {
+                        bsl("Превышен допустимый размер заголовков HTTP-ответа".to_string())
+                    })?;
+                    if head.header_bytes > limits.max_header_total {
+                        return Err(bsl(
+                            "Превышен допустимый размер заголовков HTTP-ответа".to_string(),
+                        ));
+                    }
+                }
+                break;
+            }
+            if size > limits.max_chunk_size {
+                return Err(bsl(
+                    "Превышен допустимый размер chunk-блока HTTP-ответа".to_string(),
                 ));
             }
-        } else {
-            let limit = (limits.max_body as u64).saturating_add(1);
-            {
-                let mut limited = (&mut *reader).take(limit);
-                limited
-                    .read_to_end(&mut response_body)
-                    .map_err(|error| io_error("чтение тела ответа", error))?;
-            }
-            if response_body.len() > limits.max_body {
+            let new_total = total.checked_add(size).ok_or_else(|| {
+                bsl("Превышен допустимый размер тела HTTP-ответа".to_string())
+            })?;
+            if max_body.is_some_and(|limit| new_total > limit) {
                 return Err(bsl(
                     "Превышен допустимый размер тела HTTP-ответа".to_string(),
                 ));
             }
+            read_exact_body(
+                reader,
+                size,
+                "чтение chunked-тела",
+                "Неожиданный конец HTTP-ответа (чтение chunked-тела)",
+                &mut sink,
+            )?;
+            total = new_total;
+            let Some(crlf) = read_line_bounded(reader, 16, "чтение chunked-разделителя")?
+            else {
+                return Err(bsl(
+                    "Неожиданный конец HTTP-ответа (ожидался разделитель после chunk-блока)"
+                        .to_string(),
+                ));
+            };
+            if crlf != "\r\n" && crlf != "\n" {
+                return Err(bsl(
+                    "Некорректный chunked-ответ HTTP: отсутствует CRLF после chunk-блока"
+                        .to_string(),
+                ));
+            }
+        }
+    } else if let Some(length) = content_length {
+        read_exact_body(
+            reader,
+            length,
+            "чтение тела ответа",
+            "Неожиданный конец HTTP-ответа (чтение тела ответа)",
+            &mut sink,
+        )?;
+    } else {
+        let mut total = 0usize;
+        let mut buffer = [0u8; 8192];
+        loop {
+            let count = reader
+                .read(&mut buffer)
+                .map_err(|error| io_error("чтение тела ответа", error))?;
+            if count == 0 {
+                break;
+            }
+            total = total.checked_add(count).ok_or_else(|| {
+                bsl("Превышен допустимый размер тела HTTP-ответа".to_string())
+            })?;
+            if max_body.is_some_and(|limit| total > limit) {
+                return Err(bsl(
+                    "Превышен допустимый размер тела HTTP-ответа".to_string(),
+                ));
+            }
+            sink(&buffer[..count])?;
         }
     }
+    Ok(())
+}
 
+fn read_response<R: BufRead>(
+    reader: &mut R,
+    is_head: bool,
+    limits: &ResponseLimits,
+) -> Result<HttpResponseData, RuntimeError> {
+    let mut head = read_response_head(reader, limits, Some(limits.max_body))?;
+    let mut response_body = Vec::new();
+    if !is_head {
+        if let Some(length) = head.content_length {
+            response_body.reserve(length.min(64 * 1024));
+        }
+        read_response_body(
+            reader,
+            is_head,
+            limits,
+            &mut head,
+            Some(limits.max_body),
+            |chunk| {
+                response_body.extend_from_slice(chunk);
+                Ok(())
+            },
+        )?;
+    }
     Ok(HttpResponseData {
-        status: i64::from(status),
-        headers: response_headers,
+        status: i64::from(head.status),
+        headers: head.headers,
         body: response_body,
     })
 }
 
-/// Performs one HTTP request against a URL.
-pub fn request(
+fn remaining_until(deadline: Option<Instant>, fallback: Duration) -> Duration {
+    match deadline {
+        Some(deadline) => deadline.saturating_duration_since(Instant::now()),
+        None => fallback,
+    }
+}
+
+fn resolve_addresses(
+    host: &str,
+    port: u16,
+    deadline: Option<Instant>,
+    effective_timeout: Duration,
+) -> Result<Vec<SocketAddr>, RuntimeError> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    let remaining = remaining_until(deadline, effective_timeout);
+    if remaining.is_zero() {
+        return Err(bsl(format!("Таймаут подключения к {host}:{port}")));
+    }
+    let host_owned = host.to_string();
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = (host_owned.as_str(), port)
+            .to_socket_addrs()
+            .map(|addresses| addresses.collect::<Vec<_>>())
+            .map_err(|error| error.to_string());
+        let _ = sender.send(result);
+    });
+    match receiver.recv_timeout(remaining) {
+        Ok(Ok(addresses)) => Ok(addresses),
+        Ok(Err(error)) => Err(bsl(format!(
+            "Не удалось разрешить хост '{host}': {error}"
+        ))),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            Err(bsl(format!("Таймаут подключения к {host}:{port}")))
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Err(bsl(format!("Не удалось разрешить хост '{host}'")))
+        }
+    }
+}
+
+fn send_request(
     url: &str,
     method: &str,
     headers: &[(String, String)],
     body: Option<&[u8]>,
     timeout: Option<Duration>,
-) -> Result<HttpResponseData, RuntimeError> {
+) -> Result<(BufReader<TcpStream>, bool), RuntimeError> {
     let parsed = parse_url(url)?;
     if parsed.scheme == "https" {
         return Err(bsl(HTTPS_ERROR));
@@ -597,15 +725,13 @@ pub fn request(
         }
     }
     let effective_timeout = timeout_or_default(timeout);
-    let addresses: Vec<SocketAddr> = (parsed.host.as_str(), parsed.port)
-        .to_socket_addrs()
-        .map_err(|error| {
-            bsl(format!(
-                "Не удалось разрешить хост '{}': {error}",
-                parsed.host
-            ))
-        })?
-        .collect();
+    let deadline = Instant::now().checked_add(effective_timeout);
+    let addresses = resolve_addresses(
+        &parsed.host,
+        parsed.port,
+        deadline,
+        effective_timeout,
+    )?;
     if addresses.is_empty() {
         return Err(bsl(format!(
             "Не удалось разрешить хост '{}'",
@@ -613,20 +739,33 @@ pub fn request(
         )));
     }
     let mut last_connect_error = None;
+    let mut timed_out = false;
     let mut stream = None;
     for address in addresses {
-        match TcpStream::connect_timeout(&address, effective_timeout) {
+        let remaining = remaining_until(deadline, effective_timeout);
+        if remaining.is_zero() {
+            timed_out = true;
+            break;
+        }
+        match TcpStream::connect_timeout(&address, remaining) {
             Ok(connected) => {
                 stream = Some(connected);
                 break;
             }
-            Err(error) => last_connect_error = Some(error),
+            Err(error) => {
+                if error.kind() == std::io::ErrorKind::TimedOut {
+                    timed_out = true;
+                    break;
+                }
+                last_connect_error = Some(error);
+            }
         }
     }
     let mut stream = stream.ok_or_else(|| {
-        let timed_out = last_connect_error
-            .as_ref()
-            .is_some_and(|error| error.kind() == std::io::ErrorKind::TimedOut);
+        let timed_out = timed_out
+            || last_connect_error
+                .as_ref()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::TimedOut);
         let detail = last_connect_error
             .as_ref()
             .map(|error| error.to_string())
@@ -657,15 +796,26 @@ pub fn request(
     } else {
         host
     };
-    let mut head = format!(
-        "{method} {target} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\nAccept-Encoding: identity\r\n"
+    let mut head = String::with_capacity(
+        64 + method.len() + target.len() + host_header.len() + headers.len() * 24,
     );
+    head.push_str(method);
+    head.push(' ');
+    head.push_str(target);
+    head.push_str(" HTTP/1.1\r\nHost: ");
+    head.push_str(&host_header);
+    head.push_str("\r\nConnection: close\r\nAccept-Encoding: identity\r\n");
     for (name, value) in headers {
-        head.push_str(&format!("{name}: {value}\r\n"));
+        head.push_str(name);
+        head.push_str(": ");
+        head.push_str(value);
+        head.push_str("\r\n");
     }
     if let Some(body) = body {
         if declared_content_length.is_none() {
-            head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+            head.push_str("Content-Length: ");
+            head.push_str(&body.len().to_string());
+            head.push_str("\r\n");
         }
     }
     head.push_str("\r\n");
@@ -681,25 +831,56 @@ pub fn request(
         .flush()
         .map_err(|error| io_error("отправка запроса", error))?;
 
-    let mut reader = BufReader::new(stream);
+    let reader = BufReader::new(stream);
     let is_head = method.eq_ignore_ascii_case("HEAD");
+    Ok((reader, is_head))
+}
+
+/// Performs one HTTP request against a URL.
+pub fn request(
+    url: &str,
+    method: &str,
+    headers: &[(String, String)],
+    body: Option<&[u8]>,
+    timeout: Option<Duration>,
+) -> Result<HttpResponseData, RuntimeError> {
+    let (mut reader, is_head) = send_request(url, method, headers, body, timeout)?;
     read_response(&mut reader, is_head, &ResponseLimits::default())
 }
 
-/// Copies an HTTP(S) URL into a local file.
+fn download_url_to_file(
+    url: &str,
+    destination: &str,
+    timeout: Option<Duration>,
+    failure_prefix: &str,
+) -> Result<(), RuntimeError> {
+    let (mut reader, _) = send_request(url, "GET", &[], None, timeout)?;
+    let limits = ResponseLimits::default();
+    let mut head = read_response_head(&mut reader, &limits, None)?;
+    if !(200..=299).contains(&head.status) {
+        return Err(bsl(format!(
+            "{failure_prefix}: статус {}",
+            head.status
+        )));
+    }
+    filesystem::write_binary_file_streaming(destination, |file| {
+        read_response_body(&mut reader, false, &limits, &mut head, None, |chunk| {
+            file.write_all(chunk).map_err(|error| {
+                RuntimeError::Bsl(format!(
+                    "Ошибка записи в файл '{destination}': {error}"
+                ))
+            })
+        })
+    })
+}
+
+/// Copies an HTTP(S) URL into a local file, streaming the response body.
 pub fn copy_url_to_file(
     url: &str,
     destination: &str,
     timeout: Option<Duration>,
 ) -> Result<(), RuntimeError> {
-    let response = request(url, "GET", &[], None, timeout)?;
-    if !(200..=299).contains(&response.status) {
-        return Err(bsl(format!(
-            "Ошибка копирования по HTTP: статус {}",
-            response.status
-        )));
-    }
-    filesystem::write_binary_file(destination, &response.body)
+    download_url_to_file(url, destination, timeout, "Ошибка копирования по HTTP")
 }
 
 /// Moves an HTTP(S) URL into a local file: GET to the destination, then DELETE
@@ -710,14 +891,7 @@ pub fn move_url_to_file(
     destination: &str,
     timeout: Option<Duration>,
 ) -> Result<(), RuntimeError> {
-    let response = request(url, "GET", &[], None, timeout)?;
-    if !(200..=299).contains(&response.status) {
-        return Err(bsl(format!(
-            "Ошибка перемещения по HTTP: статус {}",
-            response.status
-        )));
-    }
-    filesystem::write_binary_file(destination, &response.body)?;
+    download_url_to_file(url, destination, timeout, "Ошибка перемещения по HTTP")?;
     let delete_response = request(url, "DELETE", &[], None, timeout)?;
     if !(200..=299).contains(&delete_response.status) {
         return Err(bsl(format!(

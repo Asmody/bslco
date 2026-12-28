@@ -1,3 +1,7 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use crate::error::RuntimeError;
 use crate::heap::{Heap, HeapObject};
 use crate::ops;
@@ -333,7 +337,18 @@ fn join(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeEr
     } else {
         units_or_empty(&rt.heap, args[1])?
     };
-    let mut output = Vec::new();
+    let mut capacity = items
+        .len()
+        .saturating_sub(1)
+        .saturating_mul(separator.len());
+    for item in items {
+        if item.tag() == ValueTag::Str {
+            capacity = capacity.saturating_add(ops::string_units(&rt.heap, *item)?.len());
+        } else {
+            capacity = capacity.saturating_add(16);
+        }
+    }
+    let mut output = Vec::with_capacity(capacity);
     for (position, item) in items.iter().enumerate() {
         if position > 0 {
             output.extend_from_slice(&separator[..]);
@@ -478,31 +493,6 @@ fn count_occurrences(
     Ok(Value::int(count))
 }
 
-fn line_ranges(units: &[u16]) -> Vec<(usize, usize)> {
-    let mut ranges = Vec::new();
-    let mut start = 0usize;
-    let mut index = 0usize;
-    while index < units.len() {
-        let unit = units[index];
-        if unit == 0x0D {
-            ranges.push((start, index));
-            index += 1;
-            if index < units.len() && units[index] == 0x0A {
-                index += 1;
-            }
-            start = index;
-        } else if unit == 0x0A {
-            ranges.push((start, index));
-            index += 1;
-            start = index;
-        } else {
-            index += 1;
-        }
-    }
-    ranges.push((start, units.len()));
-    ranges
-}
-
 fn line_count(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
     expect_args(name, args, 1, 1)?;
     let units = units_or_empty(&rt.heap, args[0])?;
@@ -534,13 +524,31 @@ fn get_line(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, Runti
     if line_number < 1 {
         return Ok(rt.alloc_string_utf16(Vec::new()));
     }
-    let index = usize::try_from(line_number - 1).unwrap_or(usize::MAX);
-    let ranges = line_ranges(&units);
-    let text = ranges
-        .get(index)
-        .map(|&(start, end)| units[start..end].to_vec())
-        .unwrap_or_default();
-    Ok(rt.alloc_string_utf16(text))
+    let target = usize::try_from(line_number).unwrap_or(usize::MAX);
+    let mut line = 1usize;
+    let mut start = 0usize;
+    let mut index = 0usize;
+    while index < units.len() {
+        let unit = units[index];
+        if unit != 0x0D && unit != 0x0A {
+            index += 1;
+            continue;
+        }
+        if line == target {
+            return Ok(rt.alloc_string_utf16(units[start..index].to_vec()));
+        }
+        line += 1;
+        index += 1;
+        if unit == 0x0D && index < units.len() && units[index] == 0x0A {
+            index += 1;
+        }
+        start = index;
+    }
+    if line == target {
+        Ok(rt.alloc_string_utf16(units[start..].to_vec()))
+    } else {
+        Ok(rt.alloc_string_utf16(Vec::new()))
+    }
 }
 
 fn substring(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
@@ -651,14 +659,43 @@ fn replace_all(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, Ru
     Ok(rt.alloc_string_utf16(output))
 }
 
+type LocalizedTemplate = Rc<Vec<(String, String)>>;
+
+thread_local! {
+    static LOCALIZED_CACHE: RefCell<HashMap<String, LocalizedTemplate>> =
+        RefCell::new(HashMap::new());
+}
+
+const LOCALIZED_CACHE_LIMIT: usize = 128;
+
+fn parse_localized_uncached(template: &str) -> Result<LocalizedTemplate, RuntimeError> {
+    parse_localized(template).map(Rc::new)
+}
+
+fn cached_localized(template: &str) -> Result<LocalizedTemplate, RuntimeError> {
+    let cached = LOCALIZED_CACHE.with(|cache| cache.borrow().get(template).cloned());
+    if let Some(cached) = cached {
+        return Ok(cached);
+    }
+    let parsed = parse_localized_uncached(template)?;
+    LOCALIZED_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= LOCALIZED_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(template.to_string(), parsed.clone());
+    });
+    Ok(parsed)
+}
+
 fn localize(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
     expect_args(name, args, 1, 2)?;
     let entries = match args[0].tag() {
         ValueTag::Str => {
             let template = ops::decode_string(&rt.heap, args[0])?;
-            parse_localized(&template)?
+            cached_localized(&template)?
         }
-        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => Vec::new(),
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => Rc::new(Vec::new()),
         _ => {
             return Err(RuntimeError::TypeMismatch {
                 expected: "Строка",
@@ -684,18 +721,18 @@ fn localize(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, Runti
     let value = match requested {
         None => entries
             .first()
-            .map(|(_, value)| value.clone())
-            .unwrap_or_default(),
+            .map(|(_, value)| value.as_str())
+            .unwrap_or(""),
         Some(language) => {
-            let key = language.trim().to_lowercase();
+            let key = ops::lower_name(language.trim());
             entries
                 .iter()
-                .find(|(entry_language, _)| entry_language.to_lowercase() == key)
-                .map(|(_, value)| value.clone())
-                .unwrap_or_default()
+                .find(|(entry_language, _)| entry_language.as_str() == key.as_str())
+                .map(|(_, value)| value.as_str())
+                .unwrap_or("")
         }
     };
-    Ok(rt.alloc_string(&value))
+    Ok(rt.alloc_string(value))
 }
 
 fn parse_localized(template: &str) -> Result<Vec<(String, String)>, RuntimeError> {
@@ -736,7 +773,7 @@ fn parse_localized(template: &str) -> Result<Vec<(String, String)>, RuntimeError
         let Some(end) = end else {
             return Err(localized_error());
         };
-        entries.push((language.to_string(), value));
+        entries.push((ops::lower_name(language).into_owned(), value));
         rest = after_quote[end..].trim_start();
         if rest.is_empty() {
             break;
@@ -766,18 +803,38 @@ fn case_convert(
     Ok(rt.alloc_string_utf16(convert_units_case(&units, upper)))
 }
 
+fn simple_case_unit(unit: u16, upper: bool) -> Option<u16> {
+    if unit < 0x80 {
+        let byte = unit as u8;
+        return Some(u16::from(if upper {
+            byte.to_ascii_uppercase()
+        } else {
+            byte.to_ascii_lowercase()
+        }));
+    }
+    if (0x0410..=0x042F).contains(&unit) {
+        return Some(if upper { unit } else { unit + 0x20 });
+    }
+    if (0x0430..=0x044F).contains(&unit) {
+        return Some(if upper { unit - 0x20 } else { unit });
+    }
+    if (0x0400..=0x040F).contains(&unit) {
+        return Some(if upper { unit } else { unit + 0x50 });
+    }
+    if (0x0450..=0x045F).contains(&unit) {
+        return Some(if upper { unit - 0x50 } else { unit });
+    }
+    None
+}
+
 fn convert_units_case(units: &[u16], upper: bool) -> Vec<u16> {
     let mut output = Vec::with_capacity(units.len());
-    if units.iter().all(|unit| *unit < 0x80) {
-        for unit in units {
-            let byte = *unit as u8;
-            let mapped = if upper {
-                byte.to_ascii_uppercase()
-            } else {
-                byte.to_ascii_lowercase()
-            };
-            output.push(u16::from(mapped));
-        }
+    if units.iter().all(|unit| simple_case_unit(*unit, upper).is_some()) {
+        output.extend(
+            units
+                .iter()
+                .map(|unit| simple_case_unit(*unit, upper).unwrap_or(*unit)),
+        );
         return output;
     }
     for decoded in std::char::decode_utf16(units.iter().copied()) {

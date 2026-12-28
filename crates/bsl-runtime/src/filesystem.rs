@@ -21,7 +21,10 @@ pub(crate) fn sanitize_path(raw: &str) -> String {
 /// verbatim paths reject the forward-slash mixtures that scripts commonly
 /// concatenate onto `ТекущийСценарий().Источник`.
 pub(crate) fn os_path(raw: &str) -> std::path::PathBuf {
-    let source = sanitize_path(raw);
+    let source = match raw.find('\0') {
+        Some(index) => &raw[..index],
+        None => raw,
+    };
     if cfg!(windows) {
         if let Some(rest) = source.strip_prefix("\\\\?\\UNC\\") {
             return std::path::PathBuf::from(format!("\\\\{rest}"));
@@ -313,6 +316,37 @@ pub(crate) fn write_binary_file(raw: &str, bytes: &[u8]) -> Result<(), RuntimeEr
     })
 }
 
+/// Streams bytes into a staging file next to `raw` and installs it only after
+/// writing succeeds, preserving an existing destination on read/write errors.
+pub(crate) fn write_binary_file_streaming(
+    raw: &str,
+    write: impl FnOnce(&mut fs::File) -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
+    let source = sanitize_path(raw);
+    if source.is_empty() {
+        return Err(RuntimeError::Bsl("Не указан путь файла".to_string()));
+    }
+    let destination = os_path(&source);
+    let (temp_path, mut file) = create_staging_file(&destination, &source)?;
+    let write_result = write(&mut file).and_then(|_| {
+        std::io::Write::flush(&mut file).map_err(|error| {
+            RuntimeError::Bsl(format!("Ошибка записи в файл '{source}': {error}"))
+        })
+    });
+    drop(file);
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&temp_path, &destination) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(RuntimeError::Bsl(format!(
+            "Ошибка записи в файл '{source}': {error}"
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn read_binary_file(raw: &str) -> Result<Vec<u8>, RuntimeError> {
     let source = sanitize_path(raw);
     if source.is_empty() {
@@ -352,27 +386,80 @@ fn decode_cp1251(bytes: &[u8]) -> String {
 fn decode_cp1251_units(bytes: &[u8]) -> Vec<u16> {
     let mut units = Vec::with_capacity(bytes.len());
     for &byte in bytes {
-        let mut buffer = [0u16; 2];
-        units.extend_from_slice(cp1251_char(byte).encode_utf16(&mut buffer));
+        if byte < 0x80 {
+            units.push(u16::from(byte));
+        } else if byte >= 0xC0 {
+            units.push(0x0410 + u16::from(byte - 0xC0));
+        } else {
+            let mut buffer = [0u16; 2];
+            units.extend_from_slice(cp1251_char(byte).encode_utf16(&mut buffer));
+        }
     }
     units
+}
+
+fn cp1251_byte(character: char) -> u8 {
+    let code = character as u32;
+    if code < 0x80 {
+        code as u8
+    } else if (0x0410..=0x044F).contains(&code) {
+        (0xC0 + (code - 0x0410)) as u8
+    } else if character == '\u{0401}' {
+        0xA8
+    } else if character == '\u{0451}' {
+        0xB8
+    } else if let Some(index) = CP1251_HIGH.iter().position(|&c| c == character) {
+        0x80 + index as u8
+    } else {
+        b'?'
+    }
 }
 
 fn encode_cp1251(text: &str) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(text.len());
     for character in text.chars() {
-        let code = character as u32;
-        if code < 0x80 {
-            bytes.push(code as u8);
-        } else if (0x0410..=0x044F).contains(&code) {
-            bytes.push((0xC0 + (code - 0x0410)) as u8);
-        } else if let Some(index) = CP1251_HIGH.iter().position(|&c| c == character) {
-            bytes.push(0x80 + index as u8);
-        } else {
-            bytes.push(b'?');
-        }
+        bytes.push(cp1251_byte(character));
     }
     bytes
+}
+
+/// Encodes UTF-16 code units directly into the requested text encoding,
+/// avoiding an intermediate `String` for TextDocument/TextWriter paths.
+pub(crate) fn encode_utf16_into(units: &[u16], encoding: TextEncoding, out: &mut Vec<u8>) {
+    match encoding {
+        TextEncoding::Ansi => {
+            for decoded in char::decode_utf16(units.iter().copied()) {
+                match decoded {
+                    Ok(character) => out.push(cp1251_byte(character)),
+                    Err(_) => out.push(b'?'),
+                }
+            }
+        }
+        TextEncoding::Utf8 | TextEncoding::Utf8NoBom => {
+            let mut index = 0usize;
+            while index < units.len() {
+                let unit = units[index];
+                if unit < 0x80 {
+                    out.push(unit as u8);
+                    index += 1;
+                    continue;
+                }
+                match char::decode_utf16(units[index..].iter().copied()).next() {
+                    Some(Ok(character)) => {
+                        let mut buffer = [0u8; 4];
+                        out.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
+                        index += character.len_utf16();
+                    }
+                    Some(Err(error)) => {
+                        let _ = error;
+                        out.extend_from_slice("\u{FFFD}".as_bytes());
+                        index += 1;
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
 }
 
 /// Encodes text bytes using the requested writer encoding. The UTF-8 BOM is
@@ -386,8 +473,8 @@ pub(crate) fn encode_text(text: &str, encoding: TextEncoding) -> Vec<u8> {
 }
 
 /// Decodes text bytes using the requested encoding. `None` is the default
-/// reader mode: strict UTF-8 with BOM stripping. Explicit ANSI selects
-/// windows-1251 decoding.
+/// reader mode: UTF-8 with optional BOM stripping, replacing invalid sequences
+/// with U+FFFD. Explicit ANSI selects windows-1251 decoding.
 pub(crate) fn decode_text(bytes: &[u8], encoding: Option<TextEncoding>) -> String {
     match encoding {
         Some(TextEncoding::Ansi) => decode_cp1251(bytes),
@@ -612,7 +699,7 @@ fn collect_search_entries(
     }
 }
 
-pub(crate) fn search_files(
+fn search_files_collect(
     directory: &str,
     mask: &str,
     recursive: bool,
@@ -641,6 +728,15 @@ pub(crate) fn search_files(
     let pattern = WildcardPattern::new(&mask);
     let mut matches = Vec::new();
     collect_search_entries(entries, &pattern, recursive, &mut matches);
+    Ok(matches)
+}
+
+pub(crate) fn search_files(
+    directory: &str,
+    mask: &str,
+    recursive: bool,
+) -> Result<Vec<String>, RuntimeError> {
+    let mut matches = search_files_collect(directory, mask, recursive)?;
     sort_paths(&mut matches);
     Ok(matches)
 }
@@ -710,7 +806,7 @@ pub(crate) fn delete_files_matching(
         return Ok(());
     }
     let mask = sanitize_path(mask);
-    let matches = search_files(&directory, &mask, false)?;
+    let matches = search_files_collect(&directory, &mask, false)?;
     for path in matches {
         delete_path(&path)?;
     }

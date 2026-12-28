@@ -120,22 +120,17 @@ pub(crate) fn call_writer_method(
                     "метод Закрыть не принимает аргументов".to_string(),
                 ));
             }
-            let text = match rt.heap.get(id)? {
-                HeapObject::JsonWriter { text, .. } => text.clone(),
+            let text = match rt.heap.get_mut(id)? {
+                HeapObject::JsonWriter { text, closed } => {
+                    *closed = true;
+                    std::mem::take(text)
+                }
                 _ => {
                     return Err(RuntimeError::Bsl(
                         "Ожидался объект ЗаписьJSON".to_string(),
                     ))
                 }
             };
-            match rt.heap.get_mut(id)? {
-                HeapObject::JsonWriter { closed, .. } => *closed = true,
-                _ => {
-                    return Err(RuntimeError::Bsl(
-                        "Ожидался объект ЗаписьJSON".to_string(),
-                    ))
-                }
-            }
             Ok(rt.alloc_string_utf16(text))
         }
         _ => Err(RuntimeError::UnknownMethod(name.to_string())),
@@ -163,9 +158,11 @@ fn write_json(rt: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
     }
     let mut rendered = String::new();
     serialize_json_value(&rt.heap, args[1], &mut rendered, 0)?;
-    let units = crate::encode_utf16(&rendered);
     match rt.heap.get_mut(id)? {
-        HeapObject::JsonWriter { text, .. } => text.extend_from_slice(&units),
+        HeapObject::JsonWriter { text, .. } => {
+            text.reserve(rendered.len());
+            text.extend(rendered.encode_utf16());
+        }
         _ => {
             return Err(RuntimeError::Bsl(
                 "Ожидался объект ЗаписьJSON".to_string(),
@@ -413,7 +410,8 @@ fn parse_date_names(rt: &Runtime, value: Value) -> Result<Vec<String>, RuntimeEr
                 actual: ops::type_name(&rt.heap, item),
             });
         }
-        names.push(ops::decode_string(&rt.heap, item)?.to_lowercase());
+        let name = ops::decode_string(&rt.heap, item)?;
+        names.push(ops::lower_name(&name).into_owned());
     }
     Ok(names)
 }
@@ -608,8 +606,8 @@ impl JsonReadOptions {
         let Some(names) = &self.date_names else {
             return false;
         };
-        let key = key.to_lowercase();
-        names.iter().any(|name| *name == key)
+        let key = ops::lower_name(key);
+        names.iter().any(|name| name.as_str() == key.as_str())
     }
 }
 
@@ -764,9 +762,15 @@ impl<'a> JsonParser<'a> {
                 _ => return Err(json_error("ожидалось имя свойства в кавычках")),
             }
             let key_units = self.parse_string_units()?;
-            let key_text = crate::decode_utf16(&key_units);
+            let key_text = if !options.as_map || options.date_names.is_some() {
+                Some(crate::decode_utf16(&key_units))
+            } else {
+                None
+            };
             if !options.as_map {
-                collections::validate_structure_key(&key_text)?;
+                collections::validate_structure_key(
+                    key_text.as_deref().unwrap_or_default(),
+                )?;
             }
             self.skip_trivia()?;
             match self.peek() {
@@ -776,16 +780,23 @@ impl<'a> JsonParser<'a> {
             }
             self.skip_trivia()?;
             let mut value = self.parse_value(rt, options)?;
-            if options.matches_date_property(&key_text) && value.tag() == ValueTag::Str {
-                let date_text = ops::decode_string(&rt.heap, value)?;
-                let parsed = datetime::parse_iso_date(&date_text)?;
-                value = Value::date_ticks(parsed.local_ticks());
+            if let Some(key_text) = key_text.as_deref() {
+                if options.matches_date_property(key_text) && value.tag() == ValueTag::Str {
+                    let date_text = ops::decode_string(&rt.heap, value)?;
+                    let parsed = datetime::parse_iso_date(&date_text)?;
+                    value = Value::date_ticks(parsed.local_ticks());
+                }
             }
             if options.as_map {
                 let key_value = rt.alloc_string_utf16(key_units);
                 collections::map_set(&mut rt.heap, target_id, key_value, value)?;
             } else {
-                collections::structure_set_field(&mut rt.heap, target_id, &key_text, value)?;
+                collections::structure_set_field(
+                    &mut rt.heap,
+                    target_id,
+                    key_text.as_deref().unwrap_or_default(),
+                    value,
+                )?;
             }
             self.skip_trivia()?;
             match self.peek() {
@@ -1006,16 +1017,13 @@ impl<'a> JsonParser<'a> {
                 }
             }
         }
-        let mut token = String::with_capacity(self.pos - start);
-        for &unit in &self.source[start..self.pos] {
-            token.push(unit as u8 as char);
-        }
-        if !has_fraction && !has_exponent {
-            if let Ok(integer) = token.parse::<i64>() {
+        let decimal = Decimal::parse_ascii_units(&self.source[start..self.pos])
+            .map_err(|_| json_error("недопустимое число"))?;
+        if !has_fraction && !has_exponent && decimal.scale() == 0 {
+            if let Ok(integer) = i64::try_from(decimal.mantissa()) {
                 return Ok(Value::int(integer));
             }
         }
-        let decimal = Decimal::parse(&token).map_err(|_| json_error("недопустимое число"))?;
         Ok(rt.alloc_decimal(decimal))
     }
 }

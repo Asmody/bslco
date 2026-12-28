@@ -71,7 +71,34 @@ impl Decimal {
     /// (`digits` or `digits.digits`), and an optional exponent (`e`/`E` with
     /// optional sign and digits). The final scale must not exceed 28.
     pub fn parse(text: &str) -> Result<Decimal, RuntimeError> {
-        let bytes = text.as_bytes();
+        Self::parse_ascii_bytes(text.as_bytes())
+    }
+
+    /// Parses an ASCII decimal token directly from UTF-16 JSON units without
+    /// allocating an intermediate `String`.
+    pub(crate) fn parse_ascii_units(units: &[u16]) -> Result<Decimal, RuntimeError> {
+        let mut stack = [0u8; 64];
+        if units.len() <= stack.len() {
+            for (index, &unit) in units.iter().enumerate() {
+                if unit > 0x7F {
+                    return Err(invalid("недопустимый символ в числе"));
+                }
+                stack[index] = unit as u8;
+            }
+            return Self::parse_ascii_bytes(&stack[..units.len()]);
+        }
+        let mut bytes = Vec::with_capacity(units.len());
+        for &unit in units {
+            if unit > 0x7F {
+                return Err(invalid("недопустимый символ в числе"));
+            }
+            bytes.push(unit as u8);
+        }
+        Self::parse_ascii_bytes(&bytes)
+    }
+
+    fn parse_ascii_bytes(bytes: &[u8]) -> Result<Decimal, RuntimeError> {
+        let display = || String::from_utf8_lossy(bytes);
         if bytes.is_empty() {
             return Err(invalid("пустая строка числа"));
         }
@@ -96,7 +123,7 @@ impl Decimal {
             pos += 1;
         }
         if pos == int_start {
-            return Err(invalid(format!("ожидались цифры в числе {text:?}")));
+            return Err(invalid(format!("ожидались цифры в числе {:?}", display())));
         }
         let mut scale = 0i128;
         if pos < bytes.len() && bytes[pos] == b'.' {
@@ -105,7 +132,8 @@ impl Decimal {
             while pos < bytes.len() && bytes[pos].is_ascii_digit() {
                 if scale == MAX_SCALE as i128 {
                     return Err(invalid(format!(
-                        "Масштаб числа {text:?} превышает максимальный ({MAX_SCALE})"
+                        "Масштаб числа {:?} превышает максимальный ({MAX_SCALE})",
+                        display()
                     )));
                 }
                 let digit = (bytes[pos] - b'0') as i128;
@@ -117,7 +145,7 @@ impl Decimal {
                 scale += 1;
             }
             if pos == frac_start {
-                return Err(invalid(format!("пустая дробная часть в числе {text:?}")));
+                return Err(invalid(format!("пустая дробная часть в числе {:?}", display())));
             }
         }
         if pos < bytes.len() && matches!(bytes[pos], b'e' | b'E') {
@@ -141,7 +169,8 @@ impl Decimal {
                     .ok_or_else(|| {
                         if exponent_negative {
                             invalid(format!(
-                                "Масштаб числа {text:?} превышает максимальный ({MAX_SCALE})"
+                                "Масштаб числа {:?} превышает максимальный ({MAX_SCALE})",
+                                display()
                             ))
                         } else {
                             overflow()
@@ -150,7 +179,7 @@ impl Decimal {
                 pos += 1;
             }
             if pos == exp_start {
-                return Err(invalid(format!("пустая экспонента в числе {text:?}")));
+                return Err(invalid(format!("пустая экспонента в числе {:?}", display())));
             }
             let signed_exponent = if exponent_negative { -exponent } else { exponent };
             let final_scale = scale - i128::from(signed_exponent);
@@ -167,14 +196,15 @@ impl Decimal {
                 scale = 0;
             } else if final_scale > i128::from(MAX_SCALE) {
                 return Err(invalid(format!(
-                    "Масштаб числа {text:?} превышает максимальный ({MAX_SCALE})"
+                    "Масштаб числа {:?} превышает максимальный ({MAX_SCALE})",
+                    display()
                 )));
             } else {
                 scale = final_scale;
             }
         }
         if pos != bytes.len() {
-            return Err(invalid(format!("недопустимый символ в числе {text:?}")));
+            return Err(invalid(format!("недопустимый символ в числе {:?}", display())));
         }
         if negative {
             mantissa = mantissa.checked_neg().ok_or_else(overflow)?;

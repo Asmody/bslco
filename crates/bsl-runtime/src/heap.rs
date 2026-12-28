@@ -186,6 +186,7 @@ pub struct TextReaderState {
     pub analyze_default_line_feed: bool,
     pub closed: bool,
     pub lock_owner: Option<ObjId>,
+    pub file: Option<SharedFileHandle>,
     pub content: Option<Vec<u16>>,
     pub cursor: usize,
 }

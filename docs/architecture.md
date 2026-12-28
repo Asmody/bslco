@@ -15,7 +15,7 @@
 Явно вне v1 (не реализовано или остаётся VM-only):
 
 - `events.os` и диспетчеризация событий/обработчиков (`AddHandler`/`RemoveHandler`), фоновые задания (`ФоновыеЗадания`);
-- полный `http.os` (поддерживается минимальный HTTP-клиент только для `http://`, без HTTPS/TLS, редиректов и прокси);
+- полный `http.os` (поддерживается минимальный HTTP-клиент только для `http://`, без HTTPS/TLS и прокси; есть редиректы и потоковая загрузка в файл);
 - `timezones.os` и расширения `json/*` (поддерживается базовый `ЧтениеJSON`/`ЗаписьJSON` и помощники дат JSON);
 - `Рефлектор` и динамические эталонные файлы, требующие `Выполнить`/`Вычислить`, динамической загрузки сценариев, классов/экземпляров и пользовательских итераторов — они остаются VM-only;
 - NativeApi/COM, полный XML/XDTO/ZIP (есть только строковые XML-помощники и минимальные объекты), JIT/WASM/JS-бэкенды;
@@ -87,5 +87,5 @@
 - **Бенчмарки:**
   - [2026-12-28-benchmark.md](benchmarks/2026-12-28-benchmark.md) — общий бенчмарк после пост-v1 оптимизаций: 36 эталонных файлов / 505 тестов и AOT-подмножество 26/297, OneScript vs `bslco VM` vs `bslco AOT`; без двух sleep-тестов VM быстрее OneScript в 4.60x (271.7 vs 1250.0 мс), AOT-подмножество — VM 106.3 мс, AOT-запуск 486.1 мс (чистая работа 85.1 мс, сборка 11.60 с), `bslco test` 36 файлов — 1.988 с; полный прогон OneScript — 46.80 с.
   - [2026-12-28-compute-benchmarks.md](benchmarks/2026-12-28-compute-benchmarks.md) — вычислительный набор `benchmarks/*.os` (`loops`, `decimal`, `strings`, `collections`, `calls`, `io`), 1 прогрев + медиана 5 прогонов: сумма медиан OneScript 3736 мс, bslco VM 3180 мс, bslco AOT 2304 мс; AOT/VM = 0.72x, VM/OneScript = 0.85x, AOT/OneScript = 0.62x (bslco быстрее OneScript на всех 6 бенчмарках); сборка AOT 1525 мс. Ближайшие к паритету строки: `decimal` VM 0.99x, `loops` VM 0.93x, `collections` AOT 0.81x. DoD спецификации §7.4 («AOT показывает измеримый выигрыш над референсной стековой ВМ на compute-бенчмарках») выполнен: AOT измеримо быстрее bslco VM (0.72x) и OneScript (0.62x). Подробности причин отставания и исправлений — в отчёте.
-  - [2026-12-28-review-fixes-compute-benchmarks.md](benchmarks/2026-12-28-review-fixes-compute-benchmarks.md) — тот же compute-набор после исправлений по code review: сумма медиан OneScript 3741 мс, bslco VM 2204 мс, bslco AOT 374 мс; AOT/VM = 0.17x, VM/OneScript = 0.59x, AOT/OneScript = 0.10x; сборка AOT 1399 мс. Абсолютные медианы AOT: `loops` 151 мс, `decimal` 78 мс, `strings` 26 мс, `collections` 33 мс, `calls` 26 мс, `io` 60 мс.
+  - [2026-12-28-review-fixes-compute-benchmarks.md](benchmarks/2026-12-28-review-fixes-compute-benchmarks.md) — тот же compute-набор после исправлений по code review (High/Medium): сумма медиан OneScript 3735 мс, bslco VM 2352 мс, bslco AOT 376 мс; AOT/VM = 0.16x, VM/OneScript = 0.63x, AOT/OneScript = 0.10x; сборка AOT 1333 мс. Абсолютные медианы AOT: `loops` 151 мс, `decimal` 79 мс, `strings` 27 мс, `collections` 32 мс, `calls` 26 мс, `io` 61 мс.
   - История v1 (2026-12-27): [2026-12-27-benchmark.md](benchmarks/2026-12-27-benchmark.md), [2026-12-27-compute-benchmarks.md](benchmarks/2026-12-27-compute-benchmarks.md).
