@@ -193,6 +193,12 @@ impl PartialEq for FileStreamState {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct HashingDataState {
+    pub algorithm: crate::hashing::HashAlgorithm,
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct DataReaderState {
     pub data: Vec<u8>,
     pub pos: usize,
@@ -606,6 +612,7 @@ pub enum HeapObject {
     FileStream(FileStreamState),
     FileStreams,
     DataReader(DataReaderState),
+    HashingData(HashingDataState),
     RegexPattern(Box<RegexPatternState>),
     RegexMatchCollection(RegexMatchCollectionState),
     RegexMatch(Box<RegexMatchState>),
@@ -985,6 +992,7 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::FileStream(_)
         | HeapObject::FileStreams
         | HeapObject::DataReader(_)
+        | HeapObject::HashingData(_)
         | HeapObject::RegexPattern(_)
         | HeapObject::RegexMatchCollection(_)
         | HeapObject::RegexMatch(_)

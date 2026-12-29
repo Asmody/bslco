@@ -13,6 +13,9 @@ const TARGETS: &[(&str, usize, bool)] = &[
     ("StrGetLine.os", 4, true),
     ("binarydata.os", 3, true),
     ("BinaryData-global.os", 16, true),
+    ("binary-objects.os", 25, true),
+    ("hash.os", 12, true),
+    ("datahashing-from-stream.os", 3, true),
 ];
 
 fn format_report(report: &TestReport) -> String {
@@ -107,7 +110,7 @@ fn v11_stdlib_reference_tests_pass_on_vm_normal_and_gc_stress() {
     let root = std::env::var("BSLCO_REFERENCE_TESTS").expect("BSLCO_REFERENCE_TESTS");
     let root = Path::new(&root);
     let expected_total: usize = TARGETS.iter().map(|(_, count, _)| *count).sum();
-    assert_eq!(expected_total, 31, "v1.1 baseline target table must total 31 tests");
+    assert_eq!(expected_total, 71, "v1.1 target table must total 71 tests");
 
     let mut total = 0usize;
     for (file, expected_tests, require_checks) in TARGETS {

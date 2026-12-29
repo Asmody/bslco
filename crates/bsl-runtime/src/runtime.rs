@@ -420,6 +420,11 @@ impl Runtime {
         self.set_named_global("ДоступКФайлу", file_access);
         let file_streams = crate::streams::new_file_streams_object(self);
         self.set_named_global("ФайловыеПотоки", file_streams);
+        let hash_function = self.alloc_enum_type(
+            "ХешФункция",
+            &["MD5", "SHA1", "SHA256", "SHA384", "SHA512", "CRC32"],
+        );
+        self.set_named_global("ХешФункция", hash_function);
     }
 
     pub fn host_roots(&self) -> Vec<Value> {
@@ -723,6 +728,13 @@ impl Runtime {
             ObjectKind::DataReader => {
                 self.member_bound_or_unknown(object, name, crate::streams::is_data_reader_method(name))
             }
+            ObjectKind::HashingData => {
+                if let Some(value) = crate::hashing::get_property(self, object_id, name)? {
+                    Ok(value)
+                } else {
+                    self.member_bound_or_unknown(object, name, crate::hashing::is_hashing_method(name))
+                }
+            }
             ObjectKind::BinaryBuffer => {
                 if let Some(value) = crate::binary_buffer::get_property(self, object_id, name)? {
                     Ok(value)
@@ -950,6 +962,7 @@ impl Runtime {
             | ObjectKind::FileStream
             | ObjectKind::FileStreams
             | ObjectKind::DataReader
+            | ObjectKind::HashingData
             | ObjectKind::BinaryData
             | ObjectKind::BinaryBuffer
             | ObjectKind::DataWriter
@@ -1070,6 +1083,7 @@ impl Runtime {
                     | ObjectKind::FileStream
                     | ObjectKind::FileStreams
                     | ObjectKind::DataReader
+                    | ObjectKind::HashingData
                     | ObjectKind::BinaryData
                     | ObjectKind::DataWriter
                     | ObjectKind::File
@@ -1183,6 +1197,7 @@ impl Runtime {
                     | ObjectKind::FileStream
                     | ObjectKind::FileStreams
                     | ObjectKind::DataReader
+                    | ObjectKind::HashingData
                     | ObjectKind::BinaryData
                     | ObjectKind::DataWriter
                     | ObjectKind::File
@@ -1294,6 +1309,9 @@ impl Runtime {
             }
             ObjectKind::DataReader => {
                 crate::streams::call_data_reader_method(self, object_id, name, args)
+            }
+            ObjectKind::HashingData => {
+                crate::hashing::call_method(self, object_id, name, args)
             }
             ObjectKind::BinaryBuffer => {
                 crate::binary_buffer::call_method(self, object_id, name, args)
@@ -2936,6 +2954,7 @@ impl Runtime {
             "потоквпамяти" | "memorystream" => crate::streams::new_memory_stream(self, &args),
             "файловыйпоток" | "filestream" => crate::streams::new_file_stream(self, &args),
             "чтениеданных" | "datareader" => crate::streams::new_data_reader(self, &args),
+            "хешированиеданных" | "hashingdata" => crate::hashing::new_hashing_data(self, &args),
             "двоичныеданные" | "binarydata" => crate::streams::new_binary_data(self, &args),
             "буфердвоичныхданных" | "binarybuffer" => crate::binary_buffer::new_buffer(self, &args),
             "записьданных" | "datawriter" => crate::streams::new_data_writer(self, &args),
@@ -3288,6 +3307,14 @@ impl Runtime {
                 let object_id = collection.as_obj().ok_or(RuntimeError::InvalidHandle)?;
                 match self.heap.get(object_id)? {
                     HeapObject::Array(items) | HeapObject::FixedArray(items) => items.clone(),
+                    HeapObject::EnumType { name, values } => {
+                        let name = name.clone();
+                        let values = values.clone();
+                        values
+                            .into_iter()
+                            .map(|value| self.alloc_enum_value(&name, &value))
+                            .collect()
+                    }
                     HeapObject::ValueList(state) => state.items.clone(),
                     HeapObject::ValueTable(_) => table::table_row_iterator_items(self, object_id)?,
                     HeapObject::TableIndices(state) => {
@@ -3338,7 +3365,6 @@ impl Runtime {
                     | HeapObject::TreeColumn(_)
                     | HeapObject::TreeRow(_)
                     | HeapObject::XmlWriter
-                    | HeapObject::EnumType { .. }
                     | HeapObject::EnumValue { .. }
                     | HeapObject::Reflector
                     | HeapObject::TextWriter(_)
@@ -3348,6 +3374,7 @@ impl Runtime {
                     | HeapObject::FileStream(_)
                     | HeapObject::FileStreams
                     | HeapObject::DataReader(_)
+                    | HeapObject::HashingData(_)
                     | HeapObject::BinaryData(_)
                     | HeapObject::BinaryBuffer(_)
                     | HeapObject::DataWriter(_)
@@ -4195,6 +4222,7 @@ enum ObjectKind {
     FileStream,
     FileStreams,
     DataReader,
+    HashingData,
     BinaryData,
     BinaryBuffer,
     DataWriter,
@@ -4251,6 +4279,7 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::FileStream(_) => ObjectKind::FileStream,
         HeapObject::FileStreams => ObjectKind::FileStreams,
         HeapObject::DataReader(_) => ObjectKind::DataReader,
+        HeapObject::HashingData(_) => ObjectKind::HashingData,
         HeapObject::BinaryData(_) => ObjectKind::BinaryData,
         HeapObject::BinaryBuffer(_) => ObjectKind::BinaryBuffer,
         HeapObject::DataWriter(_) => ObjectKind::DataWriter,

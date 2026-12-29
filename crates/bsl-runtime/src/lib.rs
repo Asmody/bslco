@@ -11,6 +11,7 @@ pub mod error;
 pub mod error_info;
 pub mod filesystem;
 pub mod format;
+pub mod hashing;
 pub mod heap;
 pub mod http;
 pub mod json;

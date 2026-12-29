@@ -44,6 +44,7 @@ fn build_standard_registry() -> ContextRegistry {
         ("ФайловыйПоток", &["FileStream"][..]),
         ("ФайловыеПотоки", &["FileStreams"][..]),
         ("ЧтениеДанных", &["DataReader"][..]),
+        ("ХешированиеДанных", &["HashingData"][..]),
         ("ДвоичныеДанные", &["BinaryData"][..]),
         ("БуферДвоичныхДанных", &["BinaryBuffer"][..]),
         ("ЗаписьДанных", &["DataWriter"][..]),

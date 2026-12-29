@@ -567,6 +567,7 @@ pub(crate) fn type_name_static(heap: &Heap, value: Value) -> Option<&'static str
                 Ok(HeapObject::FileStream(_)) => Some("ФайловыйПоток"),
                 Ok(HeapObject::FileStreams) => Some("ФайловыеПотоки"),
                 Ok(HeapObject::DataReader(_)) => Some("ЧтениеДанных"),
+                Ok(HeapObject::HashingData(_)) => Some("ХешированиеДанных"),
                 Ok(HeapObject::BinaryData(_)) => Some("ДвоичныеДанные"),
                 Ok(HeapObject::BinaryBuffer(_)) => Some("БуферДвоичныхДанных"),
                 Ok(HeapObject::DataWriter(_)) => Some("ЗаписьДанных"),
@@ -600,6 +601,19 @@ pub(crate) fn type_name_static(heap: &Heap, value: Value) -> Option<&'static str
             }
         }
     }
+}
+
+fn binary_data_hex_string(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::new();
+    for (index, &byte) in bytes.iter().enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0F) as usize] as char);
+    }
+    out
 }
 
 /// Converts a value to its string representation for `Строка` and error
@@ -681,7 +695,8 @@ fn value_to_string_at(
                 HeapObject::FileStream(_) => Ok("ФайловыйПоток".to_string()),
                 HeapObject::FileStreams => Ok("ФайловыеПотоки".to_string()),
                 HeapObject::DataReader(_) => Ok("ЧтениеДанных".to_string()),
-                HeapObject::BinaryData(_) => Ok("ДвоичныеДанные".to_string()),
+                HeapObject::HashingData(_) => Ok("ХешированиеДанных".to_string()),
+                HeapObject::BinaryData(state) => Ok(binary_data_hex_string(&state.data)),
                 HeapObject::BinaryBuffer(_) => Ok("БуферДвоичныхДанных".to_string()),
                 HeapObject::DataWriter(_) => Ok("ЗаписьДанных".to_string()),
                 HeapObject::RegexPattern(_) => Ok("РегулярноеВыражение".to_string()),

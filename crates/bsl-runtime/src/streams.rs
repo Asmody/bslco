@@ -600,7 +600,7 @@ pub(crate) fn file_stream_get_property(
     }
 }
 
-fn stream_value_bytes(runtime: &mut Runtime, value: Value, limit: Option<usize>) -> Result<Vec<u8>, RuntimeError> {
+pub(crate) fn stream_value_bytes(runtime: &mut Runtime, value: Value, limit: Option<usize>) -> Result<Vec<u8>, RuntimeError> {
     if let Some(id) = value.as_obj() {
         match runtime.heap.get(id)? {
             HeapObject::MemoryStream(state) => return read_bytes(&state, limit),
@@ -634,12 +634,10 @@ fn stream_value_bytes(runtime: &mut Runtime, value: Value, limit: Option<usize>)
                         })?;
                     }
                 }
-                if let HeapObject::FileStream(state) = runtime.heap.get_mut(id)? {
-                    if let Some(file) = state.file.as_mut() {
-                        let _ = file.seek(SeekFrom::Current(buffer.len() as i64));
-                    }
-                }
                 return Ok(buffer);
+            }
+            HeapObject::BinaryBuffer(_) => {
+                return crate::binary_buffer::value_bytes(runtime, value);
             }
             HeapObject::BinaryData(state) => {
                 let bytes = state.data.clone();
@@ -665,9 +663,12 @@ pub(crate) fn call_memory_stream_method(
     let state = memory_stream_state(runtime, id)?;
     match crate::ops::lower_name(name).as_str() {
         "перейти" | "seek" => {
-            expect_exact_arg_count(name, &args, 2)?;
+            expect_arg_range(name, &args, 1, 2)?;
             let offset = ops::index_to_i64(&runtime.heap, args[0])?;
-            let kind = stream_position_from_value(runtime, args[1])?;
+            let kind = match args.get(1).copied() {
+                Some(value) => stream_position_from_value(runtime, value)?,
+                None => StreamPosition::Beginning,
+            };
             let mut inner = state.inner.borrow_mut();
             if inner.closed {
                 return Err(closed_stream_error());
