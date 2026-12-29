@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 
-use bsl_abi::{NativeExport, Rt, Status, STATUS_BSL, STATUS_INTERNAL, STATUS_OK, Value};
+use bsl_abi::{NativeExport, Rt, Status, Value, STATUS_BSL, STATUS_INTERNAL, STATUS_OK};
 
 use crate::aot::AotRuntime;
 use crate::test_host::{
@@ -136,9 +136,9 @@ pub(crate) unsafe fn run_test_module(rt: *mut Rt, exports: &[NativeExport]) -> S
     {
         // SAFETY: no other AotRuntime reference is alive here.
         let aot = &mut *rt.cast::<AotRuntime>();
-        unit_host = aot
-            .runtime
-            .add_host(Box::new(UnitTestHost { state: state.clone() }));
+        unit_host = aot.runtime.add_host(Box::new(UnitTestHost {
+            state: state.clone(),
+        }));
         assert_host = aot
             .runtime
             .add_host(Box::new(AssertRootHost::new(state.clone())));
@@ -171,9 +171,8 @@ pub(crate) unsafe fn run_test_module(rt: *mut Rt, exports: &[NativeExport]) -> S
         other => {
             let aot = &mut *rt.cast::<AotRuntime>();
             if aot.internal_error.is_none() {
-                aot.internal_error = Some(format!(
-                    "Ошибка получения списка тестов: статус {other}"
-                ));
+                aot.internal_error =
+                    Some(format!("Ошибка получения списка тестов: статус {other}"));
             }
             return STATUS_INTERNAL;
         }
@@ -212,10 +211,7 @@ pub(crate) unsafe fn run_test_module(rt: *mut Rt, exports: &[NativeExport]) -> S
         let before = state.borrow().failures.len();
         let lower = crate::ops::lower_name(name);
         let Some(&export_index) = export_indices.get(lower.as_ref()) else {
-            return record_internal(
-                rt,
-                format!("В таблице экспортов не найден метод '{name}'"),
-            );
+            return record_internal(rt, format!("В таблице экспортов не найден метод '{name}'"));
         };
         let test_fn = exports[export_index].function;
         let mut test_out = Value::undefined();
@@ -230,8 +226,7 @@ pub(crate) unsafe fn run_test_module(rt: *mut Rt, exports: &[NativeExport]) -> S
                 let _ = collect_new_failures(&state, before, name, &mut failures);
                 let description = {
                     let aot = &mut *rt.cast::<AotRuntime>();
-                    let description =
-                        aot.current_exception_description().unwrap_or_default();
+                    let description = aot.current_exception_description().unwrap_or_default();
                     aot.current_exception = None;
                     description
                 };

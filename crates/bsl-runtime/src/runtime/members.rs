@@ -63,8 +63,7 @@ impl Runtime {
                 )
             }
             ObjectKind::FixedStructure => {
-                let property =
-                    collections::fixed_structure_get_field(&self.heap, object_id, name)?;
+                let property = collections::fixed_structure_get_field(&self.heap, object_id, name)?;
                 self.member_property_or_method(
                     object,
                     name,
@@ -97,8 +96,7 @@ impl Runtime {
                 )
             }
             ObjectKind::JsonWriteParams => {
-                if let Some(value) =
-                    crate::json::write_params_get_property(self, object_id, name)?
+                if let Some(value) = crate::json::write_params_get_property(self, object_id, name)?
                 {
                     Ok(value)
                 } else {
@@ -124,8 +122,7 @@ impl Runtime {
                 )
             }
             ObjectKind::XmlContext { owner, reader } => {
-                let property =
-                    crate::xml_stream::context_get_property(self, owner, reader, name)?;
+                let property = crate::xml_stream::context_get_property(self, owner, reader, name)?;
                 self.member_property_or_method(
                     object,
                     name,
@@ -134,8 +131,7 @@ impl Runtime {
                 )
             }
             ObjectKind::ValueList => {
-                let property =
-                    collections::value_list_get_property(&self.heap, object_id, name)?;
+                let property = collections::value_list_get_property(&self.heap, object_id, name)?;
                 self.member_property_or_method(
                     object,
                     name,
@@ -201,12 +197,7 @@ impl Runtime {
             }
             ObjectKind::ValueTable => {
                 let property = table::table_get_property(self, object_id, name)?;
-                self.member_property_or_method(
-                    object,
-                    name,
-                    property,
-                    table::is_table_method(name),
-                )
+                self.member_property_or_method(object, name, property, table::is_table_method(name))
             }
             ObjectKind::TableColumns => {
                 let property = table::table_columns_get_property(self, object_id, name)?;
@@ -249,12 +240,7 @@ impl Runtime {
             }
             ObjectKind::ValueTree => {
                 let property = tree::tree_get_property(self, object_id, name)?;
-                self.member_property_or_method(
-                    object,
-                    name,
-                    property,
-                    tree::is_tree_method(name),
-                )
+                self.member_property_or_method(object, name, property, tree::is_tree_method(name))
             }
             ObjectKind::TreeColumns => {
                 let property = tree::tree_columns_get_property(self, object_id, name)?;
@@ -400,12 +386,16 @@ impl Runtime {
             ObjectKind::Reflector => {
                 self.member_bound_or_unknown(object, name, is_reflector_method(name))
             }
-            ObjectKind::TextWriter => {
-                self.member_bound_or_unknown(object, name, crate::streams::is_text_writer_method(name))
-            }
-            ObjectKind::TextReader => {
-                self.member_bound_or_unknown(object, name, crate::streams::is_text_reader_method(name))
-            }
+            ObjectKind::TextWriter => self.member_bound_or_unknown(
+                object,
+                name,
+                crate::streams::is_text_writer_method(name),
+            ),
+            ObjectKind::TextReader => self.member_bound_or_unknown(
+                object,
+                name,
+                crate::streams::is_text_reader_method(name),
+            ),
             ObjectKind::TextDocument => {
                 let property = crate::text_document::get_property(self, object_id, name)?;
                 self.member_property_or_method(
@@ -416,8 +406,7 @@ impl Runtime {
                 )
             }
             ObjectKind::MemoryStream => {
-                let property =
-                    crate::streams::memory_stream_get_property(self, object_id, name)?;
+                let property = crate::streams::memory_stream_get_property(self, object_id, name)?;
                 self.member_property_or_method(
                     object,
                     name,
@@ -434,12 +423,16 @@ impl Runtime {
                     crate::streams::is_file_stream_method(name),
                 )
             }
-            ObjectKind::FileStreams => {
-                self.member_bound_or_unknown(object, name, crate::streams::is_file_streams_method(name))
-            }
-            ObjectKind::DataReader => {
-                self.member_bound_or_unknown(object, name, crate::streams::is_data_reader_method(name))
-            }
+            ObjectKind::FileStreams => self.member_bound_or_unknown(
+                object,
+                name,
+                crate::streams::is_file_streams_method(name),
+            ),
+            ObjectKind::DataReader => self.member_bound_or_unknown(
+                object,
+                name,
+                crate::streams::is_data_reader_method(name),
+            ),
             ObjectKind::HashingData => {
                 let property = crate::hashing::get_property(self, object_id, name)?;
                 self.member_property_or_method(
@@ -458,12 +451,16 @@ impl Runtime {
                     crate::binary_buffer::is_buffer_method(name),
                 )
             }
-            ObjectKind::BinaryData => {
-                self.member_bound_or_unknown(object, name, crate::streams::is_binary_data_method(name))
-            }
-            ObjectKind::DataWriter => {
-                self.member_bound_or_unknown(object, name, crate::streams::is_data_writer_method(name))
-            }
+            ObjectKind::BinaryData => self.member_bound_or_unknown(
+                object,
+                name,
+                crate::streams::is_binary_data_method(name),
+            ),
+            ObjectKind::DataWriter => self.member_bound_or_unknown(
+                object,
+                name,
+                crate::streams::is_data_writer_method(name),
+            ),
             ObjectKind::File => crate::filesystem::file_member_get(self, object_id, name),
             ObjectKind::RegexPattern => {
                 if let Some(value) = crate::regex::pattern_member_get(self, object_id, name)? {
@@ -473,7 +470,8 @@ impl Runtime {
                 }
             }
             ObjectKind::RegexMatchCollection => {
-                if let Some(value) = crate::regex::match_collection_member_get(self, object_id, name)
+                if let Some(value) =
+                    crate::regex::match_collection_member_get(self, object_id, name)
                 {
                     Ok(value)
                 } else {
@@ -504,8 +502,7 @@ impl Runtime {
                 }
             }
             ObjectKind::RegexSearchResult => {
-                if let Some(value) =
-                    crate::regex::search_result_member_get(self, object_id, name)?
+                if let Some(value) = crate::regex::search_result_member_get(self, object_id, name)?
                 {
                     Ok(value)
                 } else {
@@ -513,9 +510,7 @@ impl Runtime {
                 }
             }
             ObjectKind::RegexSearchGroup => {
-                if let Some(value) =
-                    crate::regex::search_group_member_get(self, object_id, name)?
-                {
+                if let Some(value) = crate::regex::search_group_member_get(self, object_id, name)? {
                     Ok(value)
                 } else {
                     Err(RuntimeError::UnknownMember(name.to_string()))
@@ -620,9 +615,7 @@ impl Runtime {
             ObjectKind::ProcessStream | ObjectKind::ConsoleStream => {
                 crate::process::stream_set_property(self, object_id, name, value)
             }
-            ObjectKind::Console => {
-                crate::console::console_set_property(self, name, value)
-            }
+            ObjectKind::Console => crate::console::console_set_property(self, name, value),
             ObjectKind::SystemInfo | ObjectKind::DriveInfo | ObjectKind::InternetProxy => {
                 Err(RuntimeError::UnknownMember(name.to_string()))
             }
@@ -637,23 +630,15 @@ impl Runtime {
             ObjectKind::TableColumns => {
                 table::table_columns_member_set(self, object_id, name, value)
             }
-            ObjectKind::TableColumn => {
-                table::table_column_member_set(self, object_id, name, value)
-            }
+            ObjectKind::TableColumn => table::table_column_member_set(self, object_id, name, value),
             ObjectKind::TableRow => table::table_row_member_set(self, object_id, name, value),
             ObjectKind::TableIndices => {
                 table::table_indices_member_set(self, object_id, name, value)
             }
-            ObjectKind::TableIndex => {
-                table::table_index_member_set(self, object_id, name, value)
-            }
+            ObjectKind::TableIndex => table::table_index_member_set(self, object_id, name, value),
             ObjectKind::ValueTree => tree::tree_member_set(self, object_id, name, value),
-            ObjectKind::TreeColumns => {
-                tree::tree_columns_member_set(self, object_id, name, value)
-            }
-            ObjectKind::TreeColumn => {
-                tree::tree_column_member_set(self, object_id, name, value)
-            }
+            ObjectKind::TreeColumns => tree::tree_columns_member_set(self, object_id, name, value),
+            ObjectKind::TreeColumn => tree::tree_column_member_set(self, object_id, name, value),
             ObjectKind::TreeRow => tree::tree_row_member_set(self, object_id, name, value),
             ObjectKind::TreeRows => tree::tree_rows_member_set(self, object_id, name, value),
             ObjectKind::RegexPattern => {
@@ -664,9 +649,7 @@ impl Runtime {
             | ObjectKind::RegexGroupCollection
             | ObjectKind::RegexGroup
             | ObjectKind::RegexSearchResult
-            | ObjectKind::RegexSearchGroup => {
-                Err(RuntimeError::UnknownMember(name.to_string()))
-            }
+            | ObjectKind::RegexSearchGroup => Err(RuntimeError::UnknownMember(name.to_string())),
             ObjectKind::HttpConnection => {
                 crate::http::connection_member_set(self, object_id, name, value)
             }
@@ -742,8 +725,10 @@ impl Runtime {
                     }
                     ObjectKind::Structure => {
                         let key = ops::decode_string(&self.heap, index)?;
-                        Ok(collections::structure_get_field(&self.heap, object_id, &key)?
-                            .unwrap_or(Value::undefined()))
+                        Ok(
+                            collections::structure_get_field(&self.heap, object_id, &key)?
+                                .unwrap_or(Value::undefined()),
+                        )
                     }
                     ObjectKind::FixedStructure => {
                         let key = ops::decode_string(&self.heap, index)?;
@@ -760,30 +745,18 @@ impl Runtime {
                     ObjectKind::ValueList => {
                         collections::value_list_index_get(&self.heap, object_id, index)
                     }
-                    ObjectKind::ValueTable => {
-                        table::table_index_get(self, object_id, index)
-                    }
+                    ObjectKind::ValueTable => table::table_index_get(self, object_id, index),
                     ObjectKind::TableColumns => {
                         table::table_columns_index_get(self, object_id, index)
                     }
-                    ObjectKind::TableRow => {
-                        table::table_row_index_get(self, object_id, index)
-                    }
+                    ObjectKind::TableRow => table::table_row_index_get(self, object_id, index),
                     ObjectKind::TableIndices => {
                         table::table_indices_index_get(self, object_id, index)
                     }
-                    ObjectKind::TableIndex => {
-                        table::table_index_index_get(self, object_id, index)
-                    }
-                    ObjectKind::TreeColumns => {
-                        tree::tree_columns_index_get(self, object_id, index)
-                    }
-                    ObjectKind::TreeRow => {
-                        tree::tree_row_index_get(self, object_id, index)
-                    }
-                    ObjectKind::TreeRows => {
-                        tree::tree_rows_index_get(self, object_id, index)
-                    }
+                    ObjectKind::TableIndex => table::table_index_index_get(self, object_id, index),
+                    ObjectKind::TreeColumns => tree::tree_columns_index_get(self, object_id, index),
+                    ObjectKind::TreeRow => tree::tree_row_index_get(self, object_id, index),
+                    ObjectKind::TreeRows => tree::tree_rows_index_get(self, object_id, index),
                     ObjectKind::BinaryBuffer => {
                         let position = ops::index_to_i64(&self.heap, index)?;
                         crate::binary_buffer::get_property(self, object_id, "размер")?;
@@ -849,12 +822,10 @@ impl Runtime {
                     | ObjectKind::InternetProxy
                     | ObjectKind::ErrorInfo
                     | ObjectKind::Host(_)
-                    | ObjectKind::Other => {
-                        Err(RuntimeError::TypeMismatch {
-                            expected: "Массив, Структура или Соответствие",
-                            actual: ops::type_name(&self.heap, object),
-                        })
-                    }
+                    | ObjectKind::Other => Err(RuntimeError::TypeMismatch {
+                        expected: "Массив, Структура или Соответствие",
+                        actual: ops::type_name(&self.heap, object),
+                    }),
                 }
             }
             _ => Err(RuntimeError::TypeMismatch {
@@ -920,9 +891,7 @@ impl Runtime {
                     ObjectKind::TableIndex => {
                         table::table_index_index_set(self, object_id, index, value)
                     }
-                    ObjectKind::TreeRow => {
-                        tree::tree_row_index_set(self, object_id, index, value)
-                    }
+                    ObjectKind::TreeRow => tree::tree_row_index_set(self, object_id, index, value),
                     ObjectKind::RegexMatchCollection | ObjectKind::RegexGroupCollection => {
                         Err(collections::read_only_error())
                     }
@@ -978,12 +947,10 @@ impl Runtime {
                     | ObjectKind::InternetProxy
                     | ObjectKind::ErrorInfo
                     | ObjectKind::Host(_)
-                    | ObjectKind::Other => {
-                        Err(RuntimeError::TypeMismatch {
-                            expected: "Массив, Структура или Соответствие",
-                            actual: ops::type_name(&self.heap, object),
-                        })
-                    }
+                    | ObjectKind::Other => Err(RuntimeError::TypeMismatch {
+                        expected: "Массив, Структура или Соответствие",
+                        actual: ops::type_name(&self.heap, object),
+                    }),
                 }
             }
             _ => Err(RuntimeError::TypeMismatch {
@@ -1020,15 +987,9 @@ impl Runtime {
                 collections::call_fixed_structure_method(self, object_id, name, args)
             }
             ObjectKind::Map => collections::call_map_method(self, object_id, name, args),
-            ObjectKind::FixedMap => {
-                collections::call_fixed_map_method(self, object_id, name, args)
-            }
-            ObjectKind::JsonReader => {
-                crate::json::call_reader_method(self, object_id, name, args)
-            }
-            ObjectKind::JsonWriter => {
-                crate::json::call_writer_method(self, object_id, name, args)
-            }
+            ObjectKind::FixedMap => collections::call_fixed_map_method(self, object_id, name, args),
+            ObjectKind::JsonReader => crate::json::call_reader_method(self, object_id, name, args),
+            ObjectKind::JsonWriter => crate::json::call_writer_method(self, object_id, name, args),
             ObjectKind::JsonWriteParams => Err(RuntimeError::UnknownMethod(name.to_string())),
             ObjectKind::XmlWriter => {
                 crate::xml_stream::call_writer_method(self, object_id, name, args)
@@ -1048,31 +1009,19 @@ impl Runtime {
             ObjectKind::ValueListItem => {
                 collections::call_value_list_item_method(self, object_id, name, args)
             }
-            ObjectKind::ValueTable => {
-                table::call_table_method(self, object_id, name, args)
-            }
+            ObjectKind::ValueTable => table::call_table_method(self, object_id, name, args),
             ObjectKind::TableColumns => {
                 table::call_table_columns_method(self, object_id, name, args)
             }
-            ObjectKind::TableColumn => {
-                table::call_table_column_method(self, object_id, name, args)
-            }
-            ObjectKind::TableRow => {
-                table::call_table_row_method(self, object_id, name, args)
-            }
+            ObjectKind::TableColumn => table::call_table_column_method(self, object_id, name, args),
+            ObjectKind::TableRow => table::call_table_row_method(self, object_id, name, args),
             ObjectKind::TableIndices => {
                 table::call_table_indices_method(self, object_id, name, args)
             }
-            ObjectKind::TableIndex => {
-                table::call_table_index_method(self, object_id, name, args)
-            }
+            ObjectKind::TableIndex => table::call_table_index_method(self, object_id, name, args),
             ObjectKind::ValueTree => tree::call_tree_method(self, object_id, name, args),
-            ObjectKind::TreeColumns => {
-                tree::call_tree_columns_method(self, object_id, name, args)
-            }
-            ObjectKind::TreeColumn => {
-                tree::call_tree_column_method(self, object_id, name, args)
-            }
+            ObjectKind::TreeColumns => tree::call_tree_columns_method(self, object_id, name, args),
+            ObjectKind::TreeColumn => tree::call_tree_column_method(self, object_id, name, args),
             ObjectKind::TreeRow => tree::call_tree_row_method(self, object_id, name, args),
             ObjectKind::TreeRows => tree::call_tree_rows_method(self, object_id, name, args),
             ObjectKind::TextWriter => {
@@ -1090,15 +1039,11 @@ impl Runtime {
             ObjectKind::FileStream => {
                 crate::streams::call_file_stream_method(self, object_id, name, args)
             }
-            ObjectKind::FileStreams => {
-                crate::streams::call_file_streams_method(self, name, args)
-            }
+            ObjectKind::FileStreams => crate::streams::call_file_streams_method(self, name, args),
             ObjectKind::DataReader => {
                 crate::streams::call_data_reader_method(self, object_id, name, args)
             }
-            ObjectKind::HashingData => {
-                crate::hashing::call_method(self, object_id, name, args)
-            }
+            ObjectKind::HashingData => crate::hashing::call_method(self, object_id, name, args),
             ObjectKind::BinaryBuffer => {
                 crate::binary_buffer::call_method(self, object_id, name, args)
             }
@@ -1123,9 +1068,7 @@ impl Runtime {
             ObjectKind::RegexSearchResult => {
                 crate::regex::call_search_result_method(self, object_id, name, args)
             }
-            ObjectKind::RegexSearchGroup => {
-                Err(RuntimeError::UnknownMethod(name.to_string()))
-            }
+            ObjectKind::RegexSearchGroup => Err(RuntimeError::UnknownMethod(name.to_string())),
             ObjectKind::HttpConnection => {
                 crate::http::call_connection_method(self, object_id, name, args)
             }
@@ -1155,25 +1098,15 @@ impl Runtime {
                     Ok(result)
                 }
             }
-            ObjectKind::RandomGenerator => {
-                self.call_random_generator_method(object_id, name, args)
-            }
-            ObjectKind::Action => Err(RuntimeError::Unsupported(
-                "Выполнение действия".to_string(),
-            )),
-            ObjectKind::Process => {
-                crate::process::call_process_method(self, object_id, name, args)
-            }
+            ObjectKind::RandomGenerator => self.call_random_generator_method(object_id, name, args),
+            ObjectKind::Action => Err(RuntimeError::Unsupported("Выполнение действия".to_string())),
+            ObjectKind::Process => crate::process::call_process_method(self, object_id, name, args),
             ObjectKind::ProcessStream | ObjectKind::ConsoleStream => {
                 crate::process::call_stream_method(self, object_id, name, args)
             }
             ObjectKind::Console => crate::console::call_console_method(self, name, args),
-            ObjectKind::SystemInfo => {
-                crate::system_info::call_system_info_method(self, name, args)
-            }
-            ObjectKind::DriveInfo => {
-                Err(RuntimeError::UnknownMethod(name.to_string()))
-            }
+            ObjectKind::SystemInfo => crate::system_info::call_system_info_method(self, name, args),
+            ObjectKind::DriveInfo => Err(RuntimeError::UnknownMethod(name.to_string())),
             ObjectKind::KeyValue
             | ObjectKind::NumberQualifiers
             | ObjectKind::StringQualifiers

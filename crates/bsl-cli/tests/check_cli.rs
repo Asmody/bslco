@@ -10,7 +10,10 @@ fn fixture(name: &str) -> String {
 
 #[test]
 fn check_valid_file_exits_zero() {
-    let output = bslco().args(["check", &fixture("valid.os")]).output().unwrap();
+    let output = bslco()
+        .args(["check", &fixture("valid.os")])
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "stdout: {}\nstderr: {}",
@@ -18,15 +21,24 @@ fn check_valid_file_exits_zero() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("1 files checked, 0 errors"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("1 files checked, 0 errors"),
+        "stdout: {stdout}"
+    );
 }
 
 #[test]
 fn check_invalid_file_reports_position_and_exits_one() {
-    let output = bslco().args(["check", &fixture("invalid.os")]).output().unwrap();
+    let output = bslco()
+        .args(["check", &fixture("invalid.os")])
+        .output()
+        .unwrap();
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("invalid.os:3:1: error["), "stdout: {stdout}");
+    assert!(
+        stdout.contains("invalid.os:3:1: error["),
+        "stdout: {stdout}"
+    );
     assert!(stdout.contains("1 files checked,"), "stdout: {stdout}");
 }
 

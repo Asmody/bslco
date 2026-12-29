@@ -29,7 +29,11 @@ fn enum_values_are_structural_and_qualifier_chain_uses_enum_sign() {
         .expect("ДопустимыйЗнак global");
     let any1 = member(&mut rt, allowed_sign, "Любой");
     let any2 = member(&mut rt, allowed_sign, "любой");
-    assert_ne!(any1.as_obj(), any2.as_obj(), "each member get allocates a fresh enum value");
+    assert_ne!(
+        any1.as_obj(),
+        any2.as_obj(),
+        "each member get allocates a fresh enum value"
+    );
     assert!(values_equal(&rt.heap, any1, any2).unwrap());
     assert_eq!(type_name(&rt.heap, any1), "ДопустимыйЗнак");
     assert_eq!(text_of(&rt, any1), "Любой");
@@ -78,10 +82,7 @@ fn enum_values_are_structural_and_qualifier_chain_uses_enum_sign() {
     assert!(values_equal(&rt.heap, enum_sign_value, non_negative).unwrap());
 
     let any_enum_sign = rt
-        .new_object(
-            "КвалификаторыЧисла",
-            &[Value::int(2), Value::int(0), any1],
-        )
+        .new_object("КвалификаторыЧисла", &[Value::int(2), Value::int(0), any1])
         .expect("КвалификаторыЧисла any sign");
     let any_enum_sign_value = member(&mut rt, any_enum_sign, "ДопустимыйЗнак");
     assert_eq!(text_of(&rt, any_enum_sign_value), "Любой");
@@ -115,7 +116,10 @@ fn enum_values_are_structural_and_qualifier_chain_uses_enum_sign() {
     let chain_sign = member(&mut rt, number_qualifiers, "ДопустимыйЗнак");
     assert!(values_equal(&rt.heap, chain_sign, any1).unwrap());
     let string_qualifiers = member(&mut rt, type_desc, "КвалификаторыСтроки");
-    assert_eq!(type_name(&rt.heap, string_qualifiers), "КвалификаторыСтроки");
+    assert_eq!(
+        type_name(&rt.heap, string_qualifiers),
+        "КвалификаторыСтроки"
+    );
     let date_qualifiers = member(&mut rt, type_desc, "КвалификаторыДаты");
     assert_eq!(type_name(&rt.heap, date_qualifiers), "КвалификаторыДаты");
 }
@@ -135,9 +139,15 @@ fn temp_file_name_text_writer_and_delete_files_work() {
     let first_path = text_of(&rt, first);
     let second_path = text_of(&rt, second);
     assert_ne!(first_path, second_path, "temp file names must be unique");
-    assert!(first_path.ends_with(".os"), "extension preserved: {first_path}");
+    assert!(
+        first_path.ends_with(".os"),
+        "extension preserved: {first_path}"
+    );
     assert!(second_path.ends_with(".os"));
-    assert!(!PathBuf::from(&first_path).exists(), "name helper must not create the file");
+    assert!(
+        !PathBuf::from(&first_path).exists(),
+        "name helper must not create the file"
+    );
     assert!(!PathBuf::from(&second_path).exists());
 
     let ext_txt = s(&mut rt, "txt");
@@ -145,7 +155,10 @@ fn temp_file_name_text_writer_and_delete_files_work() {
         .call_builtin("ПолучитьИмяВременногоФайла", &[ext_txt])
         .expect("ПолучитьИмяВременногоФайла(txt)");
     let with_txt_path = text_of(&rt, with_txt);
-    assert!(with_txt_path.ends_with(".txt"), "leading dot added: {with_txt_path}");
+    assert!(
+        with_txt_path.ends_with(".txt"),
+        "leading dot added: {with_txt_path}"
+    );
 
     let path_value = s(&mut rt, &first_path);
     let writer = rt
@@ -179,7 +192,8 @@ fn temp_file_name_text_writer_and_delete_files_work() {
             &[second_path_value, Value::omitted(), Value::omitted()],
         )
         .expect("ЗаписьТекста with omitted optional args");
-    rt.call_method(writer2, "Записать", &[Value::int(42)]).unwrap();
+    rt.call_method(writer2, "Записать", &[Value::int(42)])
+        .unwrap();
     rt.call_method(writer2, "Закрыть", &[]).unwrap();
     let mut expected_second = vec![0xEF, 0xBB, 0xBF];
     expected_second.extend_from_slice(b"42");
@@ -242,7 +256,10 @@ fn empty_string_symbols_and_component_stub_builtins() {
     assert_eq!(result.tag(), ValueTag::Undefined);
     assert!(rt.call_builtin("ПодключитьВнешнююКомпоненту", &[]).is_err());
     assert!(rt
-        .call_builtin("ПодключитьВнешнююКомпоненту", &[component_arg, component_arg])
+        .call_builtin(
+            "ПодключитьВнешнююКомпоненту",
+            &[component_arg, component_arg]
+        )
         .is_err());
     assert!(rt
         .call_builtin("ПолучитьИмяВременногоФайла", &[non_empty, non_empty])

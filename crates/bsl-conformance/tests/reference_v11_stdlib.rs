@@ -52,10 +52,7 @@ fn format_report(report: &TestReport) -> String {
     )
 }
 
-fn format_outcome(
-    file: &str,
-    result: &Result<TestReport, RunError>,
-) -> String {
+fn format_outcome(file: &str, result: &Result<TestReport, RunError>) -> String {
     let body = match result {
         Ok(report) => format_report(report),
         Err(error) => format!("error={error}"),
@@ -129,7 +126,10 @@ fn v11_stdlib_reference_tests_pass_on_vm_normal_and_gc_stress() {
     let root = std::env::var("BSLCO_REFERENCE_TESTS").expect("BSLCO_REFERENCE_TESTS");
     let root = Path::new(&root);
     let expected_total: usize = TARGETS.iter().map(|(_, count, _)| *count).sum();
-    assert_eq!(expected_total, 237, "v1.1 target table must total 237 tests");
+    assert_eq!(
+        expected_total, 237,
+        "v1.1 target table must total 237 tests"
+    );
     const FROZEN_V10_TESTS: usize = 505;
     assert_eq!(
         expected_total + FROZEN_V10_TESTS,

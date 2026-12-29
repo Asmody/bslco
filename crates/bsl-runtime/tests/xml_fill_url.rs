@@ -88,17 +88,26 @@ fn xml_string_converts_supported_values_and_rejects_other_types() {
 
     let empty = s(&mut rt, "");
     let sample = s(&mut rt, "строка1");
-    assert_eq!(text_of!(rt, call_builtin!(rt, "XMLСтрока", empty).unwrap()), "");
+    assert_eq!(
+        text_of!(rt, call_builtin!(rt, "XMLСтрока", empty).unwrap()),
+        ""
+    );
     assert_eq!(
         text_of!(rt, call_builtin!(rt, "XMLСтрока", sample).unwrap()),
         "строка1"
     );
     assert_eq!(
-        text_of!(rt, call_builtin!(rt, "XMLСтрока", Value::bool(true)).unwrap()),
+        text_of!(
+            rt,
+            call_builtin!(rt, "XMLСтрока", Value::bool(true)).unwrap()
+        ),
         "true"
     );
     assert_eq!(
-        text_of!(rt, call_builtin!(rt, "XMLСтрока", Value::bool(false)).unwrap()),
+        text_of!(
+            rt,
+            call_builtin!(rt, "XMLСтрока", Value::bool(false)).unwrap()
+        ),
         "false"
     );
     assert_eq!(
@@ -112,7 +121,10 @@ fn xml_string_converts_supported_values_and_rejects_other_types() {
     );
     let integral_decimal = dec(&mut rt, "100.0");
     assert_eq!(
-        text_of!(rt, call_builtin!(rt, "XMLСтрока", integral_decimal).unwrap()),
+        text_of!(
+            rt,
+            call_builtin!(rt, "XMLСтрока", integral_decimal).unwrap()
+        ),
         "100"
     );
 
@@ -127,7 +139,10 @@ fn xml_string_converts_supported_values_and_rejects_other_types() {
         "2014-01-01T12:27:30"
     );
     assert_eq!(
-        text_of!(rt, call_builtin!(rt, "XMLСтрока", Value::empty_date()).unwrap()),
+        text_of!(
+            rt,
+            call_builtin!(rt, "XMLСтрока", Value::empty_date()).unwrap()
+        ),
         "0001-01-01T00:00:00"
     );
     assert_eq!(
@@ -135,7 +150,10 @@ fn xml_string_converts_supported_values_and_rejects_other_types() {
         ""
     );
     assert_eq!(
-        text_of!(rt, call_builtin!(rt, "XMLСтрока", Value::undefined()).unwrap()),
+        text_of!(
+            rt,
+            call_builtin!(rt, "XMLСтрока", Value::undefined()).unwrap()
+        ),
         ""
     );
 
@@ -221,7 +239,7 @@ fn xml_string_converts_supported_values_and_rejects_other_types() {
     }
 
     assert!(matches!(
-        call_builtin!(rt, "XMLСтрока", ),
+        call_builtin!(rt, "XMLСтрока",),
         Err(RuntimeError::InsufficientArguments(_))
     ));
     assert!(call_builtin!(rt, "XMLСтрока", Value::int(1), Value::int(2)).is_err());
@@ -315,8 +333,7 @@ fn xml_value_parses_supported_types_and_rejects_invalid_representations() {
     let expected_variable = enum_member(&mut rt, "ДопустимаяДлина", "Переменная");
     assert!(values_equal(&rt.heap, variable, expected_variable).unwrap());
 
-    let non_negative =
-        xml_value(&mut rt, "ДопустимыйЗнак", "Nonnegative").expect("Nonnegative");
+    let non_negative = xml_value(&mut rt, "ДопустимыйЗнак", "Nonnegative").expect("Nonnegative");
     assert_eq!(text_of!(rt, non_negative), "Неотрицательный");
     let expected_non_negative = enum_member(&mut rt, "ДопустимыйЗнак", "Неотрицательный");
     assert!(values_equal(&rt.heap, non_negative, expected_non_negative).unwrap());
@@ -339,15 +356,14 @@ fn xml_value_parses_supported_types_and_rejects_invalid_representations() {
     assert_bsl_err(call_builtin!(rt, "XMLЗначение", string_type, Value::int(5)));
 
     assert!(matches!(
-        call_builtin!(rt, "XMLЗначение", ),
+        call_builtin!(rt, "XMLЗначение",),
         Err(RuntimeError::InsufficientArguments(_))
     ));
     assert!(matches!(
         call_builtin!(rt, "XMLЗначение", string_type),
         Err(RuntimeError::InsufficientArguments(_))
     ));
-    assert!(call_builtin!(rt, "XMLЗначение", string_type, text_arg, text_arg)
-    .is_err());
+    assert!(call_builtin!(rt, "XMLЗначение", string_type, text_arg, text_arg).is_err());
 }
 
 #[test]
@@ -486,7 +502,10 @@ fn fill_properties_reference_cases_and_errors() {
         text_of!(rt, field(&mut rt, receiver, "Фамилия").unwrap()),
         "Иванов"
     );
-    assert_eq!(text_of!(rt, field(&mut rt, receiver, "Имя").unwrap()), "Иван");
+    assert_eq!(
+        text_of!(rt, field(&mut rt, receiver, "Имя").unwrap()),
+        "Иван"
+    );
     assert!(
         field(&mut rt, receiver, "Отчество").is_none(),
         "source-only property must not be added to receiver"
@@ -495,13 +514,15 @@ fn fill_properties_reference_cases_and_errors() {
     // 3. Explicit list.
     let receiver = structure(&mut rt, "Фамилия,Имя,Отчество", &[]);
     let only_two = s(&mut rt, "Фамилия,Имя");
-    call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, source, only_two)
-    .unwrap();
+    call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, source, only_two).unwrap();
     assert_eq!(
         text_of!(rt, field(&mut rt, receiver, "Фамилия").unwrap()),
         "Иванов"
     );
-    assert_eq!(text_of!(rt, field(&mut rt, receiver, "Имя").unwrap()), "Иван");
+    assert_eq!(
+        text_of!(rt, field(&mut rt, receiver, "Имя").unwrap()),
+        "Иван"
+    );
     assert_eq!(
         field(&mut rt, receiver, "Отчество").unwrap(),
         Value::undefined()
@@ -511,16 +532,20 @@ fn fill_properties_reference_cases_and_errors() {
     for omitted_third in [Value::omitted(), Value::undefined(), Value::null()] {
         let receiver = structure(&mut rt, "Фамилия,Имя,Отчество", &[]);
         let exclusions = s(&mut rt, "Фамилия,Имя");
-        call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, source, omitted_third, exclusions)
+        call_builtin!(
+            rt,
+            "ЗаполнитьЗначенияСвойств",
+            receiver,
+            source,
+            omitted_third,
+            exclusions
+        )
         .unwrap();
         assert_eq!(
             field(&mut rt, receiver, "Фамилия").unwrap(),
             Value::undefined()
         );
-        assert_eq!(
-            field(&mut rt, receiver, "Имя").unwrap(),
-            Value::undefined()
-        );
+        assert_eq!(field(&mut rt, receiver, "Имя").unwrap(), Value::undefined());
         assert_eq!(
             text_of!(rt, field(&mut rt, receiver, "Отчество").unwrap()),
             "Иванович"
@@ -531,13 +556,23 @@ fn fill_properties_reference_cases_and_errors() {
     let receiver = structure(&mut rt, "Фамилия,Имя,Отчество", &[]);
     let explicit = s(&mut rt, "Фамилия,Имя");
     let exclusions = s(&mut rt, "Имя");
-    call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, source, explicit, exclusions)
+    call_builtin!(
+        rt,
+        "ЗаполнитьЗначенияСвойств",
+        receiver,
+        source,
+        explicit,
+        exclusions
+    )
     .unwrap();
     assert_eq!(
         text_of!(rt, field(&mut rt, receiver, "Фамилия").unwrap()),
         "Иванов"
     );
-    assert_eq!(text_of!(rt, field(&mut rt, receiver, "Имя").unwrap()), "Иван");
+    assert_eq!(
+        text_of!(rt, field(&mut rt, receiver, "Имя").unwrap()),
+        "Иван"
+    );
     assert_eq!(
         field(&mut rt, receiver, "Отчество").unwrap(),
         Value::undefined()
@@ -546,24 +581,47 @@ fn fill_properties_reference_cases_and_errors() {
     // 6. Missing explicit property is an error.
     let receiver = structure(&mut rt, "Фамилия,Имя", &[]);
     let missing = s(&mut rt, "НетТакогоСвойства");
-    assert_bsl_err(call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, source, missing));
+    assert_bsl_err(call_builtin!(
+        rt,
+        "ЗаполнитьЗначенияСвойств",
+        receiver,
+        source,
+        missing
+    ));
 
     // 7. Missing explicit property still errors with an exclusion list.
     let receiver = structure(&mut rt, "Фамилия,Имя", &[]);
     let missing = s(&mut rt, "НетТакогоСвойства");
     let missing_exclusion = s(&mut rt, "НетТакогоСвойства");
-    assert_bsl_err(call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, source, missing, missing_exclusion));
+    assert_bsl_err(call_builtin!(
+        rt,
+        "ЗаполнитьЗначенияСвойств",
+        receiver,
+        source,
+        missing,
+        missing_exclusion
+    ));
 
     // 8. Unknown exclusion without explicit list is ignored.
     let receiver = structure(&mut rt, "Фамилия,Имя,Отчество", &[]);
     let unknown = s(&mut rt, "Несуществующее");
-    call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, source, Value::omitted(), unknown)
+    call_builtin!(
+        rt,
+        "ЗаполнитьЗначенияСвойств",
+        receiver,
+        source,
+        Value::omitted(),
+        unknown
+    )
     .unwrap();
     assert_eq!(
         text_of!(rt, field(&mut rt, receiver, "Фамилия").unwrap()),
         "Иванов"
     );
-    assert_eq!(text_of!(rt, field(&mut rt, receiver, "Имя").unwrap()), "Иван");
+    assert_eq!(
+        text_of!(rt, field(&mut rt, receiver, "Имя").unwrap()),
+        "Иван"
+    );
     assert_eq!(
         text_of!(rt, field(&mut rt, receiver, "Отчество").unwrap()),
         "Иванович"
@@ -573,13 +631,23 @@ fn fill_properties_reference_cases_and_errors() {
     let receiver = structure(&mut rt, "Фамилия,Имя,Отчество", &[]);
     let explicit = s(&mut rt, "Фамилия,Имя");
     let unknown = s(&mut rt, "Несуществующее");
-    call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, source, explicit, unknown)
+    call_builtin!(
+        rt,
+        "ЗаполнитьЗначенияСвойств",
+        receiver,
+        source,
+        explicit,
+        unknown
+    )
     .unwrap();
     assert_eq!(
         text_of!(rt, field(&mut rt, receiver, "Фамилия").unwrap()),
         "Иванов"
     );
-    assert_eq!(text_of!(rt, field(&mut rt, receiver, "Имя").unwrap()), "Иван");
+    assert_eq!(
+        text_of!(rt, field(&mut rt, receiver, "Имя").unwrap()),
+        "Иван"
+    );
     assert_eq!(
         field(&mut rt, receiver, "Отчество").unwrap(),
         Value::undefined()
@@ -590,11 +658,24 @@ fn fill_properties_reference_cases_and_errors() {
     let bang = s(&mut rt, "!");
     let source = structure(&mut rt, "Нет", &[bang]);
     assert!(matches!(
-        call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, source, Value::bool(false)),
+        call_builtin!(
+            rt,
+            "ЗаполнитьЗначенияСвойств",
+            receiver,
+            source,
+            Value::bool(false)
+        ),
         Err(RuntimeError::TypeMismatch { .. })
     ));
     assert!(matches!(
-        call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, source, Value::omitted(), Value::bool(false)),
+        call_builtin!(
+            rt,
+            "ЗаполнитьЗначенияСвойств",
+            receiver,
+            source,
+            Value::omitted(),
+            Value::bool(false)
+        ),
         Err(RuntimeError::TypeMismatch { .. })
     ));
 
@@ -602,22 +683,32 @@ fn fill_properties_reference_cases_and_errors() {
     let receiver = structure(&mut rt, "Есть", &[]);
     let source = structure(&mut rt, "Другое", &[Value::int(1)]);
     let name = s(&mut rt, "Есть");
-    assert_bsl_err(call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, source, name));
+    assert_bsl_err(call_builtin!(
+        rt,
+        "ЗаполнитьЗначенияСвойств",
+        receiver,
+        source,
+        name
+    ));
     let receiver = structure(&mut rt, "Другое", &[]);
     let source = structure(&mut rt, "Есть", &[Value::int(1)]);
     let name = s(&mut rt, "Есть");
-    assert_bsl_err(call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, source, name));
+    assert_bsl_err(call_builtin!(
+        rt,
+        "ЗаполнитьЗначенияСвойств",
+        receiver,
+        source,
+        name
+    ));
 
     // Fixed receiver cannot be filled; empty receiver stays empty.
     let fixed_receiver_name = s(&mut rt, "Фамилия");
     let fixed_receiver = rt
         .new_object("ФиксированнаяСтруктура", &[fixed_receiver_name])
         .expect("ФиксированнаяСтруктура");
-    assert!(call_builtin!(rt, "ЗаполнитьЗначенияСвойств", fixed_receiver, source)
-    .is_err());
+    assert!(call_builtin!(rt, "ЗаполнитьЗначенияСвойств", fixed_receiver, source).is_err());
     let empty_receiver = structure(&mut rt, "", &[]);
-    let result = call_builtin!(rt, "ЗаполнитьЗначенияСвойств", empty_receiver, source)
-    .unwrap();
+    let result = call_builtin!(rt, "ЗаполнитьЗначенияСвойств", empty_receiver, source).unwrap();
     assert_eq!(result, Value::undefined());
     assert_eq!(
         rt.call_method(empty_receiver, "Количество", &[])
@@ -634,21 +725,36 @@ fn fill_properties_reference_cases_and_errors() {
     let invalid_source = Value::obj(invalid_source_id);
     let receiver = structure(&mut rt, "Есть", &[]);
     let excluded = s(&mut rt, "Есть");
-    match call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, invalid_source, Value::omitted(), excluded) {
+    match call_builtin!(
+        rt,
+        "ЗаполнитьЗначенияСвойств",
+        receiver,
+        invalid_source,
+        Value::omitted(),
+        excluded
+    ) {
         Err(RuntimeError::Bsl(message)) => assert!(message.contains("1йКлюч"), "{message}"),
         other => panic!("expected invalid key error, got {other:?}"),
     }
 
     // Arity validation.
     assert!(matches!(
-        call_builtin!(rt, "ЗаполнитьЗначенияСвойств", ),
+        call_builtin!(rt, "ЗаполнитьЗначенияСвойств",),
         Err(RuntimeError::InsufficientArguments(_))
     ));
     assert!(matches!(
         call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver),
         Err(RuntimeError::InsufficientArguments(_))
     ));
-    assert!(call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, source, Value::omitted(), Value::omitted(), Value::omitted())
+    assert!(call_builtin!(
+        rt,
+        "ЗаполнитьЗначенияСвойств",
+        receiver,
+        source,
+        Value::omitted(),
+        Value::omitted(),
+        Value::omitted()
+    )
     .is_err());
 }
 
@@ -668,8 +774,7 @@ fn fill_properties_supports_table_rows_and_structure_sources() {
 
     let receiver_table = table_with_columns(&mut rt, &["Имя", "Фамилия"]);
     let receiver_row = add_row(&mut rt, receiver_table);
-    let result = call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver_row, source_row)
-    .unwrap();
+    let result = call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver_row, source_row).unwrap();
     assert_eq!(result, Value::undefined());
     assert_eq!(
         text_of!(rt, field(&mut rt, receiver_row, "Имя").unwrap()),
@@ -684,7 +789,13 @@ fn fill_properties_supports_table_rows_and_structure_sources() {
     // Explicit list on TableRow: only requested columns copied.
     let receiver_row2 = add_row(&mut rt, receiver_table);
     let only_name = s(&mut rt, "имя");
-    call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver_row2, source_row, only_name)
+    call_builtin!(
+        rt,
+        "ЗаполнитьЗначенияСвойств",
+        receiver_row2,
+        source_row,
+        only_name
+    )
     .unwrap();
     assert_eq!(
         text_of!(rt, field(&mut rt, receiver_row2, "Имя").unwrap()),
@@ -697,7 +808,12 @@ fn fill_properties_supports_table_rows_and_structure_sources() {
 
     // TableRow source into mutable Structure receiver.
     let receiver_structure = structure(&mut rt, "Имя,Фамилия", &[]);
-    call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver_structure, source_row)
+    call_builtin!(
+        rt,
+        "ЗаполнитьЗначенияСвойств",
+        receiver_structure,
+        source_row
+    )
     .unwrap();
     assert_eq!(
         text_of!(rt, field(&mut rt, receiver_structure, "Имя").unwrap()),
@@ -714,7 +830,12 @@ fn fill_properties_supports_table_rows_and_structure_sources() {
     let petrov = s(&mut rt, "Петров");
     let source_structure = structure(&mut rt, "Имя,Фамилия", &[petr, petrov]);
     let receiver_row3 = add_row(&mut rt, receiver_table);
-    call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver_row3, source_structure)
+    call_builtin!(
+        rt,
+        "ЗаполнитьЗначенияСвойств",
+        receiver_row3,
+        source_structure
+    )
     .unwrap();
     assert_eq!(
         text_of!(rt, field(&mut rt, receiver_row3, "Имя").unwrap()),
@@ -727,7 +848,13 @@ fn fill_properties_supports_table_rows_and_structure_sources() {
 
     // Missing requested TableRow column errors.
     let missing = s(&mut rt, "НетКолонки");
-    assert!(call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver_row3, source_structure, missing)
+    assert!(call_builtin!(
+        rt,
+        "ЗаполнитьЗначенияСвойств",
+        receiver_row3,
+        source_structure,
+        missing
+    )
     .is_err());
 
     // FixedStructure source with matching fields copies intersection only.
@@ -740,9 +867,11 @@ fn fill_properties_supports_table_rows_and_structure_sources() {
         )
         .expect("ФиксированнаяСтруктура");
     let receiver = structure(&mut rt, "тест1", &[]);
-    call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, fixed_source)
-    .unwrap();
-    assert_eq!(text_of!(rt, field(&mut rt, receiver, "тест1").unwrap()), "тест");
+    call_builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, fixed_source).unwrap();
+    assert_eq!(
+        text_of!(rt, field(&mut rt, receiver, "тест1").unwrap()),
+        "тест"
+    );
     assert!(field(&mut rt, receiver, "тест2").is_none());
     assert!(field(&mut rt, receiver, "тест3").is_none());
 }
@@ -752,11 +881,7 @@ fn url_encode_and_decode_exact_vectors() {
     let mut rt = Runtime::new();
     rt.install_standard_globals();
     let standard = enum_member(&mut rt, "СпособКодированияСтроки", "КодировкаURL");
-    let in_url = enum_member(
-        &mut rt,
-        "СпособКодированияСтроки",
-        "URLВКодировкеURL",
-    );
+    let in_url = enum_member(&mut rt, "СпособКодированияСтроки", "URLВКодировкеURL");
 
     let input = s(&mut rt, "%1Script рулит!%");
     let encoded = call_builtin!(rt, "КодироватьСтроку", input, standard.clone()).unwrap();
@@ -764,8 +889,7 @@ fn url_encode_and_decode_exact_vectors() {
         text_of!(rt, encoded),
         "%251Script%20%D1%80%D1%83%D0%BB%D0%B8%D1%82%21%25"
     );
-    let encoded_in_url =
-        call_builtin!(rt, "КодироватьСтроку", input, in_url.clone()).unwrap();
+    let encoded_in_url = call_builtin!(rt, "КодироватьСтроку", input, in_url.clone()).unwrap();
     assert_eq!(
         text_of!(rt, encoded_in_url),
         "%1Script%20%D1%80%D1%83%D0%BB%D0%B8%D1%82!%"
@@ -773,87 +897,181 @@ fn url_encode_and_decode_exact_vectors() {
 
     let unreserved = s(&mut rt, "AZaz09-_.~");
     assert_eq!(
-        text_of!(rt, call_builtin!(rt, "КодироватьСтроку", unreserved, standard.clone()).unwrap()),
+        text_of!(
+            rt,
+            call_builtin!(rt, "КодироватьСтроку", unreserved, standard.clone()).unwrap()
+        ),
         "AZaz09-_.~"
     );
     let special = s(&mut rt, " !'()*%+/\\");
     assert_eq!(
-        text_of!(rt, call_builtin!(rt, "КодироватьСтроку", special, standard.clone()).unwrap()),
+        text_of!(
+            rt,
+            call_builtin!(rt, "КодироватьСтроку", special, standard.clone()).unwrap()
+        ),
         "%20%21%27%28%29%2A%25%2B%2F%5C"
     );
     assert_eq!(
-        text_of!(rt, call_builtin!(rt, "КодироватьСтроку", special, in_url.clone()).unwrap()),
+        text_of!(
+            rt,
+            call_builtin!(rt, "КодироватьСтроку", special, in_url.clone()).unwrap()
+        ),
         "%20!'()*%%2B%2F%5C"
     );
     assert_eq!(
-        text_of!(rt, call_builtin!(rt, "КодироватьСтроку", s(&mut rt, ""), standard.clone()).unwrap()),
+        text_of!(
+            rt,
+            call_builtin!(rt, "КодироватьСтроку", s(&mut rt, ""), standard.clone()).unwrap()
+        ),
         ""
     );
     assert_eq!(
-        text_of!(rt, call_builtin!(rt, "КодироватьСтроку", s(&mut rt, "\0"), standard.clone())
-                .unwrap()),
+        text_of!(
+            rt,
+            call_builtin!(rt, "КодироватьСтроку", s(&mut rt, "\0"), standard.clone()).unwrap()
+        ),
         "%00"
     );
 
-    let decoded = call_builtin!(rt, "РаскодироватьСтроку", s(&mut rt, "%251Script%20%D1%80%D1%83%D0%BB%D0%B8%D1%82%21%25"), standard.clone())
+    let decoded = call_builtin!(
+        rt,
+        "РаскодироватьСтроку",
+        s(&mut rt, "%251Script%20%D1%80%D1%83%D0%BB%D0%B8%D1%82%21%25"),
+        standard.clone()
+    )
     .unwrap();
     assert_eq!(text_of!(rt, decoded), "%1Script рулит!%");
-    let decoded_in_url = call_builtin!(rt, "РаскодироватьСтроку",
-            s(&mut rt, "%1Script%20%D1%80%D1%83%D0%BB%D0%B8%D1%82!%"),
-            in_url.clone(),
-        )
+    let decoded_in_url = call_builtin!(
+        rt,
+        "РаскодироватьСтроку",
+        s(&mut rt, "%1Script%20%D1%80%D1%83%D0%BB%D0%B8%D1%82!%"),
+        in_url.clone(),
+    )
     .unwrap();
     assert_eq!(text_of!(rt, decoded_in_url), "%1Script рулит!%");
-    let lower_hex = call_builtin!(rt, "РаскодироватьСтроку", s(&mut rt, "%d1%80"), standard.clone())
+    let lower_hex = call_builtin!(
+        rt,
+        "РаскодироватьСтроку",
+        s(&mut rt, "%d1%80"),
+        standard.clone()
+    )
     .unwrap();
     assert_eq!(text_of!(rt, lower_hex), "р");
 
     // Malformed or incomplete percent sequences pass through literally.
     for source in ["%1S", "abc%", "%", "%ZZ", "%2", "%2G", "100%"] {
-        let value = call_builtin!(rt, "РаскодироватьСтроку", s(&mut rt, source), standard.clone())
+        let value = call_builtin!(
+            rt,
+            "РаскодироватьСтроку",
+            s(&mut rt, source),
+            standard.clone()
+        )
         .unwrap();
         assert_eq!(text_of!(rt, value), source, "malformed percent {source:?}");
     }
     assert_eq!(
-        text_of!(rt, call_builtin!(rt, "РаскодироватьСтроку", s(&mut rt, "%41%2f"), standard.clone())
-            .unwrap()),
+        text_of!(
+            rt,
+            call_builtin!(
+                rt,
+                "РаскодироватьСтроку",
+                s(&mut rt, "%41%2f"),
+                standard.clone()
+            )
+            .unwrap()
+        ),
         "A/"
     );
-    let invalid_utf8 = call_builtin!(rt, "РаскодироватьСтроку", s(&mut rt, "%FF"), standard.clone())
+    let invalid_utf8 = call_builtin!(
+        rt,
+        "РаскодироватьСтроку",
+        s(&mut rt, "%FF"),
+        standard.clone()
+    )
     .unwrap();
     assert_eq!(text_of!(rt, invalid_utf8), "\u{FFFD}");
-    let incomplete_utf8 = call_builtin!(rt, "РаскодироватьСтроку", s(&mut rt, "%D0"), standard.clone())
+    let incomplete_utf8 = call_builtin!(
+        rt,
+        "РаскодироватьСтроку",
+        s(&mut rt, "%D0"),
+        standard.clone()
+    )
     .unwrap();
     assert_eq!(text_of!(rt, incomplete_utf8), "\u{FFFD}");
 
     // Undefined and Null decode to an empty string.
     for empty in [Value::undefined(), Value::null()] {
-        let value = call_builtin!(rt, "РаскодироватьСтроку", empty, standard.clone())
-        .unwrap();
+        let value = call_builtin!(rt, "РаскодироватьСтроку", empty, standard.clone()).unwrap();
         assert_eq!(type_name(&rt.heap, value), "Строка");
         assert_eq!(text_of!(rt, value), "");
     }
 
     // Invalid enum/type arguments are BSL errors.
-    assert_bsl_err(call_builtin!(rt, "КодироватьСтроку", Value::int(1), standard.clone()));
-    assert_bsl_err(call_builtin!(rt, "КодироватьСтроку", s(&mut rt, "x"), Value::int(1)));
-    assert_bsl_err(call_builtin!(rt, "КодироватьСтроку", s(&mut rt, "x"), s(&mut rt, "КодировкаURL")));
-    assert_bsl_err(call_builtin!(rt, "КодироватьСтроку",
-            s(&mut rt, "x"),
-            enum_member(&mut rt, "НаправлениеСортировки", "Возр"),
-        ));
-    assert_bsl_err(call_builtin!(rt, "КодироватьСтроку", Value::undefined(), standard.clone()));
-    assert_bsl_err(call_builtin!(rt, "РаскодироватьСтроку", Value::int(1), standard.clone()));
-    assert_bsl_err(call_builtin!(rt, "РаскодироватьСтроку", s(&mut rt, "x"), Value::int(1)));
-    assert_bsl_err(call_builtin!(rt, "РаскодироватьСтроку",
-            s(&mut rt, "x"),
-            enum_member(&mut rt, "НаправлениеСортировки", "Возр"),
-        ));
+    assert_bsl_err(call_builtin!(
+        rt,
+        "КодироватьСтроку",
+        Value::int(1),
+        standard.clone()
+    ));
+    assert_bsl_err(call_builtin!(
+        rt,
+        "КодироватьСтроку",
+        s(&mut rt, "x"),
+        Value::int(1)
+    ));
+    assert_bsl_err(call_builtin!(
+        rt,
+        "КодироватьСтроку",
+        s(&mut rt, "x"),
+        s(&mut rt, "КодировкаURL")
+    ));
+    assert_bsl_err(call_builtin!(
+        rt,
+        "КодироватьСтроку",
+        s(&mut rt, "x"),
+        enum_member(&mut rt, "НаправлениеСортировки", "Возр"),
+    ));
+    assert_bsl_err(call_builtin!(
+        rt,
+        "КодироватьСтроку",
+        Value::undefined(),
+        standard.clone()
+    ));
+    assert_bsl_err(call_builtin!(
+        rt,
+        "РаскодироватьСтроку",
+        Value::int(1),
+        standard.clone()
+    ));
+    assert_bsl_err(call_builtin!(
+        rt,
+        "РаскодироватьСтроку",
+        s(&mut rt, "x"),
+        Value::int(1)
+    ));
+    assert_bsl_err(call_builtin!(
+        rt,
+        "РаскодироватьСтроку",
+        s(&mut rt, "x"),
+        enum_member(&mut rt, "НаправлениеСортировки", "Возр"),
+    ));
 
-    assert!(call_builtin!(rt, "КодироватьСтроку", ).is_err());
-    assert!(call_builtin!(rt, "КодироватьСтроку", s(&mut rt, "x"), standard.clone(), standard.clone())
+    assert!(call_builtin!(rt, "КодироватьСтроку",).is_err());
+    assert!(call_builtin!(
+        rt,
+        "КодироватьСтроку",
+        s(&mut rt, "x"),
+        standard.clone(),
+        standard.clone()
+    )
     .is_err());
-    assert!(call_builtin!(rt, "РаскодироватьСтроку", ).is_err());
-    assert!(call_builtin!(rt, "РаскодироватьСтроку", s(&mut rt, "x"), standard.clone(), standard.clone())
+    assert!(call_builtin!(rt, "РаскодироватьСтроку",).is_err());
+    assert!(call_builtin!(
+        rt,
+        "РаскодироватьСтроку",
+        s(&mut rt, "x"),
+        standard.clone(),
+        standard.clone()
+    )
     .is_err());
 }

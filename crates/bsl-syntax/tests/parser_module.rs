@@ -25,7 +25,9 @@ fn module_with_imports_directives_vars_methods_and_body() {
          Тест();",
     );
     assert!(
-        !out.diagnostics.iter().any(|d| d.severity == Severity::Error),
+        !out.diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error),
         "unexpected diagnostics: {:?}",
         out.diagnostics
     );
@@ -59,7 +61,9 @@ fn regions_are_recorded_case_insensitively() {
          #Область Вложенная\n#КонецОбласти\n",
     );
     assert!(
-        !out.diagnostics.iter().any(|d| d.severity == Severity::Error),
+        !out.diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error),
         "unexpected diagnostics: {:?}",
         out.diagnostics
     );
@@ -85,7 +89,9 @@ fn annotations_on_methods_params_and_nested_values() {
          КонецПроцедуры",
     );
     assert!(
-        !out.diagnostics.iter().any(|d| d.severity == Severity::Error),
+        !out.diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error),
         "unexpected diagnostics: {:?}",
         out.diagnostics
     );
@@ -118,7 +124,10 @@ fn annotations_on_methods_params_and_nested_values() {
     assert!(method.params[0].by_value);
     assert_eq!(method.params[0].annotations.len(), 1);
     assert_eq!(method.params[1].annotations.len(), 2);
-    assert!(matches!(&method.params[3].default, Some(Expr::Undefined { .. })));
+    assert!(matches!(
+        &method.params[3].default,
+        Some(Expr::Undefined { .. })
+    ));
 }
 
 #[test]
@@ -130,7 +139,9 @@ fn method_body_may_use_keyword_member_and_body_statement() {
          КонецПроцедуры",
     );
     assert!(
-        !out.diagnostics.iter().any(|d| d.severity == Severity::Error),
+        !out.diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error),
         "unexpected diagnostics: {:?}",
         out.diagnostics
     );

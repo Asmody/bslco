@@ -22,10 +22,18 @@ pub struct TraceFrame {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VmError {
-    BslException { message: String, trace: Vec<TraceFrame> },
+    BslException {
+        message: String,
+        trace: Vec<TraceFrame>,
+    },
     Internal(String),
-    UnknownModule { module: String },
-    UnknownExport { module: String, export: String },
+    UnknownModule {
+        module: String,
+    },
+    UnknownExport {
+        module: String,
+        export: String,
+    },
 }
 
 impl fmt::Display for VmError {

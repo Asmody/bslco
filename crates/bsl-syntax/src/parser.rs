@@ -82,14 +82,10 @@ impl<'a> Parser<'a> {
     }
 
     fn bump(&mut self) -> Token {
-        let token = self
-            .tokens
-            .get(self.pos)
-            .copied()
-            .unwrap_or(Token {
-                kind: TokenKind::Eof,
-                span: self.eof_span(),
-            });
+        let token = self.tokens.get(self.pos).copied().unwrap_or(Token {
+            kind: TokenKind::Eof,
+            span: self.eof_span(),
+        });
         if self.pos + 1 < self.tokens.len() {
             self.pos += 1;
         }
@@ -186,10 +182,7 @@ impl<'a> Parser<'a> {
     fn parse_bp(&mut self, min_bp: u8) -> Expr {
         if self.expr_depth >= MAX_EXPRESSION_DEPTH {
             let span = self.peek_span();
-            self.abort_nesting(
-                span,
-                "Превышена допустимая глубина вложенности выражения",
-            );
+            self.abort_nesting(span, "Превышена допустимая глубина вложенности выражения");
             return Expr::Undefined { span };
         }
         self.expr_depth += 1;
@@ -291,11 +284,17 @@ impl<'a> Parser<'a> {
             }
             TokenKind::KwTrue => {
                 let token = self.bump();
-                Expr::Bool { value: true, span: token.span }
+                Expr::Bool {
+                    value: true,
+                    span: token.span,
+                }
             }
             TokenKind::KwFalse => {
                 let token = self.bump();
-                Expr::Bool { value: false, span: token.span }
+                Expr::Bool {
+                    value: false,
+                    span: token.span,
+                }
             }
             TokenKind::KwUndefined => {
                 let token = self.bump();
@@ -540,12 +539,16 @@ impl<'a> Parser<'a> {
         loop {
             match self.peek() {
                 TokenKind::RParen => {
-                    args.push(Expr::Omitted { span: self.peek_span() });
+                    args.push(Expr::Omitted {
+                        span: self.peek_span(),
+                    });
                     self.bump();
                     return args;
                 }
                 TokenKind::Comma => {
-                    args.push(Expr::Omitted { span: self.peek_span() });
+                    args.push(Expr::Omitted {
+                        span: self.peek_span(),
+                    });
                     self.bump();
                 }
                 _ => {
@@ -597,7 +600,11 @@ impl<'a> Parser<'a> {
                 Expr::Ident(first)
             } else {
                 let span = self.peek_span();
-                self.error(span, "parse.expected_type_name", "Ожидалось имя типа после 'Новый'");
+                self.error(
+                    span,
+                    "parse.expected_type_name",
+                    "Ожидалось имя типа после 'Новый'",
+                );
                 Expr::Undefined { span }
             };
             while self.at(TokenKind::Dot) {
@@ -610,7 +617,11 @@ impl<'a> Parser<'a> {
                         span,
                     };
                 } else {
-                    self.error(self.peek_span(), "parse.expected_member", "Ожидалось имя после '.'");
+                    self.error(
+                        self.peek_span(),
+                        "parse.expected_member",
+                        "Ожидалось имя после '.'",
+                    );
                     break;
                 }
             }
@@ -723,7 +734,11 @@ pub fn parse_expression(source: &SourceText) -> (Option<Expr>, Vec<Diagnostic>) 
         );
     }
     diagnostics.extend(std::mem::take(&mut parser.diagnostics).into_vec());
-    let value = if diagnostics.has_errors() { None } else { Some(expr) };
+    let value = if diagnostics.has_errors() {
+        None
+    } else {
+        Some(expr)
+    };
     (value, diagnostics.into_vec())
 }
 
@@ -762,10 +777,7 @@ impl<'a> Parser<'a> {
     fn parse_statements_until(&mut self, stop: &[TokenKind]) -> Vec<Stmt> {
         if self.stmt_depth >= MAX_STATEMENT_DEPTH {
             let span = self.peek_span();
-            self.abort_nesting(
-                span,
-                "Превышена допустимая глубина вложенности конструкций",
-            );
+            self.abort_nesting(span, "Превышена допустимая глубина вложенности конструкций");
             return Vec::new();
         }
         self.stmt_depth += 1;
@@ -844,7 +856,11 @@ impl<'a> Parser<'a> {
             TokenKind::KwGoto => {
                 let keyword = self.bump();
                 if !self.match_kind(TokenKind::Tilde) {
-                    self.error(self.peek_span(), "parse.expected_label", "Ожидалась метка '~Имя'");
+                    self.error(
+                        self.peek_span(),
+                        "parse.expected_label",
+                        "Ожидалась метка '~Имя'",
+                    );
                 }
                 let label = self.expect_ident("parse.expected_label_name", "Ожидалось имя метки");
                 self.expect_semicolon();
@@ -857,7 +873,11 @@ impl<'a> Parser<'a> {
                 let tilde = self.bump();
                 let name = self.expect_ident("parse.expected_label_name", "Ожидалось имя метки");
                 if !self.match_kind(TokenKind::Colon) {
-                    self.error(self.peek_span(), "parse.expected_colon", "Ожидалось ':' после метки");
+                    self.error(
+                        self.peek_span(),
+                        "parse.expected_colon",
+                        "Ожидалось ':' после метки",
+                    );
                 }
                 let _ = self.match_kind(TokenKind::Semicolon);
                 Some(Stmt::Label {
@@ -884,9 +904,17 @@ impl<'a> Parser<'a> {
                 self.expect_semicolon();
                 let span = keyword.span.merge(self.last_span);
                 if keyword.kind == TokenKind::KwAddHandler {
-                    Some(Stmt::AddHandler { event, handler, span })
+                    Some(Stmt::AddHandler {
+                        event,
+                        handler,
+                        span,
+                    })
                 } else {
-                    Some(Stmt::RemoveHandler { event, handler, span })
+                    Some(Stmt::RemoveHandler {
+                        event,
+                        handler,
+                        span,
+                    })
                 }
             }
             TokenKind::Amp => {
@@ -966,7 +994,11 @@ impl<'a> Parser<'a> {
             None
         };
         if !self.match_kind(TokenKind::KwEndIf) {
-            self.error(self.peek_span(), "parse.expected_endif", "Ожидалось КонецЕсли");
+            self.error(
+                self.peek_span(),
+                "parse.expected_endif",
+                "Ожидалось КонецЕсли",
+            );
         }
         let _ = self.match_kind(TokenKind::Semicolon);
         Stmt::If {
@@ -984,7 +1016,11 @@ impl<'a> Parser<'a> {
         }
         let body = self.parse_statements_until(&[TokenKind::KwEndDo]);
         if !self.match_kind(TokenKind::KwEndDo) {
-            self.error(self.peek_span(), "parse.expected_enddo", "Ожидалось КонецЦикла");
+            self.error(
+                self.peek_span(),
+                "parse.expected_enddo",
+                "Ожидалось КонецЦикла",
+            );
         }
         let _ = self.match_kind(TokenKind::Semicolon);
         Stmt::While {
@@ -1007,7 +1043,11 @@ impl<'a> Parser<'a> {
             }
             let body = self.parse_statements_until(&[TokenKind::KwEndDo]);
             if !self.match_kind(TokenKind::KwEndDo) {
-                self.error(self.peek_span(), "parse.expected_enddo", "Ожидалось КонецЦикла");
+                self.error(
+                    self.peek_span(),
+                    "parse.expected_enddo",
+                    "Ожидалось КонецЦикла",
+                );
             }
             let _ = self.match_kind(TokenKind::Semicolon);
             return Stmt::ForEach {
@@ -1031,7 +1071,11 @@ impl<'a> Parser<'a> {
         }
         let body = self.parse_statements_until(&[TokenKind::KwEndDo]);
         if !self.match_kind(TokenKind::KwEndDo) {
-            self.error(self.peek_span(), "parse.expected_enddo", "Ожидалось КонецЦикла");
+            self.error(
+                self.peek_span(),
+                "parse.expected_enddo",
+                "Ожидалось КонецЦикла",
+            );
         }
         let _ = self.match_kind(TokenKind::Semicolon);
         Stmt::For {
@@ -1049,11 +1093,19 @@ impl<'a> Parser<'a> {
         let except_body = if self.match_kind(TokenKind::KwExcept) {
             self.parse_statements_until(&[TokenKind::KwEndTry])
         } else {
-            self.error(self.peek_span(), "parse.expected_except", "Ожидалось Исключение");
+            self.error(
+                self.peek_span(),
+                "parse.expected_except",
+                "Ожидалось Исключение",
+            );
             Vec::new()
         };
         if !self.match_kind(TokenKind::KwEndTry) {
-            self.error(self.peek_span(), "parse.expected_endtry", "Ожидалось КонецПопытки");
+            self.error(
+                self.peek_span(),
+                "parse.expected_endtry",
+                "Ожидалось КонецПопытки",
+            );
         }
         let _ = self.match_kind(TokenKind::Semicolon);
         Stmt::Try {
@@ -1117,8 +1169,15 @@ impl<'a> Parser<'a> {
             Some(name) => name,
             None => {
                 let span = self.peek_span();
-                self.error(span, "parse.expected_annotation_name", "Ожидалось имя аннотации");
-                Ident { name: String::new(), span }
+                self.error(
+                    span,
+                    "parse.expected_annotation_name",
+                    "Ожидалось имя аннотации",
+                );
+                Ident {
+                    name: String::new(),
+                    span,
+                }
             }
         };
         let mut params = Vec::new();

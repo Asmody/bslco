@@ -1,7 +1,7 @@
 mod compile;
 mod dynamic;
-mod eval;
 pub mod error;
+mod eval;
 pub mod program;
 mod reflector;
 mod source;

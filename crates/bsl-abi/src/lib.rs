@@ -99,11 +99,17 @@ pub struct Value {
 
 impl Value {
     pub const fn undefined() -> Self {
-        Self { tag: ValueTag::Undefined, payload: 0 }
+        Self {
+            tag: ValueTag::Undefined,
+            payload: 0,
+        }
     }
 
     pub const fn null() -> Self {
-        Self { tag: ValueTag::Null, payload: 0 }
+        Self {
+            tag: ValueTag::Null,
+            payload: 0,
+        }
     }
 
     pub const fn bool(value: bool) -> Self {
@@ -114,15 +120,24 @@ impl Value {
     }
 
     pub const fn int(value: i64) -> Self {
-        Self { tag: ValueTag::Int, payload: value as u64 }
+        Self {
+            tag: ValueTag::Int,
+            payload: value as u64,
+        }
     }
 
     pub const fn decimal(id: ObjId) -> Self {
-        Self { tag: ValueTag::Decimal, payload: id.to_handle() }
+        Self {
+            tag: ValueTag::Decimal,
+            payload: id.to_handle(),
+        }
     }
 
     pub const fn string(id: ObjId) -> Self {
-        Self { tag: ValueTag::Str, payload: id.to_handle() }
+        Self {
+            tag: ValueTag::Str,
+            payload: id.to_handle(),
+        }
     }
 
     /// Creates a `Date` value from whole epoch seconds.
@@ -156,19 +171,31 @@ impl Value {
     }
 
     pub const fn empty_date() -> Self {
-        Self { tag: ValueTag::EmptyDate, payload: 0 }
+        Self {
+            tag: ValueTag::EmptyDate,
+            payload: 0,
+        }
     }
 
     pub const fn obj(id: ObjId) -> Self {
-        Self { tag: ValueTag::Obj, payload: id.to_handle() }
+        Self {
+            tag: ValueTag::Obj,
+            payload: id.to_handle(),
+        }
     }
 
     pub const fn ref_value(id: ObjId) -> Self {
-        Self { tag: ValueTag::Ref, payload: id.to_handle() }
+        Self {
+            tag: ValueTag::Ref,
+            payload: id.to_handle(),
+        }
     }
 
     pub const fn omitted() -> Self {
-        Self { tag: ValueTag::Omitted, payload: 0 }
+        Self {
+            tag: ValueTag::Omitted,
+            payload: 0,
+        }
     }
 
     pub const fn tag(self) -> ValueTag {
@@ -270,8 +297,7 @@ pub struct Rt {
 ///
 /// `args` may be null when `argc == 0`; the result is written through `out`
 /// when non-null, and the return value is a [`Status`].
-pub type NativeEntry =
-    extern "C-unwind" fn(*mut Rt, *const Value, u32, *mut Value) -> Status;
+pub type NativeEntry = extern "C-unwind" fn(*mut Rt, *const Value, u32, *mut Value) -> Status;
 
 /// One exported module method in a native export table.
 ///
@@ -1068,18 +1094,40 @@ mod tests {
         assert_eq!(offset_of!(ObjId, generation), 4);
 
         for id in [
-            ObjId { index: 0, generation: 0 },
-            ObjId { index: 7, generation: 3 },
-            ObjId { index: u32::MAX, generation: u32::MAX },
-            ObjId { index: 0xDEAD_BEEF, generation: 0x1234_5678 },
+            ObjId {
+                index: 0,
+                generation: 0,
+            },
+            ObjId {
+                index: 7,
+                generation: 3,
+            },
+            ObjId {
+                index: u32::MAX,
+                generation: u32::MAX,
+            },
+            ObjId {
+                index: 0xDEAD_BEEF,
+                generation: 0x1234_5678,
+            },
         ] {
             assert_eq!(ObjId::from_handle(id.to_handle()), id);
         }
         assert_eq!(
-            ObjId { index: 2, generation: 5 }.to_handle(),
+            ObjId {
+                index: 2,
+                generation: 5
+            }
+            .to_handle(),
             (5u64 << 32) | 2u64
         );
-        assert_eq!(ObjId::from_handle((9u64 << 32) | 4u64), ObjId { index: 4, generation: 9 });
+        assert_eq!(
+            ObjId::from_handle((9u64 << 32) | 4u64),
+            ObjId {
+                index: 4,
+                generation: 9
+            }
+        );
     }
 
     #[test]
@@ -1118,10 +1166,7 @@ mod tests {
             );
             assert_eq!(value.tag(), ValueTag::Date);
             assert_eq!(value.as_date(), Some(clamped));
-            assert_eq!(
-                value.as_date_ticks(),
-                Some(clamped * DATE_TICKS_PER_SECOND)
-            );
+            assert_eq!(value.as_date_ticks(), Some(clamped * DATE_TICKS_PER_SECOND));
             assert_eq!(value.as_int(), None);
             assert_eq!(value.heap_obj(), None);
         }
@@ -1136,7 +1181,10 @@ mod tests {
         assert_eq!(omitted.heap_obj(), None);
         assert!(!omitted.is_heap_ref());
 
-        let id = ObjId { index: 7, generation: 3 };
+        let id = ObjId {
+            index: 7,
+            generation: 3,
+        };
         for (value, tag) in [
             (Value::decimal(id), ValueTag::Decimal),
             (Value::string(id), ValueTag::Str),
@@ -1191,7 +1239,10 @@ mod tests {
             let value = Value::date_ticks(ticks);
             assert_eq!(value.tag(), ValueTag::Date);
             assert_eq!(value.as_date_ticks(), Some(ticks));
-            assert_eq!(value.as_date(), Some(ticks.div_euclid(DATE_TICKS_PER_SECOND)));
+            assert_eq!(
+                value.as_date(),
+                Some(ticks.div_euclid(DATE_TICKS_PER_SECOND))
+            );
             assert_eq!(value.heap_obj(), None);
         }
         assert_eq!(Value::empty_date().as_date_ticks(), None);
@@ -1227,10 +1278,19 @@ mod tests {
         assert_eq!(align_of::<FrameDesc>(), 4);
         assert_eq!(offset_of!(FrameDesc, slot_count), 0);
         assert_eq!(offset_of!(FrameDesc, slots_offset), 4);
-        let desc = FrameDesc { slot_count: 12, slots_offset: 16 };
+        let desc = FrameDesc {
+            slot_count: 12,
+            slots_offset: 16,
+        };
         assert_eq!(desc.slot_count, 12);
         assert_eq!(desc.slots_offset, 16);
-        assert_eq!(desc, FrameDesc { slot_count: 12, slots_offset: 16 });
+        assert_eq!(
+            desc,
+            FrameDesc {
+                slot_count: 12,
+                slots_offset: 16
+            }
+        );
     }
 
     #[test]
@@ -1330,7 +1390,11 @@ mod tests {
             assert_eq!(find_helper(spec.name), Some(spec));
             let mut param_names = std::collections::BTreeSet::new();
             for param in spec.params {
-                assert!(!param.name.is_empty(), "{} has unnamed parameter", spec.name);
+                assert!(
+                    !param.name.is_empty(),
+                    "{} has unnamed parameter",
+                    spec.name
+                );
                 assert_ne!(param.ty, AbiType::Void, "{} has void parameter", spec.name);
                 assert!(
                     param_names.insert(param.name),

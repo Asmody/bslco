@@ -73,13 +73,8 @@ fn vm_bsl_filesystem_text_and_temp_builtins_work_end_to_end() {
     Возврат Текст + "|" + Строка(Есть) + "|" + Строка(Разм > 0) + "|" + Строка(СтрДлина(Сим)) + "|" + Прав3 + "|" + Строка(Найдено.Количество()) + "|" + Строка(ЗначениеЗаполнено(Врем));
 КонецФункции
 "#;
-    let result = run_export_text(
-        &[("main.os", script)],
-        "main",
-        "Проверка",
-        Vec::new(),
-    )
-    .expect("BSL filesystem script should run");
+    let result = run_export_text(&[("main.os", script)], "main", "Проверка", Vec::new())
+        .expect("BSL filesystem script should run");
     assert_eq!(result, "привет\n|Да|Да|1|def|0|Да");
 }
 
@@ -125,12 +120,7 @@ fn vm_file_object_reference_contract_date_and_directory_globals_work() {
 КонецФункции
 "#;
     let original = std::env::current_dir().expect("current_dir");
-    let result = run_export_text(
-        &[("main.os", script)],
-        "main",
-        "Проверка",
-        Vec::new(),
-    );
+    let result = run_export_text(&[("main.os", script)], "main", "Проверка", Vec::new());
     let _ = std::env::set_current_dir(&original);
     let result = result.expect("BSL file-object contract script should run");
     assert_eq!(result, "Да|Да|Да|Да|Да|Да|Да|Да|Да|Да|Да|Да|Да|Да");
@@ -172,13 +162,8 @@ fn vm_text_reader_separators_exclusivity_and_stream_position_work_end_to_end() {
     Возврат С1 + "|" + С2 + "|" + С3 + "|" + Монопольно + "|" + Стр + "|" + ИзПотока;
 КонецФункции
 "#;
-    let result = run_export_text(
-        &[("main.os", script)],
-        "main",
-        "Проверка",
-        Vec::new(),
-    )
-    .expect("BSL text reader script should run");
+    let result = run_export_text(&[("main.os", script)], "main", "Проверка", Vec::new())
+        .expect("BSL text reader script should run");
     assert_eq!(result, "123\r\r\n1|2|3|закрыто|один|один\n");
 }
 
@@ -286,13 +271,8 @@ fn vm_text_writer_full_encoding_stream_reopen_and_error_semantics_work_end_to_en
         + "|" + Строка(Текст5 = "1" + Символы.ПС + "2");
 КонецФункции
 "#;
-    let result = run_export_text(
-        &[("main.os", script)],
-        "main",
-        "Проверка",
-        Vec::new(),
-    )
-    .expect("BSL text writer script should run");
+    let result = run_export_text(&[("main.os", script)], "main", "Проверка", Vec::new())
+        .expect("BSL text writer script should run");
     assert_eq!(
         result,
         "6|6|Привет|12|15|Привет|Привет1|Привет2|Файл не открыт|Ошибка обращения к закрытому потоку|Попытка записи в поток не поддерживающий запись|Да"

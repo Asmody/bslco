@@ -98,12 +98,11 @@ fn execute_code_source(
     let flow = execute_code_with_ctx(vm, frame_index, ctx, source)?;
     match flow {
         Flow::Normal => Ok(()),
-        Flow::Break => Err(vm.bsl_message_error(
-            "Оператор \"Прервать\" может использоваться только внутри цикла",
-        )),
-        Flow::Continue => Err(vm.bsl_message_error(
-            "Оператор \"Продолжить\" может использоваться только внутри цикла",
-        )),
+        Flow::Break => Err(
+            vm.bsl_message_error("Оператор \"Прервать\" может использоваться только внутри цикла")
+        ),
+        Flow::Continue => Err(vm
+            .bsl_message_error("Оператор \"Продолжить\" может использоваться только внутри цикла")),
     }
 }
 
@@ -204,7 +203,10 @@ enum EvalTask<'a> {
     UnaryOp(UnaryOp),
     BinaryOp(BinaryOp),
     ToBool,
-    ShortCircuit { op: BinaryOp, right: &'a Expr },
+    ShortCircuit {
+        op: BinaryOp,
+        right: &'a Expr,
+    },
     Ternary {
         when_true: &'a Expr,
         when_false: &'a Expr,
@@ -334,9 +336,7 @@ fn eval_task<'a>(
     task: EvalTask<'a>,
 ) -> Result<(), StepError> {
     match task {
-        EvalTask::Expr(current) => {
-            schedule_expr(vm, frame_index, ctx, work, values, current)
-        }
+        EvalTask::Expr(current) => schedule_expr(vm, frame_index, ctx, work, values, current),
         EvalTask::PushValue(value) => {
             push_value(vm, values, value);
             Ok(())
@@ -346,9 +346,7 @@ fn eval_task<'a>(
         EvalTask::UnaryOp(op) => apply_unary_op(vm, values, op),
         EvalTask::BinaryOp(op) => apply_binary_op(vm, values, op),
         EvalTask::ToBool => apply_to_bool(vm, values),
-        EvalTask::ShortCircuit { op, right } => {
-            apply_short_circuit(vm, work, values, op, right)
-        }
+        EvalTask::ShortCircuit { op, right } => apply_short_circuit(vm, work, values, op, right),
         EvalTask::Ternary {
             when_true,
             when_false,
@@ -364,21 +362,15 @@ fn eval_task<'a>(
         EvalTask::InvokeDynamic { arg_count } => {
             apply_invoke_dynamic(vm, frame_index, values, arg_count)
         }
-        EvalTask::SpecialEval { name } => {
-            apply_special_eval(vm, frame_index, ctx, values, name)
-        }
-        EvalTask::RefIdent(name) => {
-            apply_ref_ident(vm, frame_index, ctx, values, name)
-        }
+        EvalTask::SpecialEval { name } => apply_special_eval(vm, frame_index, ctx, values, name),
+        EvalTask::RefIdent(name) => apply_ref_ident(vm, frame_index, ctx, values, name),
         EvalTask::RefMember(name) => apply_ref_member(vm, values, name),
         EvalTask::RefIndex => apply_ref_index(vm, values),
         EvalTask::Construct {
             type_name,
             arg_count,
         } => apply_construct(vm, values, type_name, arg_count),
-        EvalTask::NewFromType { arg_count } => {
-            apply_new_from_type(vm, values, arg_count)
-        }
+        EvalTask::NewFromType { arg_count } => apply_new_from_type(vm, values, arg_count),
     }
 }
 
@@ -426,10 +418,9 @@ fn schedule_expr<'a>(
         }
         Expr::Ident(ident) => {
             let Some(value) = lookup_variable(vm, frame_index, ctx, &ident.name)? else {
-                return Err(vm.bsl_message_error(format!(
-                    "Неизвестный идентификатор: {}",
-                    ident.name
-                )));
+                return Err(
+                    vm.bsl_message_error(format!("Неизвестный идентификатор: {}", ident.name))
+                );
             };
             push_value(vm, values, value);
         }
@@ -505,9 +496,9 @@ fn schedule_expr<'a>(
             }
         },
         Expr::ArrayLiteral { .. } | Expr::StructLiteral { .. } => {
-            return Err(vm.bsl_message_error(
-                "Литералы TypedBSL не поддерживаются в Вычислить".to_string(),
-            ));
+            return Err(
+                vm.bsl_message_error("Литералы TypedBSL не поддерживаются в Вычислить".to_string())
+            );
         }
     }
     Ok(())
@@ -534,25 +525,15 @@ fn apply_index_get(vm: &mut Vm, values: &mut Vec<Value>) -> Result<(), StepError
     Ok(())
 }
 
-fn apply_unary_op(
-    vm: &mut Vm,
-    values: &mut Vec<Value>,
-    op: UnaryOp,
-) -> Result<(), StepError> {
+fn apply_unary_op(vm: &mut Vm, values: &mut Vec<Value>, op: UnaryOp) -> Result<(), StepError> {
     let operand_value = pop_operand(values, "Нет операнда унарной операции")?;
-    let result = vm
-        .runtime_mut()
-        .unary(runtime_unary_op(op), operand_value);
+    let result = vm.runtime_mut().unary(runtime_unary_op(op), operand_value);
     let value = runtime_step(vm, result)?;
     push_value(vm, values, value);
     Ok(())
 }
 
-fn apply_binary_op(
-    vm: &mut Vm,
-    values: &mut Vec<Value>,
-    op: BinaryOp,
-) -> Result<(), StepError> {
+fn apply_binary_op(vm: &mut Vm, values: &mut Vec<Value>, op: BinaryOp) -> Result<(), StepError> {
     let right_value = pop_operand(values, "Нет правого операнда")?;
     let left_value = pop_operand(values, "Нет левого операнда")?;
     let value = vm.binary_values(op, left_value, right_value)?;
@@ -676,11 +657,7 @@ fn apply_ref_ident(
     Ok(())
 }
 
-fn apply_ref_member(
-    vm: &mut Vm,
-    values: &mut Vec<Value>,
-    name: &str,
-) -> Result<(), StepError> {
+fn apply_ref_member(vm: &mut Vm, values: &mut Vec<Value>, name: &str) -> Result<(), StepError> {
     let object_value = pop_operand(values, "Нет объекта для ссылки")?;
     let reference = if vm.is_script_instance(object_value) {
         vm.script_instance_ref_member(object_value, name)?
@@ -997,13 +974,7 @@ fn exec_stmt(
             branches,
             else_branch,
             ..
-        } => exec_if(
-            vm,
-            frame_index,
-            ctx,
-            branches,
-            else_branch.as_deref(),
-        ),
+        } => exec_if(vm, frame_index, ctx, branches, else_branch.as_deref()),
         Stmt::While {
             condition, body, ..
         } => exec_while(vm, frame_index, ctx, condition, body),
@@ -1024,9 +995,9 @@ fn exec_stmt(
             body, except_body, ..
         } => exec_try(vm, frame_index, ctx, body, except_body),
         Stmt::Raise { value, .. } => exec_raise(vm, frame_index, ctx, value.as_ref()),
-        Stmt::Return { .. } => Err(vm.bsl_message_error(
-            "Оператор \"Возврат\" может использоваться только внутри метода",
-        )),
+        Stmt::Return { .. } => Err(
+            vm.bsl_message_error("Оператор \"Возврат\" может использоваться только внутри метода")
+        ),
         Stmt::Break { .. } => Ok(Flow::Break),
         Stmt::Continue { .. } => Ok(Flow::Continue),
         Stmt::Execute { code, .. } => exec_execute(vm, frame_index, ctx, code),
@@ -1210,8 +1181,15 @@ fn exec_foreach(
         };
         let is_script_iterator = vm.is_script_instance(iterator);
         vm.root_push(iterator);
-        let outcome =
-            foreach_iterations(vm, frame_index, ctx, var, body, iterator, is_script_iterator);
+        let outcome = foreach_iterations(
+            vm,
+            frame_index,
+            ctx,
+            var,
+            body,
+            iterator,
+            is_script_iterator,
+        );
         if is_script_iterator {
             outcome
         } else {
@@ -1293,9 +1271,7 @@ fn assign_target(
         Expr::Index { object, index, .. } => {
             let object_value = eval_expr(vm, frame_index, ctx, object)?;
             let index_value = eval_expr(vm, frame_index, ctx, index)?;
-            let result = vm
-                .runtime_mut()
-                .index_set(object_value, index_value, value);
+            let result = vm.runtime_mut().index_set(object_value, index_value, value);
             runtime_step(vm, result)
         }
         _ => Err(vm.bsl_message_error("Недопустимая цель присваивания")),

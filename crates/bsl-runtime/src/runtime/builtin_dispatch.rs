@@ -60,11 +60,7 @@ impl Runtime {
         }
     }
 
-    fn call_core_builtin(
-        &mut self,
-        name: &str,
-        args: &[Value],
-    ) -> Result<Value, RuntimeError> {
+    fn call_core_builtin(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
         match name {
             "тип" => {
                 let arg = single_builtin_arg(name, &args)?;
@@ -221,7 +217,11 @@ impl Runtime {
                 let units = ops::string_units(&self.heap, args[0])?.to_vec();
                 let position = match args.get(1).copied() {
                     None => 1i64,
-                    Some(value) if matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted) => 1,
+                    Some(value)
+                        if matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted) =>
+                    {
+                        1
+                    }
                     Some(value) => ops::index_to_i64(&self.heap, value)?,
                 };
                 if position < 1 || position as usize > units.len() {
@@ -233,9 +233,7 @@ impl Runtime {
                     && index + 1 < units.len()
                     && (0xDC00..=0xDFFF).contains(&units[index + 1])
                 {
-                    0x10000
-                        + ((unit as u32 - 0xD800) << 10)
-                        + (units[index + 1] as u32 - 0xDC00)
+                    0x10000 + ((unit as u32 - 0xD800) << 10) + (units[index + 1] as u32 - 0xDC00)
                 } else {
                     unit as u32
                 };
@@ -255,9 +253,7 @@ impl Runtime {
                 let format = if args.len() == 2 {
                     match args[1].tag() {
                         ValueTag::Str => ops::decode_string(&self.heap, args[1])?,
-                        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => {
-                            String::new()
-                        }
+                        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => String::new(),
                         _ => {
                             return Err(RuntimeError::TypeMismatch {
                                 expected: "Строка",
@@ -271,11 +267,19 @@ impl Runtime {
                 crate::format::format_value(self, value, &format)
             }
             "текущаядата" => self.builtin_current_date(name, &args),
-            "текущаяуниверсальнаядата" => self.builtin_current_utc_date(name, &args),
+            "текущаяуниверсальнаядата" => {
+                self.builtin_current_utc_date(name, &args)
+            }
             "местноевремя" => self.builtin_timezone_conversion(name, &args, true),
-            "универсальноевремя" => self.builtin_timezone_conversion(name, &args, false),
-            "началонедели" | "begofweek" => self.builtin_week_boundary(name, &args, true),
-            "конецнедели" | "endofweek" => self.builtin_week_boundary(name, &args, false),
+            "универсальноевремя" => {
+                self.builtin_timezone_conversion(name, &args, false)
+            }
+            "началонедели" | "begofweek" => {
+                self.builtin_week_boundary(name, &args, true)
+            }
+            "конецнедели" | "endofweek" => {
+                self.builtin_week_boundary(name, &args, false)
+            }
             "часовойпояс" | "timezone" => self.builtin_timezone(name, &args),
             "получитьдопустимыечасовыепояса" | "getavailabletimezones" => {
                 self.builtin_available_time_zones(name, &args)
@@ -368,7 +372,9 @@ impl Runtime {
                     }),
                 }
             }
-            "получитьимявременногофайла" => self.builtin_temp_file_name(name, &args),
+            "получитьимявременногофайла" => {
+                self.builtin_temp_file_name(name, &args)
+            }
             "удалитьфайлы" | "deletefiles" => self.builtin_delete_files(name, &args),
             "каталогвременныхфайлов" => {
                 if !args.is_empty() {
@@ -410,9 +416,15 @@ impl Runtime {
             "подключитьвнешнююкомпоненту" => {
                 self.builtin_connect_component(name, &args)
             }
-            "создатьпроцесс" | "createprocess" => crate::process::new_process_object(self, &args),
-            "запуститьприложение" | "runapp" => crate::process::run_application(self, &args),
-            "текущийпроцесс" | "currentprocess" => crate::process::current_process(self, &args),
+            "создатьпроцесс" | "createprocess" => {
+                crate::process::new_process_object(self, &args)
+            }
+            "запуститьприложение" | "runapp" => {
+                crate::process::run_application(self, &args)
+            }
+            "текущийпроцесс" | "currentprocess" => {
+                crate::process::current_process(self, &args)
+            }
             "найтипроцессыпоимени" | "findprocessesbyname" => {
                 crate::process::find_processes_by_name(self, &args)
             }
@@ -456,11 +468,7 @@ impl Runtime {
         }
     }
 
-    fn builtin_url_encode(
-        &mut self,
-        name: &str,
-        args: &[Value],
-    ) -> Result<Value, RuntimeError> {
+    fn builtin_url_encode(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
         if args.len() < 2 {
             return Err(RuntimeError::InsufficientArguments(name.to_string()));
         }
@@ -482,11 +490,7 @@ impl Runtime {
         Ok(self.alloc_string(&encoded))
     }
 
-    fn builtin_url_decode(
-        &mut self,
-        name: &str,
-        args: &[Value],
-    ) -> Result<Value, RuntimeError> {
+    fn builtin_url_decode(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
         if args.len() < 2 {
             return Err(RuntimeError::InsufficientArguments(name.to_string()));
         }

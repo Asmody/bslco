@@ -11,9 +11,20 @@ pub type HostId = u32;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallableValue {
-    ModuleMethod { module: u32, symbol: u32, name: String },
-    ExportMethod { module: u32, export: u32, name: String },
-    Builtin { id: u32, name: String },
+    ModuleMethod {
+        module: u32,
+        symbol: u32,
+        name: String,
+    },
+    ExportMethod {
+        module: u32,
+        export: u32,
+        name: String,
+    },
+    Builtin {
+        id: u32,
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -672,15 +683,27 @@ pub enum HeapObject {
     Map(Box<MapState>),
     FixedMap(Vec<(Value, Value)>),
     Ref(RefTarget),
-    BoundMethod { receiver: Value, name: String },
+    BoundMethod {
+        receiver: Value,
+        name: String,
+    },
     Callable(CallableValue),
     Iterator(IteratorState),
     ModuleRef(u32),
-    Host { id: HostId, type_name: String },
+    Host {
+        id: HostId,
+        type_name: String,
+    },
     ErrorInfo(Box<ErrorInfoState>),
-    Type { name: String },
-    Script { source: String },
-    Uuid { bytes: [u8; 16] },
+    Type {
+        name: String,
+    },
+    Script {
+        source: String,
+    },
+    Uuid {
+        bytes: [u8; 16],
+    },
     KeyValue(Box<KeyValueState>),
     RandomGenerator(Box<RandomGeneratorState>),
     Action(Box<ActionState>),
@@ -712,9 +735,18 @@ pub enum HeapObject {
     TreeRows(TreeRowsState),
     XmlWriter(Box<crate::xml_stream::XmlWriterState>),
     XmlReader(Box<crate::xml_stream::XmlReaderState>),
-    XmlContext { owner: ObjId, reader: bool },
-    EnumType { name: String, values: Vec<String> },
-    EnumValue { enum_name: String, value_name: String },
+    XmlContext {
+        owner: ObjId,
+        reader: bool,
+    },
+    EnumType {
+        name: String,
+        values: Vec<String>,
+    },
+    EnumValue {
+        enum_name: String,
+        value_name: String,
+    },
     Reflector,
     TextWriter(Box<TextWriterState>),
     TextReader(Box<TextReaderState>),
@@ -885,7 +917,10 @@ impl Heap {
     }
 
     pub fn live_count(&self) -> usize {
-        self.slots.iter().filter(|slot| slot.object.is_some()).count()
+        self.slots
+            .iter()
+            .filter(|slot| slot.object.is_some())
+            .count()
     }
 
     pub fn set_gc_stress(&mut self, enabled: bool) {

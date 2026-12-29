@@ -1,11 +1,11 @@
 use std::fs;
 use std::path::PathBuf;
 
+use bsl_frontend::ModuleLoader;
 use bsl_semantics::{
     bind_graph, ContextRegistry, ExportKind, HirArgMode, HirCallTarget, HirExpr, HirModule,
     LinkedProgram,
 };
-use bsl_frontend::ModuleLoader;
 
 fn temp_dir(name: &str) -> PathBuf {
     let mut p = std::env::temp_dir();
@@ -75,7 +75,10 @@ fn import_target_and_exported_vars_and_methods_are_linked() {
     let lib_id = main.imports[0].target.expect("import target linked");
     assert_eq!(program.exports[lib_id as usize].name, "lib");
     assert_eq!(
-        program.module_exports(lib_id).expect("exports accessor").name,
+        program
+            .module_exports(lib_id)
+            .expect("exports accessor")
+            .name,
         "lib"
     );
     assert!(program.module(lib_id).is_some());
@@ -101,10 +104,30 @@ fn import_target_and_exported_vars_and_methods_are_linked() {
 
     let body = &main.methods[0].body;
     match &body[0] {
-        bsl_semantics::HirStmt::Assign { value: HirExpr::Call { target: HirCallTarget::ImportedMethod { module, export, name }, .. }, .. } => {
+        bsl_semantics::HirStmt::Assign {
+            value:
+                HirExpr::Call {
+                    target:
+                        HirCallTarget::ImportedMethod {
+                            module,
+                            export,
+                            name,
+                        },
+                    ..
+                },
+            ..
+        } => {
             assert_eq!(*module, lib_id);
             assert_eq!(name, "Один");
-            assert_eq!(program.exports[lib_id as usize].exports.iter().find(|e| e.id == *export).unwrap().name, "Один");
+            assert_eq!(
+                program.exports[lib_id as usize]
+                    .exports
+                    .iter()
+                    .find(|e| e.id == *export)
+                    .unwrap()
+                    .name,
+                "Один"
+            );
         }
         other => panic!("expected imported call, got {other:?}"),
     }
@@ -137,12 +160,18 @@ fn imported_method_arity_and_non_export_members_are_diagnosed() {
     );
     let codes = error_codes(&program);
     assert_eq!(
-        codes.iter().filter(|c| **c == "sem.wrong_arg_count").count(),
+        codes
+            .iter()
+            .filter(|c| **c == "sem.wrong_arg_count")
+            .count(),
         1,
         "{codes:?}"
     );
     assert_eq!(
-        codes.iter().filter(|c| **c == "sem.unknown_module_member").count(),
+        codes
+            .iter()
+            .filter(|c| **c == "sem.unknown_module_member")
+            .count(),
         2,
         "{codes:?}"
     );
@@ -197,7 +226,12 @@ fn assert_member_on_var(expr: &HirExpr, member: &str) {
 fn assert_dynamic_member_call(body: &[bsl_semantics::HirStmt], stmt_index: usize, member: &str) {
     match &body[stmt_index] {
         bsl_semantics::HirStmt::Expr {
-            expr: HirExpr::Call { target: HirCallTarget::Dynamic(callee), args, .. },
+            expr:
+                HirExpr::Call {
+                    target: HirCallTarget::Dynamic(callee),
+                    args,
+                    ..
+                },
             ..
         } => {
             assert_eq!(args.len(), 1);
@@ -268,7 +302,10 @@ fn param_and_local_shadow_import_in_member_and_call_position() {
     assert_dynamic_member_call(param_body, 0, "Скажи");
     assert_member_assign(param_body, 1, "Значение");
     let local_body = &main.methods[1].body;
-    assert!(matches!(local_body[0], bsl_semantics::HirStmt::VarDecl { .. }));
+    assert!(matches!(
+        local_body[0],
+        bsl_semantics::HirStmt::VarDecl { .. }
+    ));
     assert_dynamic_member_call(local_body, 1, "Скажи");
     assert_member_assign(local_body, 2, "Значение");
     let _ = fs::remove_dir_all(dir);
@@ -303,13 +340,20 @@ fn same_name_exported_var_and_method_resolve_by_kind() {
     ));
     match &body[1] {
         bsl_semantics::HirStmt::Assign {
-            value: HirExpr::Call { target: HirCallTarget::ImportedMethod { name, .. }, .. },
+            value:
+                HirExpr::Call {
+                    target: HirCallTarget::ImportedMethod { name, .. },
+                    ..
+                },
             ..
         } => assert_eq!(name, "Значение"),
         other => panic!("expected imported method call, got {other:?}"),
     }
     match &body[2] {
-        bsl_semantics::HirStmt::AddHandler { handler: HirExpr::ImportedMethodRef { name, .. }, .. } => {
+        bsl_semantics::HirStmt::AddHandler {
+            handler: HirExpr::ImportedMethodRef { name, .. },
+            ..
+        } => {
             assert_eq!(name, "Обработчик");
         }
         other => panic!("expected imported method handler, got {other:?}"),
@@ -347,7 +391,11 @@ fn registry_global_function_does_not_win_over_imported_module() {
     ));
     match &body[1] {
         bsl_semantics::HirStmt::Expr {
-            expr: HirExpr::Call { target: HirCallTarget::Dynamic(callee), .. },
+            expr:
+                HirExpr::Call {
+                    target: HirCallTarget::Dynamic(callee),
+                    ..
+                },
             ..
         } => assert!(matches!(callee.as_ref(), HirExpr::ModuleRef { name, .. } if name == "lib")),
         other => panic!("expected dynamic call on module ref, got {other:?}"),
@@ -372,7 +420,12 @@ fn imported_method_arg_modes_follow_param_by_value() {
     let main = main_module(&program);
     match &main.methods[0].body[1] {
         bsl_semantics::HirStmt::Expr {
-            expr: HirExpr::Call { target: HirCallTarget::ImportedMethod { name, .. }, arg_modes, .. },
+            expr:
+                HirExpr::Call {
+                    target: HirCallTarget::ImportedMethod { name, .. },
+                    arg_modes,
+                    ..
+                },
             ..
         } => {
             assert_eq!(name, "Изменить");
@@ -444,10 +497,11 @@ fn directory_import_exposes_each_module_stem_to_importer() {
         .expect("method Проверка");
     match &method.body[0] {
         bsl_semantics::HirStmt::Expr {
-            expr: HirExpr::Call {
-                target: HirCallTarget::ImportedMethod { module, name, .. },
-                ..
-            },
+            expr:
+                HirExpr::Call {
+                    target: HirCallTarget::ImportedMethod { module, name, .. },
+                    ..
+                },
             ..
         } => {
             assert_eq!(*module, module_id);
@@ -548,7 +602,13 @@ fn imported_var_argument_is_by_value() {
     let main = main_module(&program);
     match &main.methods[0].body[0] {
         bsl_semantics::HirStmt::Expr {
-            expr: HirExpr::Call { target: HirCallTarget::Method { name, .. }, args, arg_modes, .. },
+            expr:
+                HirExpr::Call {
+                    target: HirCallTarget::Method { name, .. },
+                    args,
+                    arg_modes,
+                    ..
+                },
             ..
         } => {
             assert_eq!(name, "Принять");

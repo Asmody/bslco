@@ -143,7 +143,13 @@ fn source_files(crate_name: &str) -> Vec<PathBuf> {
 
 #[test]
 fn inner_layers_do_not_touch_os_services() {
-    for crate_name in ["bsl-abi", "bsl-stdlib", "bsl-syntax", "bsl-semantics", "bsl-ir"] {
+    for crate_name in [
+        "bsl-abi",
+        "bsl-stdlib",
+        "bsl-syntax",
+        "bsl-semantics",
+        "bsl-ir",
+    ] {
         for path in source_files(crate_name) {
             let text = fs::read_to_string(&path).unwrap();
             for needle in ["std::fs", "std::process", "std::net", "std::env"] {
@@ -159,7 +165,13 @@ fn inner_layers_do_not_touch_os_services() {
 
 #[test]
 fn frontend_and_llvm_do_not_reach_outer_layers() {
-    for needle in ["bsl_vm", "bsl_runtime", "bsl_llvm", "bsl_conformance", "bsl_cli"] {
+    for needle in [
+        "bsl_vm",
+        "bsl_runtime",
+        "bsl_llvm",
+        "bsl_conformance",
+        "bsl_cli",
+    ] {
         for path in source_files("bsl-frontend") {
             let text = fs::read_to_string(&path).unwrap();
             assert!(

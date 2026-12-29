@@ -93,7 +93,8 @@ pub fn new_read_params(rt: &mut Runtime, args: &[Value]) -> Result<Value, Runtim
         params.language = value;
     }
     if let Some(value) = args.get(2).copied() {
-        if let Some(name) = enum_value_name(&rt.heap, value, "ПробельныеСимволыXML") {
+        if let Some(name) = enum_value_name(&rt.heap, value, "ПробельныеСимволыXML")
+        {
             params.whitespace_mode = name;
         }
     }
@@ -102,14 +103,18 @@ pub fn new_read_params(rt: &mut Runtime, args: &[Value]) -> Result<Value, Runtim
             params.validation_type = name;
         }
     }
-    params.ignore_declaration = bool_arg(&rt.heap, args.get(4).copied(), params.ignore_declaration)?;
+    params.ignore_declaration =
+        bool_arg(&rt.heap, args.get(4).copied(), params.ignore_declaration)?;
     params.ignore_doctype = bool_arg(&rt.heap, args.get(5).copied(), params.ignore_doctype)?;
     params.ignore_pi = bool_arg(&rt.heap, args.get(6).copied(), params.ignore_pi)?;
     params.ignore_comments = bool_arg(&rt.heap, args.get(7).copied(), params.ignore_comments)?;
     params.ignore_whitespace = bool_arg(&rt.heap, args.get(8).copied(), params.ignore_whitespace)?;
     params.cdata_as_text = bool_arg(&rt.heap, args.get(9).copied(), params.cdata_as_text)?;
-    params.use_ignored_whitespace =
-        bool_arg(&rt.heap, args.get(10).copied(), params.use_ignored_whitespace)?;
+    params.use_ignored_whitespace = bool_arg(
+        &rt.heap,
+        args.get(10).copied(),
+        params.use_ignored_whitespace,
+    )?;
     read_params_to_value(rt, &params)
 }
 
@@ -123,12 +128,30 @@ fn read_params_to_value(rt: &mut Runtime, params: &XmlReadParams) -> Result<Valu
         ("Язык".to_string(), language),
         ("ПробельныеСимволы".to_string(), whitespace),
         ("ТипПроверкиПравильности".to_string(), validation),
-        ("ИгнорироватьОбъявлениеXML".to_string(), Value::bool(params.ignore_declaration)),
-        ("ИгнорироватьТипДокумента".to_string(), Value::bool(params.ignore_doctype)),
-        ("ИгнорироватьИнструкцииОбработки".to_string(), Value::bool(params.ignore_pi)),
-        ("ИгнорироватьКомментарии".to_string(), Value::bool(params.ignore_comments)),
-        ("ИгнорироватьПробельныеСимволы".to_string(), Value::bool(params.ignore_whitespace)),
-        ("СекцииCDATAКакТекст".to_string(), Value::bool(params.cdata_as_text)),
+        (
+            "ИгнорироватьОбъявлениеXML".to_string(),
+            Value::bool(params.ignore_declaration),
+        ),
+        (
+            "ИгнорироватьТипДокумента".to_string(),
+            Value::bool(params.ignore_doctype),
+        ),
+        (
+            "ИгнорироватьИнструкцииОбработки".to_string(),
+            Value::bool(params.ignore_pi),
+        ),
+        (
+            "ИгнорироватьКомментарии".to_string(),
+            Value::bool(params.ignore_comments),
+        ),
+        (
+            "ИгнорироватьПробельныеСимволы".to_string(),
+            Value::bool(params.ignore_whitespace),
+        ),
+        (
+            "СекцииCDATAКакТекст".to_string(),
+            Value::bool(params.cdata_as_text),
+        ),
         (
             "ИспользоватьИгнорируемыеПробельныеСимволы".to_string(),
             Value::bool(params.use_ignored_whitespace),
@@ -388,10 +411,14 @@ impl XmlWriterState {
 
     fn write_attribute(&mut self, name: &str, value: &str) -> Result<(), RuntimeError> {
         let Some(element) = self.elements.last_mut() else {
-            return Err(bsl("Ошибочный порядок записи XML: атрибут до начала элемента"));
+            return Err(bsl(
+                "Ошибочный порядок записи XML: атрибут до начала элемента",
+            ));
         };
         if !element.start_open {
-            return Err(bsl("Ошибочный порядок записи XML: атрибут после начала содержимого"));
+            return Err(bsl(
+                "Ошибочный порядок записи XML: атрибут после начала содержимого",
+            ));
         }
         self.text.push(' ');
         self.text.push_str(name);
@@ -496,7 +523,9 @@ impl XmlWriterState {
 
     fn write_declaration(&mut self) -> Result<(), RuntimeError> {
         if !self.elements.is_empty() {
-            return Err(bsl("Ошибочный порядок записи XML: объявление после начала элемента"));
+            return Err(bsl(
+                "Ошибочный порядок записи XML: объявление после начала элемента",
+            ));
         }
         let declaration = format!(
             "<?xml version=\"1.0\" encoding=\"{}\"?>",
@@ -507,25 +536,28 @@ impl XmlWriterState {
         Ok(())
     }
 
-    fn write_doctype(&mut self, args: &[Value], heap: &mut crate::heap::Heap) -> Result<(), RuntimeError> {
+    fn write_doctype(
+        &mut self,
+        args: &[Value],
+        heap: &mut crate::heap::Heap,
+    ) -> Result<(), RuntimeError> {
         if !self.elements.is_empty() {
-            return Err(bsl("Ошибочный порядок записи XML: тип документа после начала элемента"));
+            return Err(bsl(
+                "Ошибочный порядок записи XML: тип документа после начала элемента",
+            ));
         }
         if args.is_empty() {
             return Err(bsl("Неверное значение аргумента номер 1"));
         }
         let name = string_arg(heap, args[0])?;
         if name.is_empty()
-            || !name
-                .chars()
-                .enumerate()
-                .all(|(index, ch)| {
-                    if index == 0 {
-                        ch.is_alphabetic() || ch == '_'
-                    } else {
-                        ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.')
-                    }
-                })
+            || !name.chars().enumerate().all(|(index, ch)| {
+                if index == 0 {
+                    ch.is_alphabetic() || ch == '_'
+                } else {
+                    ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.')
+                }
+            })
         {
             return Err(bsl("Неверное значение аргумента номер 1"));
         }
@@ -566,7 +598,11 @@ impl XmlWriterState {
         Ok(())
     }
 
-    fn copy_current(&mut self, heap: &mut crate::heap::Heap, reader_value: Value) -> Result<(), RuntimeError> {
+    fn copy_current(
+        &mut self,
+        heap: &mut crate::heap::Heap,
+        reader_value: Value,
+    ) -> Result<(), RuntimeError> {
         let Some(reader_id) = reader_value.as_obj() else {
             return Err(RuntimeError::TypeMismatch {
                 expected: "ЧтениеXML",
@@ -803,7 +839,9 @@ pub(crate) fn call_writer_method(
                 .truncate(true)
                 .write(true)
                 .open(filesystem::os_path(&path))
-                .map_err(|error| RuntimeError::Bsl(format!("Ошибка открытия файла XML '{path}': {error}")))?;
+                .map_err(|error| {
+                    RuntimeError::Bsl(format!("Ошибка открытия файла XML '{path}': {error}"))
+                })?;
             state.target_path = Some(path);
             store_writer(rt, id, state)?;
             Ok(Value::undefined())
@@ -864,9 +902,12 @@ pub(crate) fn call_writer_method(
             store_writer(rt, id, state)?;
             Ok(Value::undefined())
         }
-        "записатьсоответствиепространствимен" | "записатьсоответствиепространстваимен" => {
+        "записатьсоответствиепространствимен" | "записатьсоответствиепространстваимен" =>
+        {
             if args.len() != 2 {
-                return Err(bsl("Метод ЗаписатьСоответствиеПространстваИмен ожидает 2 аргумента"));
+                return Err(bsl(
+                    "Метод ЗаписатьСоответствиеПространстваИмен ожидает 2 аргумента",
+                ));
             }
             let prefix = string_arg(&rt.heap, args[0])?;
             let uri = string_arg(&rt.heap, args[1])?;
@@ -906,11 +947,7 @@ pub(crate) fn call_writer_method(
             let result = if let Some(path) = state.target_path.clone() {
                 let encoding = filesystem::text_encoding_from_name(&state.params.encoding)
                     .unwrap_or(crate::heap::TextEncoding::Utf8);
-                let bytes = filesystem::encode_binary_text(
-                    &state.text,
-                    encoding,
-                    state.params.bom,
-                );
+                let bytes = filesystem::encode_binary_text(&state.text, encoding, state.params.bom);
                 std::fs::write(filesystem::os_path(&path), &bytes).map_err(|error| {
                     RuntimeError::Bsl(format!("Ошибка записи файла XML '{path}': {error}"))
                 })?;
@@ -1140,9 +1177,7 @@ impl<'a> XmlParserState<'a> {
         };
         let content = &rest[..end];
         self.pos = start + 2 + end + 2;
-        if content.eq_ignore_ascii_case("xml")
-            || content.to_ascii_lowercase().starts_with("xml ")
-        {
+        if content.eq_ignore_ascii_case("xml") || content.to_ascii_lowercase().starts_with("xml ") {
             let attributes = parse_attributes(content[3..].trim());
             for (name, value) in attributes {
                 match name.to_lowercase().as_str() {
@@ -1169,7 +1204,10 @@ impl<'a> XmlParserState<'a> {
         }
         let trimmed = content.trim_start();
         let (name, value) = match trimmed.find(char::is_whitespace) {
-            Some(index) => (trimmed[..index].to_string(), trimmed[index..].trim().to_string()),
+            Some(index) => (
+                trimmed[..index].to_string(),
+                trimmed[index..].trim().to_string(),
+            ),
             None => (trimmed.to_string(), String::new()),
         };
         if !self.params.ignore_pi {
@@ -1475,10 +1513,8 @@ impl<'a> XmlParserState<'a> {
                 break;
             };
             let entity = &tail[..semicolon];
-            let is_predefined = matches!(
-                entity,
-                "lt" | "gt" | "amp" | "quot" | "apos"
-            ) || entity.starts_with('#');
+            let is_predefined =
+                matches!(entity, "lt" | "gt" | "amp" | "quot" | "apos") || entity.starts_with('#');
             if is_predefined {
                 buf.push_str(&decode_xml_entities(
                     &segment[amp_pos..amp_pos + semicolon + 2],
@@ -1646,15 +1682,27 @@ pub(crate) fn reader_get_property(
                 .unwrap_or(KIND_NOTHING);
             Ok(Some(rt.alloc_enum_value("ТипУзлаXML", kind)))
         }
-        "имя" | "name" => Ok(Some(rt.alloc_string(
-            current.as_ref().map(|node| node.name.as_str()).unwrap_or(""),
-        ))),
-        "локальноеимя" | "localname" => Ok(Some(rt.alloc_string(
-            current.as_ref().map(|node| node.local.as_str()).unwrap_or(""),
-        ))),
-        "uriпространстваимен" | "uriпространствимен" | "namespaceuri" => Ok(Some(rt.alloc_string(
-            current.as_ref().map(|node| node.uri.as_str()).unwrap_or(""),
-        ))),
+        "имя" | "name" => Ok(Some(
+            rt.alloc_string(
+                current
+                    .as_ref()
+                    .map(|node| node.name.as_str())
+                    .unwrap_or(""),
+            ),
+        )),
+        "локальноеимя" | "localname" => Ok(Some(
+            rt.alloc_string(
+                current
+                    .as_ref()
+                    .map(|node| node.local.as_str())
+                    .unwrap_or(""),
+            ),
+        )),
+        "uriпространстваимен" | "uriпространствимен" | "namespaceuri" => {
+            Ok(Some(rt.alloc_string(
+                current.as_ref().map(|node| node.uri.as_str()).unwrap_or(""),
+            )))
+        }
         "базовыйuri" | "baseuri" => Ok(Some(rt.alloc_string(""))),
         "имеетимя" | "имеетиимя" | "hasname" => Ok(Some(Value::bool(
             current
@@ -1665,19 +1713,34 @@ pub(crate) fn reader_get_property(
         "имеетзначение" | "hasvalue" => Ok(Some(Value::bool(
             current
                 .as_ref()
-                .map(|node| matches!(
-                    node.kind.as_str(),
-                    KIND_TEXT | KIND_WHITESPACE | KIND_ATTRIBUTE | KIND_COMMENT | KIND_CDATA | KIND_PI | KIND_ENTITY
-                ))
+                .map(|node| {
+                    matches!(
+                        node.kind.as_str(),
+                        KIND_TEXT
+                            | KIND_WHITESPACE
+                            | KIND_ATTRIBUTE
+                            | KIND_COMMENT
+                            | KIND_CDATA
+                            | KIND_PI
+                            | KIND_ENTITY
+                    )
+                })
                 .unwrap_or(false),
         ))),
-        "значение" | "value" => Ok(Some(rt.alloc_string(
-            current.as_ref().map(|node| node.value.as_str()).unwrap_or(""),
-        ))),
+        "значение" | "value" => Ok(Some(
+            rt.alloc_string(
+                current
+                    .as_ref()
+                    .map(|node| node.value.as_str())
+                    .unwrap_or(""),
+            ),
+        )),
         "кодировкаxml" | "encoding" => Ok(Some(rt.alloc_string(&state.encoding))),
         "версияxml" | "version" => Ok(Some(rt.alloc_string(&state.version))),
         "язык" | "language" => Ok(Some(rt.alloc_string(&state.language))),
-        "игнорироватьпробелы" | "ignorewhitespace" => Ok(Some(Value::bool(state.ignore_whitespace))),
+        "игнорироватьпробелы" | "ignorewhitespace" => {
+            Ok(Some(Value::bool(state.ignore_whitespace)))
+        }
         "параметры" | "settings" => {
             let mut params = state.params.clone();
             params.ignore_whitespace = state.ignore_whitespace;
@@ -1933,7 +1996,12 @@ pub(crate) fn call_reader_method(
             Ok(rt.alloc_string(&attr.value))
         }
         "получитьатрибут" | "getattribute" => {
-            let Some(name) = args.first().copied().map(|value| string_arg(&rt.heap, value)).transpose()? else {
+            let Some(name) = args
+                .first()
+                .copied()
+                .map(|value| string_arg(&rt.heap, value))
+                .transpose()?
+            else {
                 return Ok(Value::undefined());
             };
             let Some(node) = state.current_node() else {
@@ -2021,7 +2089,10 @@ pub(crate) fn call_context_method(
                 let mut seen: Vec<(String, String)> = Vec::new();
                 for scope in &state.ns_stack {
                     for (prefix, uri) in scope {
-                        if !seen.iter().any(|(candidate, _)| candidate.eq_ignore_ascii_case(prefix)) {
+                        if !seen
+                            .iter()
+                            .any(|(candidate, _)| candidate.eq_ignore_ascii_case(prefix))
+                        {
                             seen.push((prefix.clone(), uri.clone()));
                         }
                     }

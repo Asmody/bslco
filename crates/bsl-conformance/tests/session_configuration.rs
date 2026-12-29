@@ -4,10 +4,7 @@ use std::path::{Path, PathBuf};
 use bsl_conformance::{run_script_file_with_args, ScriptOutcome};
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "bslco_session_{name}_{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("bslco_session_{name}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir

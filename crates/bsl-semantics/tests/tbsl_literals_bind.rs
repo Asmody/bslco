@@ -1,6 +1,4 @@
-use bsl_semantics::{
-    bind_module, ContextRegistry, HirExpr, HirStmt,
-};
+use bsl_semantics::{bind_module, ContextRegistry, HirExpr, HirStmt};
 use bsl_syntax::{parse_module, SourceId, SourceText};
 
 #[test]

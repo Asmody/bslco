@@ -207,15 +207,13 @@ fn report_summary(report: &TestReport) -> String {
     )
 }
 
-fn check_file(
-    reference_root: &Path,
-    file: &str,
-    expected_tests: usize,
-    skip_build: bool,
-) {
+fn check_file(reference_root: &Path, file: &str, expected_tests: usize, skip_build: bool) {
     let path = reference_root.join(file);
     let canonical = fs::canonicalize(&path).unwrap_or_else(|error| {
-        panic!("cannot canonicalize reference test {file} at {}: {error}", path.display())
+        panic!(
+            "cannot canonicalize reference test {file} at {}: {error}",
+            path.display()
+        )
     });
     let cwd = canonical
         .parent()
@@ -228,12 +226,14 @@ fn check_file(
     });
 
     assert_eq!(
-        vm_normal.total_tests, expected_tests,
+        vm_normal.total_tests,
+        expected_tests,
         "VM total mismatch for {file}: {}",
         report_summary(&vm_normal)
     );
     assert_eq!(
-        vm_normal.failed_tests, 0,
+        vm_normal.failed_tests,
+        0,
         "VM failures for {file}: {}",
         report_summary(&vm_normal)
     );
@@ -243,24 +243,28 @@ fn check_file(
         report_summary(&vm_normal)
     );
     assert_eq!(
-        vm_stress.total_tests, vm_normal.total_tests,
+        vm_stress.total_tests,
+        vm_normal.total_tests,
         "VM stress total mismatch for {file}: stress={} normal={}",
         report_summary(&vm_stress),
         report_summary(&vm_normal)
     );
     assert_eq!(
-        vm_stress.passed_tests, vm_normal.passed_tests,
+        vm_stress.passed_tests,
+        vm_normal.passed_tests,
         "VM stress passed mismatch for {file}: stress={} normal={}",
         report_summary(&vm_stress),
         report_summary(&vm_normal)
     );
     assert_eq!(
-        vm_stress.failed_tests, 0,
+        vm_stress.failed_tests,
+        0,
         "VM stress failures for {file}: {}",
         report_summary(&vm_stress)
     );
     assert_eq!(
-        vm_stress.checks, vm_normal.checks,
+        vm_stress.checks,
+        vm_normal.checks,
         "VM stress checks mismatch for {file}: stress={} normal={}",
         report_summary(&vm_stress),
         report_summary(&vm_normal)
@@ -340,12 +344,14 @@ fn check_file(
         "AOT normal stderr must be empty\n{context}"
     );
     assert!(
-        !normal.stdout.lines().any(|line| line.starts_with("AOT-FAIL ")),
+        !normal
+            .stdout
+            .lines()
+            .any(|line| line.starts_with("AOT-FAIL ")),
         "AOT normal run reported failures\n{context}"
     );
-    let normal_report = parse_aot_report(&normal.stdout).unwrap_or_else(|| {
-        panic!("AOT normal output has no AOT-REPORT line\n{context}")
-    });
+    let normal_report = parse_aot_report(&normal.stdout)
+        .unwrap_or_else(|| panic!("AOT normal output has no AOT-REPORT line\n{context}"));
     assert_eq!(
         normal_report,
         AotReport {
@@ -383,9 +389,8 @@ fn check_file(
             .any(|line| line.starts_with("AOT-FAIL ")),
         "AOT GC-stress run reported failures\n{context}"
     );
-    let stress_report = parse_aot_report(&stress.stdout).unwrap_or_else(|| {
-        panic!("AOT GC-stress output has no AOT-REPORT line\n{context}")
-    });
+    let stress_report = parse_aot_report(&stress.stdout)
+        .unwrap_or_else(|| panic!("AOT GC-stress output has no AOT-REPORT line\n{context}"));
     assert_eq!(
         stress_report, normal_report,
         "AOT GC-stress report differs from normal run\n{context}"
@@ -408,7 +413,11 @@ fn static_reference_tests_pass_on_vm_and_aot_with_parity_and_gc_stress() {
             .expect("BSLCO_REFERENCE_TESTS must point at the OneScript tests directory"),
     );
     let targets = static_reference_targets();
-    assert_eq!(targets.len(), 26, "static reference target table must list 26 files");
+    assert_eq!(
+        targets.len(),
+        26,
+        "static reference target table must list 26 files"
+    );
     let expected_total = if cfg!(windows) { 297 } else { 294 };
     let table_total: usize = targets.iter().map(|(_, count)| count).sum();
     assert_eq!(

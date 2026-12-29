@@ -429,8 +429,12 @@ impl BuiltinId {
             BuiltinId::Poluchitdvoichnyedannyeizbase64stroki => BuiltinKind::Streams,
             BuiltinId::Poluchitbuferdvoichnyhdanxizbase64stroki => BuiltinKind::Streams,
             BuiltinId::Poluchitdvoichnyedannyeizbase64dvoichnyhdanx => BuiltinKind::Streams,
-            BuiltinId::Poluchitbase64buferdvoichnyhdanxizbuferadvoichnyhdanx => BuiltinKind::Streams,
-            BuiltinId::Poluchitbuferdvoichnyhdanxizbase64buferadvoichnyhdanx => BuiltinKind::Streams,
+            BuiltinId::Poluchitbase64buferdvoichnyhdanxizbuferadvoichnyhdanx => {
+                BuiltinKind::Streams
+            }
+            BuiltinId::Poluchitbuferdvoichnyhdanxizbase64buferadvoichnyhdanx => {
+                BuiltinKind::Streams
+            }
             BuiltinId::Poluchitbase64dvoichnyedannyeizdvoichnyhdanx => BuiltinKind::Streams,
             BuiltinId::Soedinitdvoichnyedannye => BuiltinKind::Streams,
             BuiltinId::Razdelitdvoichnyedannye => BuiltinKind::Streams,
@@ -540,7 +544,9 @@ impl BuiltinId {
             BuiltinId::Poluchitrazdelitelputi => "получитьразделительпути",
             BuiltinId::Etofayl => "этофайл",
             BuiltinId::Etokatalog => "этокаталог",
-            BuiltinId::Tekuschayauniversalnayadatavmillisekundah => "текущаяуниверсальнаядатавмиллисекундах",
+            BuiltinId::Tekuschayauniversalnayadatavmillisekundah => {
+                "текущаяуниверсальнаядатавмиллисекундах"
+            }
             BuiltinId::Pustayastroka => "пустаястрока",
             BuiltinId::Poluchitimyavremennogofayla => "получитьимявременногофайла",
             BuiltinId::Udalitfayly => "удалитьфайлы",
@@ -554,38 +560,62 @@ impl BuiltinId {
             BuiltinId::Znacheniezapolneno => "значениезаполнено",
             BuiltinId::Priostanovit => "приостановить",
             BuiltinId::Podklyuchitvneshnyuyukomponentu => "подключитьвнешнююкомпоненту",
-            BuiltinId::Strpodobnaporegulyarnomuvyrazheniyu => {
-                "стрподобнапорегулярномувыражению"
-            }
-            BuiltinId::Strnaytiporegulyarnomuvyrazheniyu => {
-                "стрнайтипорегулярномувыражению"
-            }
-            BuiltinId::Strnaytivseporegulyarnomuvyrazheniyu => {
-                "стрнайтивсепорегулярномувыражению"
-            }
-            BuiltinId::Strzamenitporegulyarnomuvyrazheniyu => {
-                "стрзаменитьпорегулярномувыражению"
-            }
+            BuiltinId::Strpodobnaporegulyarnomuvyrazheniyu => "стрподобнапорегулярномувыражению",
+            BuiltinId::Strnaytiporegulyarnomuvyrazheniyu => "стрнайтипорегулярномувыражению",
+            BuiltinId::Strnaytivseporegulyarnomuvyrazheniyu => "стрнайтивсепорегулярномувыражению",
+            BuiltinId::Strzamenitporegulyarnomuvyrazheniyu => "стрзаменитьпорегулярномувыражению",
             BuiltinId::Poluchitbuferdvoichnyhdanxizstroki => "получитьбуфердвоичныхданныхизстроки",
             BuiltinId::Poluchitstrokuizbuferdvoichnyhdanx => "получитьстрокуизбуферадвоичныхданных",
-            BuiltinId::Poluchitdvoichnyedannyeizbuferadvoichnyhdanx => "получитьдвоичныеданныеизбуферадвоичныхданных",
-            BuiltinId::Poluchitbuferdvoichnyhdanxizdvoichnyhdanx => "получитьбуфердвоичныхданныхиздвоичныхданных",
+            BuiltinId::Poluchitdvoichnyedannyeizbuferadvoichnyhdanx => {
+                "получитьдвоичныеданныеизбуферадвоичныхданных"
+            }
+            BuiltinId::Poluchitbuferdvoichnyhdanxizdvoichnyhdanx => {
+                "получитьбуфердвоичныхданныхиздвоичныхданных"
+            }
             BuiltinId::Poluchithexstrokuizdvoichnyhdanx => "получитьhexстрокуиздвоичныхданных",
-            BuiltinId::Poluchithexstrokuizbuferadvoichnyhdanx => "получитьhexстрокуизбуферадвоичныхданных",
+            BuiltinId::Poluchithexstrokuizbuferadvoichnyhdanx => {
+                "получитьhexстрокуизбуферадвоичныхданных"
+            }
             BuiltinId::Poluchitdvoichnyedannyeizhexstroki => "получитьдвоичныеданныеизhexстроки",
-            BuiltinId::Poluchitbuferdvoichnyhdanxizhexstroki => "получитьбуфердвоичныхданныхизhexстроки",
-            BuiltinId::Poluchitbuferdvoichnyhdanxizhexbuferadvoichnyhdanx => "получитьбуфердвоичныхданныхизhexбуферадвоичныхданных",
-            BuiltinId::Poluchitdvoichnyedannyeizhexdvoichnyhdanx => "получитьдвоичныеданныеизhexдвоичныхданных",
-            BuiltinId::Poluchithexbuferdvoichnyhdanxizbuferadvoichnyhdanx => "получитьhexбуфердвоичныхданныхизбуферадвоичныхданных",
-            BuiltinId::Poluchithexdvoichnyedannyeizdvoichnyhdanx => "получитьhexдвоичныеданныеиздвоичныхданных",
-            BuiltinId::Poluchitbase64strokuizdvoichnyhdanx => "получитьbase64строкуиздвоичныхданных",
-            BuiltinId::Poluchitbase64strokuizbuferadvoichnyhdanx => "получитьbase64строкуизбуферадвоичныхданных",
-            BuiltinId::Poluchitdvoichnyedannyeizbase64stroki => "получитьдвоичныеданныеизbase64строки",
-            BuiltinId::Poluchitbuferdvoichnyhdanxizbase64stroki => "получитьбуфердвоичныхданныхизbase64строки",
-            BuiltinId::Poluchitdvoichnyedannyeizbase64dvoichnyhdanx => "получитьдвоичныеданныеизbase64двоичныхданных",
-            BuiltinId::Poluchitbase64buferdvoichnyhdanxizbuferadvoichnyhdanx => "получитьbase64буфердвоичныхданныхизбуферадвоичныхданных",
-            BuiltinId::Poluchitbuferdvoichnyhdanxizbase64buferadvoichnyhdanx => "получитьбуфердвоичныхданныхизbase64буферадвоичныхданных",
-            BuiltinId::Poluchitbase64dvoichnyedannyeizdvoichnyhdanx => "получитьbase64двоичныеданныеиздвоичныхданных",
+            BuiltinId::Poluchitbuferdvoichnyhdanxizhexstroki => {
+                "получитьбуфердвоичныхданныхизhexстроки"
+            }
+            BuiltinId::Poluchitbuferdvoichnyhdanxizhexbuferadvoichnyhdanx => {
+                "получитьбуфердвоичныхданныхизhexбуферадвоичныхданных"
+            }
+            BuiltinId::Poluchitdvoichnyedannyeizhexdvoichnyhdanx => {
+                "получитьдвоичныеданныеизhexдвоичныхданных"
+            }
+            BuiltinId::Poluchithexbuferdvoichnyhdanxizbuferadvoichnyhdanx => {
+                "получитьhexбуфердвоичныхданныхизбуферадвоичныхданных"
+            }
+            BuiltinId::Poluchithexdvoichnyedannyeizdvoichnyhdanx => {
+                "получитьhexдвоичныеданныеиздвоичныхданных"
+            }
+            BuiltinId::Poluchitbase64strokuizdvoichnyhdanx => {
+                "получитьbase64строкуиздвоичныхданных"
+            }
+            BuiltinId::Poluchitbase64strokuizbuferadvoichnyhdanx => {
+                "получитьbase64строкуизбуферадвоичныхданных"
+            }
+            BuiltinId::Poluchitdvoichnyedannyeizbase64stroki => {
+                "получитьдвоичныеданныеизbase64строки"
+            }
+            BuiltinId::Poluchitbuferdvoichnyhdanxizbase64stroki => {
+                "получитьбуфердвоичныхданныхизbase64строки"
+            }
+            BuiltinId::Poluchitdvoichnyedannyeizbase64dvoichnyhdanx => {
+                "получитьдвоичныеданныеизbase64двоичныхданных"
+            }
+            BuiltinId::Poluchitbase64buferdvoichnyhdanxizbuferadvoichnyhdanx => {
+                "получитьbase64буфердвоичныхданныхизбуферадвоичныхданных"
+            }
+            BuiltinId::Poluchitbuferdvoichnyhdanxizbase64buferadvoichnyhdanx => {
+                "получитьбуфердвоичныхданныхизbase64буферадвоичныхданных"
+            }
+            BuiltinId::Poluchitbase64dvoichnyedannyeizdvoichnyhdanx => {
+                "получитьbase64двоичныеданныеиздвоичныхданных"
+            }
             BuiltinId::Soedinitdvoichnyedannye => "соединитьдвоичныеданные",
             BuiltinId::Razdelitdvoichnyedannye => "разделитьдвоичныеданные",
             BuiltinId::Sokrp => "сокрп",
@@ -613,19 +643,25 @@ pub fn lookup_builtin(name: &str) -> Option<BuiltinId> {
         "побитовоеи" => Some(BuiltinId::Pobitovoei),
         "побитовоеине" => Some(BuiltinId::Pobitovoeine),
         "побитовоеили" => Some(BuiltinId::Pobitovoeili),
-        "побитовоеисключительноеили" => Some(BuiltinId::Pobitovoeisklyuchitelnoeili),
+        "побитовоеисключительноеили" => {
+            Some(BuiltinId::Pobitovoeisklyuchitelnoeili)
+        }
         "побитовыйсдвигвлево" => Some(BuiltinId::Pobitovyysdvigvlevo),
         "побитовыйсдвигвправо" => Some(BuiltinId::Pobitovyysdvigvpravo),
         "установитьбит" => Some(BuiltinId::Ustanovitbit),
         "проверитьбит" => Some(BuiltinId::Proveritbit),
         "проверитьпобитовоймаске" => Some(BuiltinId::Proveritpobitovoymaske),
         "стрначинаетсяс" | "strstartswith" => Some(BuiltinId::Strnachinaetsyas),
-        "стрзаканчиваетсяна" | "strendswith" => Some(BuiltinId::Strzakanchivaetsyana),
+        "стрзаканчиваетсяна" | "strendswith" => {
+            Some(BuiltinId::Strzakanchivaetsyana)
+        }
         "стрразделить" | "strsplit" => Some(BuiltinId::Strrazdelit),
         "стршаблон" => Some(BuiltinId::Strshablon),
         "стрсоединить" => Some(BuiltinId::Strsoedinit),
         "стрнайти" | "найти" => Some(BuiltinId::Strnayti),
-        "стрчисловхождений" | "stroccurrencecount" => Some(BuiltinId::Strchislovhozhdeniy),
+        "стрчисловхождений" | "stroccurrencecount" => {
+            Some(BuiltinId::Strchislovhozhdeniy)
+        }
         "стрчислострок" | "strlinecount" => Some(BuiltinId::Strchislostrok),
         "стрполучитьстроку" | "strgetline" => Some(BuiltinId::Strpoluchitstroku),
         "сред" => Some(BuiltinId::Sred),
@@ -655,26 +691,40 @@ pub fn lookup_builtin(name: &str) -> Option<BuiltinId> {
         "записатьдатуjson" => Some(BuiltinId::Zapisatdatujson),
         "base64строка" | "base64string" => Some(BuiltinId::Base64stroka),
         "base64значение" | "base64value" => Some(BuiltinId::Base64znachenie),
-        "получитьдвоичныеданныеизстроки" | "getbinarydatafromstring" => Some(BuiltinId::Poluchitdvoichnyedannyeizstroki),
-        "получитьстрокуиздвоичныхданных" | "getstringfrombinarydata" => Some(BuiltinId::Poluchitstrokuizdvoichnyhdannyh),
+        "получитьдвоичныеданныеизстроки" | "getbinarydatafromstring" => {
+            Some(BuiltinId::Poluchitdvoichnyedannyeizstroki)
+        }
+        "получитьстрокуиздвоичныхданных" | "getstringfrombinarydata" => {
+            Some(BuiltinId::Poluchitstrokuizdvoichnyhdannyh)
+        }
         "тип" => Some(BuiltinId::Tip),
         "типзнч" => Some(BuiltinId::Tipznch),
         "строка" => Some(BuiltinId::Stroka),
         "число" => Some(BuiltinId::Chislo),
         "стрдлина" => Some(BuiltinId::Strdlina),
         "сообщить" => Some(BuiltinId::Soobschit),
-        "загрузитьсценарийизстроки" => Some(BuiltinId::Zagruzitstsenariyizstroki),
+        "загрузитьсценарийизстроки" => {
+            Some(BuiltinId::Zagruzitstsenariyizstroki)
+        }
         "описаниеошибки" => Some(BuiltinId::Opisanieoshibki),
         "информацияобошибке" => Some(BuiltinId::Informatsiyaoboshibke),
-        "заполнитьзначениясвойств" => Some(BuiltinId::Zapolnitznacheniyasvoystv),
+        "заполнитьзначениясвойств" => {
+            Some(BuiltinId::Zapolnitznacheniyasvoystv)
+        }
         "объединитьпути" => Some(BuiltinId::Obedinitputi),
-        "подробноепредставлениеошибки" => Some(BuiltinId::Podrobnoepredstavlenieoshibki),
-        "краткоепредставлениеошибки" => Some(BuiltinId::Kratkoepredstavlenieoshibki),
+        "подробноепредставлениеошибки" => {
+            Some(BuiltinId::Podrobnoepredstavlenieoshibki)
+        }
+        "краткоепредставлениеошибки" => {
+            Some(BuiltinId::Kratkoepredstavlenieoshibki)
+        }
         "сокрлп" => Some(BuiltinId::Sokrlp),
         "кодсимвола" => Some(BuiltinId::Kodsimvola),
         "формат" => Some(BuiltinId::Format),
         "текущаядата" => Some(BuiltinId::Tekuschayadata),
-        "текущаяуниверсальнаядата" => Some(BuiltinId::Tekuschayauniversalnayadata),
+        "текущаяуниверсальнаядата" => {
+            Some(BuiltinId::Tekuschayauniversalnayadata)
+        }
         "местноевремя" => Some(BuiltinId::Mestnoevremya),
         "универсальноевремя" => Some(BuiltinId::Universalnoevremya),
         "год" => Some(BuiltinId::God),
@@ -690,25 +740,37 @@ pub fn lookup_builtin(name: &str) -> Option<BuiltinId> {
         "раскодироватьстроку" => Some(BuiltinId::Raskodirovatstroku),
         "дата" | "date" => Some(BuiltinId::Data),
         "текущийкаталог" => Some(BuiltinId::Tekuschiykatalog),
-        "установитьтекущийкаталог" => Some(BuiltinId::Ustanovittekuschiykatalog),
+        "установитьтекущийкаталог" => {
+            Some(BuiltinId::Ustanovittekuschiykatalog)
+        }
         "каталогпрограммы" => Some(BuiltinId::Katalogprogrammy),
         "получитьразделительпути" => Some(BuiltinId::Poluchitrazdelitelputi),
         "этофайл" | "isfile" => Some(BuiltinId::Etofayl),
         "этокаталог" | "isdir" => Some(BuiltinId::Etokatalog),
-        "текущаяуниверсальнаядатавмиллисекундах" => Some(BuiltinId::Tekuschayauniversalnayadatavmillisekundah),
+        "текущаяуниверсальнаядатавмиллисекундах" => {
+            Some(BuiltinId::Tekuschayauniversalnayadatavmillisekundah)
+        }
         "пустаястрока" => Some(BuiltinId::Pustayastroka),
-        "получитьимявременногофайла" => Some(BuiltinId::Poluchitimyavremennogofayla),
+        "получитьимявременногофайла" => {
+            Some(BuiltinId::Poluchitimyavremennogofayla)
+        }
         "удалитьфайлы" | "deletefiles" => Some(BuiltinId::Udalitfayly),
         "каталогвременныхфайлов" => Some(BuiltinId::Katalogvremennyhfaylov),
         "создатькаталог" => Some(BuiltinId::Sozdatkatalog),
         "найтифайлы" | "findfiles" => Some(BuiltinId::Naytifayly),
-        "получитьмаскувсефайлы" | "getallfilesmask" => Some(BuiltinId::Poluchitmaskuvsefayly),
+        "получитьмаскувсефайлы" | "getallfilesmask" => {
+            Some(BuiltinId::Poluchitmaskuvsefayly)
+        }
         "копироватьфайл" | "copyfile" => Some(BuiltinId::Kopirovatfayl),
         "переместитьфайл" | "movefile" => Some(BuiltinId::Peremestitfayl),
-        "получитьпеременнуюсреды" | "getenvironmentvariable" => Some(BuiltinId::Poluchitperemennuyusredy),
+        "получитьпеременнуюсреды" | "getenvironmentvariable" => {
+            Some(BuiltinId::Poluchitperemennuyusredy)
+        }
         "значениезаполнено" => Some(BuiltinId::Znacheniezapolneno),
         "приостановить" => Some(BuiltinId::Priostanovit),
-        "подключитьвнешнююкомпоненту" => Some(BuiltinId::Podklyuchitvneshnyuyukomponentu),
+        "подключитьвнешнююкомпоненту" => {
+            Some(BuiltinId::Podklyuchitvneshnyuyukomponentu)
+        }
         "стрподобнапорегулярномувыражению" | "strlikebyregularexpression" => {
             Some(BuiltinId::Strpodobnaporegulyarnomuvyrazheniyu)
         }
@@ -721,30 +783,76 @@ pub fn lookup_builtin(name: &str) -> Option<BuiltinId> {
         "стрзаменитьпорегулярномувыражению" | "strreplacebyregularexpression" => {
             Some(BuiltinId::Strzamenitporegulyarnomuvyrazheniyu)
         }
-        "получитьбуфердвоичныхданныхизстроки" => Some(BuiltinId::Poluchitbuferdvoichnyhdanxizstroki),
-        "получитьстрокуизбуферадвоичныхданных" => Some(BuiltinId::Poluchitstrokuizbuferdvoichnyhdanx),
-        "получитьдвоичныеданныеизбуферадвоичныхданных" => Some(BuiltinId::Poluchitdvoichnyedannyeizbuferadvoichnyhdanx),
-        "получитьбуфердвоичныхданныхиздвоичныхданных" => Some(BuiltinId::Poluchitbuferdvoichnyhdanxizdvoichnyhdanx),
-        "получитьhexстрокуиздвоичныхданных" => Some(BuiltinId::Poluchithexstrokuizdvoichnyhdanx),
-        "получитьhexстрокуизбуферадвоичныхданных" => Some(BuiltinId::Poluchithexstrokuizbuferadvoichnyhdanx),
-        "получитьдвоичныеданныеизhexстроки" => Some(BuiltinId::Poluchitdvoichnyedannyeizhexstroki),
-        "получитьбуфердвоичныхданныхизhexстроки" => Some(BuiltinId::Poluchitbuferdvoichnyhdanxizhexstroki),
-        "получитьбуфердвоичныхданныхизhexбуферадвоичныхданных" => Some(BuiltinId::Poluchitbuferdvoichnyhdanxizhexbuferadvoichnyhdanx),
-        "получитьдвоичныеданныеизhexдвоичныхданных" => Some(BuiltinId::Poluchitdvoichnyedannyeizhexdvoichnyhdanx),
-        "получитьhexбуфердвоичныхданныхизбуферадвоичныхданных" => Some(BuiltinId::Poluchithexbuferdvoichnyhdanxizbuferadvoichnyhdanx),
-        "получитьhexдвоичныеданныеиздвоичныхданных" => Some(BuiltinId::Poluchithexdvoichnyedannyeizdvoichnyhdanx),
-        "получитьbase64строкуиздвоичныхданных" => Some(BuiltinId::Poluchitbase64strokuizdvoichnyhdanx),
-        "получитьbase64строкуизбуферадвоичныхданных" => Some(BuiltinId::Poluchitbase64strokuizbuferadvoichnyhdanx),
-        "получитьдвоичныеданныеизbase64строки" => Some(BuiltinId::Poluchitdvoichnyedannyeizbase64stroki),
-        "получитьбуфердвоичныхданныхизbase64строки" => Some(BuiltinId::Poluchitbuferdvoichnyhdanxizbase64stroki),
-        "получитьдвоичныеданныеизbase64двоичныхданных" => Some(BuiltinId::Poluchitdvoichnyedannyeizbase64dvoichnyhdanx),
-        "получитьbase64буфердвоичныхданныхизбуферадвоичныхданных" => Some(BuiltinId::Poluchitbase64buferdvoichnyhdanxizbuferadvoichnyhdanx),
-        "получитьбуфердвоичныхданныхизbase64буферадвоичныхданных" => Some(BuiltinId::Poluchitbuferdvoichnyhdanxizbase64buferadvoichnyhdanx),
-        "получитьbase64двоичныеданныеиздвоичныхданных" => Some(BuiltinId::Poluchitbase64dvoichnyedannyeizdvoichnyhdanx),
-        "соединитьдвоичныеданные" => Some(BuiltinId::Soedinitdvoichnyedannye),
-        "разделитьдвоичныеданные" => Some(BuiltinId::Razdelitdvoichnyedannye),
+        "получитьбуфердвоичныхданныхизстроки" => {
+            Some(BuiltinId::Poluchitbuferdvoichnyhdanxizstroki)
+        }
+        "получитьстрокуизбуферадвоичныхданных" => {
+            Some(BuiltinId::Poluchitstrokuizbuferdvoichnyhdanx)
+        }
+        "получитьдвоичныеданныеизбуферадвоичныхданных" => {
+            Some(BuiltinId::Poluchitdvoichnyedannyeizbuferadvoichnyhdanx)
+        }
+        "получитьбуфердвоичныхданныхиздвоичныхданных" => {
+            Some(BuiltinId::Poluchitbuferdvoichnyhdanxizdvoichnyhdanx)
+        }
+        "получитьhexстрокуиздвоичныхданных" => {
+            Some(BuiltinId::Poluchithexstrokuizdvoichnyhdanx)
+        }
+        "получитьhexстрокуизбуферадвоичныхданных" => {
+            Some(BuiltinId::Poluchithexstrokuizbuferadvoichnyhdanx)
+        }
+        "получитьдвоичныеданныеизhexстроки" => {
+            Some(BuiltinId::Poluchitdvoichnyedannyeizhexstroki)
+        }
+        "получитьбуфердвоичныхданныхизhexстроки" => {
+            Some(BuiltinId::Poluchitbuferdvoichnyhdanxizhexstroki)
+        }
+        "получитьбуфердвоичныхданныхизhexбуферадвоичныхданных" => {
+            Some(BuiltinId::Poluchitbuferdvoichnyhdanxizhexbuferadvoichnyhdanx)
+        }
+        "получитьдвоичныеданныеизhexдвоичныхданных" => {
+            Some(BuiltinId::Poluchitdvoichnyedannyeizhexdvoichnyhdanx)
+        }
+        "получитьhexбуфердвоичныхданныхизбуферадвоичныхданных" => {
+            Some(BuiltinId::Poluchithexbuferdvoichnyhdanxizbuferadvoichnyhdanx)
+        }
+        "получитьhexдвоичныеданныеиздвоичныхданных" => {
+            Some(BuiltinId::Poluchithexdvoichnyedannyeizdvoichnyhdanx)
+        }
+        "получитьbase64строкуиздвоичныхданных" => {
+            Some(BuiltinId::Poluchitbase64strokuizdvoichnyhdanx)
+        }
+        "получитьbase64строкуизбуферадвоичныхданных" => {
+            Some(BuiltinId::Poluchitbase64strokuizbuferadvoichnyhdanx)
+        }
+        "получитьдвоичныеданныеизbase64строки" => {
+            Some(BuiltinId::Poluchitdvoichnyedannyeizbase64stroki)
+        }
+        "получитьбуфердвоичныхданныхизbase64строки" => {
+            Some(BuiltinId::Poluchitbuferdvoichnyhdanxizbase64stroki)
+        }
+        "получитьдвоичныеданныеизbase64двоичныхданных" => {
+            Some(BuiltinId::Poluchitdvoichnyedannyeizbase64dvoichnyhdanx)
+        }
+        "получитьbase64буфердвоичныхданныхизбуферадвоичныхданных" => {
+            Some(BuiltinId::Poluchitbase64buferdvoichnyhdanxizbuferadvoichnyhdanx)
+        }
+        "получитьбуфердвоичныхданныхизbase64буферадвоичныхданных" => {
+            Some(BuiltinId::Poluchitbuferdvoichnyhdanxizbase64buferadvoichnyhdanx)
+        }
+        "получитьbase64двоичныеданныеиздвоичныхданных" => {
+            Some(BuiltinId::Poluchitbase64dvoichnyedannyeizdvoichnyhdanx)
+        }
+        "соединитьдвоичныеданные" => {
+            Some(BuiltinId::Soedinitdvoichnyedannye)
+        }
+        "разделитьдвоичныеданные" => {
+            Some(BuiltinId::Razdelitdvoichnyedannye)
+        }
         "сокрп" => Some(BuiltinId::Sokrp),
-        "переменныесреды" | "environmentvariables" => Some(BuiltinId::Peremennyesredy),
+        "переменныесреды" | "environmentvariables" => {
+            Some(BuiltinId::Peremennyesredy)
+        }
         "установитьпеременнуюсреды" | "setenvironmentvariable" => {
             Some(BuiltinId::Ustanovitperemennuyusredy)
         }

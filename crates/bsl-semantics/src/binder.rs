@@ -1,8 +1,6 @@
 use std::collections::HashMap;
 
-use bsl_syntax::{
-    Diagnostic, DiagnosticBag, Expr, Ident, MethodDecl, Module, Span, Stmt,
-};
+use bsl_syntax::{Diagnostic, DiagnosticBag, Expr, Ident, MethodDecl, Module, Span, Stmt};
 
 use crate::hir::*;
 use crate::link::{ExportInfo, ExportKind, ModuleExports};
@@ -86,11 +84,7 @@ struct Binder<'a> {
 }
 
 impl<'a> Binder<'a> {
-    fn new(
-        ast: &'a Module,
-        registry: &'a ContextRegistry,
-        context: &'a BindContext<'a>,
-    ) -> Self {
+    fn new(ast: &'a Module, registry: &'a ContextRegistry, context: &'a BindContext<'a>) -> Self {
         Self {
             ast,
             registry,
@@ -212,10 +206,9 @@ impl<'a> Binder<'a> {
     }
 
     fn validate_module_directives(&mut self, ast: &Module) {
-        let iterator_directive = ast
-            .module_directives
-            .iter()
-            .find(|directive| names_equal(&directive.name, "итератор") || names_equal(&directive.name, "iterator"));
+        let iterator_directive = ast.module_directives.iter().find(|directive| {
+            names_equal(&directive.name, "итератор") || names_equal(&directive.name, "iterator")
+        });
         let Some(directive) = iterator_directive else {
             return;
         };
@@ -307,10 +300,17 @@ impl<'a> Binder<'a> {
                     }
                 }
             }
-            Stmt::Assign { target: Expr::Ident(name), .. } => {
+            Stmt::Assign {
+                target: Expr::Ident(name),
+                ..
+            } => {
                 self.ensure_implicit_local(name, locals);
             }
-            Stmt::For { counter: Expr::Ident(name), body, .. } => {
+            Stmt::For {
+                counter: Expr::Ident(name),
+                body,
+                ..
+            } => {
                 self.ensure_implicit_local(name, locals);
                 self.collect_locals(body, locals);
             }
@@ -318,7 +318,11 @@ impl<'a> Binder<'a> {
                 self.ensure_implicit_local(var, locals);
                 self.collect_locals(body, locals);
             }
-            Stmt::If { branches, else_branch, .. } => {
+            Stmt::If {
+                branches,
+                else_branch,
+                ..
+            } => {
                 for (_, body) in branches {
                     self.collect_locals(body, locals);
                 }
@@ -327,7 +331,9 @@ impl<'a> Binder<'a> {
                 }
             }
             Stmt::While { body, .. } => self.collect_locals(body, locals),
-            Stmt::Try { body, except_body, .. } => {
+            Stmt::Try {
+                body, except_body, ..
+            } => {
                 self.collect_locals(body, locals);
                 self.collect_locals(except_body, locals);
             }
@@ -343,15 +349,13 @@ impl<'a> Binder<'a> {
         {
             return;
         }
-        let id = self.symbols.add(&ident.name, SymbolKind::LocalVar, false, ident.span, None);
+        let id = self
+            .symbols
+            .add(&ident.name, SymbolKind::LocalVar, false, ident.span, None);
         locals.insert(key.into_owned(), id);
     }
 
-    fn resolve_name(
-        &self,
-        name: &str,
-        locals: &HashMap<String, SymbolId>,
-    ) -> Option<NameBinding> {
+    fn resolve_name(&self, name: &str, locals: &HashMap<String, SymbolId>) -> Option<NameBinding> {
         let key = lower_name_cow(name);
         if let Some(&symbol) = locals.get(key.as_ref()) {
             let kind = self.symbols.get(symbol).kind;
@@ -370,10 +374,16 @@ impl<'a> Binder<'a> {
             return Some(NameBinding::This);
         }
         if let Some(function) = self.registry.find_global_function(name) {
-            return Some(NameBinding::GlobalFunction(function.id, function.name.clone()));
+            return Some(NameBinding::GlobalFunction(
+                function.id,
+                function.name.clone(),
+            ));
         }
         if let Some(property) = self.registry.find_global_property(name) {
-            return Some(NameBinding::GlobalProperty(property.id, property.name.clone()));
+            return Some(NameBinding::GlobalProperty(
+                property.id,
+                property.name.clone(),
+            ));
         }
         None
     }
@@ -460,10 +470,22 @@ impl<'a> Binder<'a> {
 
     fn bind_expr_inner(&mut self, expr: &Expr, locals: &HashMap<String, SymbolId>) -> HirExpr {
         match expr {
-            Expr::Number { raw, span } => HirExpr::Number { raw: raw.clone(), span: *span },
-            Expr::String { raw, span } => HirExpr::String { raw: raw.clone(), span: *span },
-            Expr::Date { raw, span } => HirExpr::Date { raw: raw.clone(), span: *span },
-            Expr::Bool { value, span } => HirExpr::Bool { value: *value, span: *span },
+            Expr::Number { raw, span } => HirExpr::Number {
+                raw: raw.clone(),
+                span: *span,
+            },
+            Expr::String { raw, span } => HirExpr::String {
+                raw: raw.clone(),
+                span: *span,
+            },
+            Expr::Date { raw, span } => HirExpr::Date {
+                raw: raw.clone(),
+                span: *span,
+            },
+            Expr::Bool { value, span } => HirExpr::Bool {
+                value: *value,
+                span: *span,
+            },
             Expr::Undefined { span } => HirExpr::Undefined { span: *span },
             Expr::Null { span } => HirExpr::Null { span: *span },
             Expr::Omitted { span } => HirExpr::Omitted { span: *span },
@@ -471,7 +493,9 @@ impl<'a> Binder<'a> {
             Expr::Member { object, name, span } => {
                 if let Expr::Ident(ident) = object.as_ref() {
                     if let Some(module) = self.resolve_import_module(ident, locals) {
-                        if let Some(export) = self.find_export_of_kind(module, &name.name, ExportKind::Var) {
+                        if let Some(export) =
+                            self.find_export_of_kind(module, &name.name, ExportKind::Var)
+                        {
                             return HirExpr::ImportedVar {
                                 module,
                                 export: export.id,
@@ -479,7 +503,9 @@ impl<'a> Binder<'a> {
                                 span: *span,
                             };
                         }
-                        if let Some(export) = self.find_export_of_kind(module, &name.name, ExportKind::Method) {
+                        if let Some(export) =
+                            self.find_export_of_kind(module, &name.name, ExportKind::Method)
+                        {
                             return HirExpr::ImportedMethodRef {
                                 module,
                                 export: export.id,
@@ -500,7 +526,11 @@ impl<'a> Binder<'a> {
                     span: *span,
                 }
             }
-            Expr::Index { object, index, span } => HirExpr::Index {
+            Expr::Index {
+                object,
+                index,
+                span,
+            } => HirExpr::Index {
                 object: Box::new(self.bind_expr(object, locals)),
                 index: Box::new(self.bind_expr(index, locals)),
                 span: *span,
@@ -512,7 +542,12 @@ impl<'a> Binder<'a> {
                 args,
                 span,
             } => self.bind_new(type_expr, args, *span, *parenthesized_type, locals),
-            Expr::Ternary { condition, when_true, when_false, span } => HirExpr::Ternary {
+            Expr::Ternary {
+                condition,
+                when_true,
+                when_false,
+                span,
+            } => HirExpr::Ternary {
                 condition: Box::new(self.bind_expr(condition, locals)),
                 when_true: Box::new(self.bind_expr(when_true, locals)),
                 when_false: Box::new(self.bind_expr(when_false, locals)),
@@ -523,7 +558,12 @@ impl<'a> Binder<'a> {
                 operand: Box::new(self.bind_expr(operand, locals)),
                 span: *span,
             },
-            Expr::Binary { op, left, right, span } => HirExpr::Binary {
+            Expr::Binary {
+                op,
+                left,
+                right,
+                span,
+            } => HirExpr::Binary {
                 op: *op,
                 left: Box::new(self.bind_expr(left, locals)),
                 right: Box::new(self.bind_expr(right, locals)),
@@ -603,7 +643,10 @@ impl<'a> Binder<'a> {
                             name: name.name.clone(),
                         });
                         params = Some(export_params);
-                    } else if self.find_export_of_kind(module, &name.name, ExportKind::Var).is_some() {
+                    } else if self
+                        .find_export_of_kind(module, &name.name, ExportKind::Var)
+                        .is_some()
+                    {
                         self.diag(
                             name.span,
                             "sem.not_callable",
@@ -620,7 +663,10 @@ impl<'a> Binder<'a> {
                 if let Some(&symbol) = self.module_methods.get(key.as_ref()) {
                     let method_params = self.symbols.get(symbol).params.clone().unwrap_or_default();
                     self.check_arity(span, &ident.name, &method_params, args.len());
-                    target = Some(HirCallTarget::Method { symbol, name: ident.name.clone() });
+                    target = Some(HirCallTarget::Method {
+                        symbol,
+                        name: ident.name.clone(),
+                    });
                     params = Some(method_params);
                 } else {
                     let binding = self.resolve_name(&ident.name, locals);
@@ -630,7 +676,9 @@ impl<'a> Binder<'a> {
                             "sem.not_callable",
                             format!("'{}' не является вызываемой функцией", ident.name),
                         );
-                        target = Some(HirCallTarget::Dynamic(Box::new(self.bind_ident(ident, locals))));
+                        target = Some(HirCallTarget::Dynamic(Box::new(
+                            self.bind_ident(ident, locals),
+                        )));
                     } else if let Some(function) = self.registry.find_global_function(&ident.name) {
                         let function_id = function.id;
                         let function_name = function.name.clone();
@@ -646,14 +694,15 @@ impl<'a> Binder<'a> {
                     }
                 }
             } else {
-                target = Some(HirCallTarget::Dynamic(Box::new(self.bind_expr(callee, locals))));
+                target = Some(HirCallTarget::Dynamic(Box::new(
+                    self.bind_expr(callee, locals),
+                )));
             }
         }
 
         let target = target.expect("call target resolved");
         let dynamic = matches!(target, HirCallTarget::Dynamic(_));
-        let (bound_args, arg_modes) =
-            self.bind_call_args(args, params.as_deref(), dynamic, locals);
+        let (bound_args, arg_modes) = self.bind_call_args(args, params.as_deref(), dynamic, locals);
         HirExpr::Call {
             target,
             args: bound_args,
@@ -732,7 +781,9 @@ impl<'a> Binder<'a> {
         if let Expr::Member { object, name, span } = expr {
             if let Expr::Ident(ident) = object.as_ref() {
                 if let Some(module) = self.resolve_import_module(ident, locals) {
-                    if let Some(export) = self.find_export_of_kind(module, &name.name, ExportKind::Method) {
+                    if let Some(export) =
+                        self.find_export_of_kind(module, &name.name, ExportKind::Method)
+                    {
                         return HirExpr::ImportedMethodRef {
                             module,
                             export: export.id,
@@ -820,7 +871,9 @@ impl<'a> Binder<'a> {
         let bound = self.bind_expr(expr, locals);
         match (&bound, expr) {
             (HirExpr::Undefined { .. }, _) => bound,
-            (HirExpr::Var { .. }, _) | (HirExpr::Member { .. }, _) | (HirExpr::Index { .. }, _) => bound,
+            (HirExpr::Var { .. }, _) | (HirExpr::Member { .. }, _) | (HirExpr::Index { .. }, _) => {
+                bound
+            }
             _ => {
                 self.diag(
                     expr.span(),
@@ -856,11 +909,7 @@ impl<'a> Binder<'a> {
         result
     }
 
-    fn bind_stmt(
-        &mut self,
-        stmt: &Stmt,
-        locals: &HashMap<String, SymbolId>,
-    ) -> Option<HirStmt> {
+    fn bind_stmt(&mut self, stmt: &Stmt, locals: &HashMap<String, SymbolId>) -> Option<HirStmt> {
         match stmt {
             Stmt::Var(decl) => {
                 let mut symbols = Vec::new();
@@ -872,9 +921,16 @@ impl<'a> Binder<'a> {
                         symbols.push(symbol);
                     }
                 }
-                Some(HirStmt::VarDecl { symbols, span: decl.span })
+                Some(HirStmt::VarDecl {
+                    symbols,
+                    span: decl.span,
+                })
             }
-            Stmt::Assign { target, value, span } => Some(HirStmt::Assign {
+            Stmt::Assign {
+                target,
+                value,
+                span,
+            } => Some(HirStmt::Assign {
                 target: self.bind_lvalue(target, locals),
                 value: self.bind_expr(value, locals),
                 span: *span,
@@ -897,17 +953,29 @@ impl<'a> Binder<'a> {
                 code: self.bind_expr(code, locals),
                 span: *span,
             }),
-            Stmt::AddHandler { event, handler, span } => Some(HirStmt::AddHandler {
+            Stmt::AddHandler {
+                event,
+                handler,
+                span,
+            } => Some(HirStmt::AddHandler {
                 event: self.bind_expr(event, locals),
                 handler: self.bind_handler(handler, locals),
                 span: *span,
             }),
-            Stmt::RemoveHandler { event, handler, span } => Some(HirStmt::RemoveHandler {
+            Stmt::RemoveHandler {
+                event,
+                handler,
+                span,
+            } => Some(HirStmt::RemoveHandler {
                 event: self.bind_expr(event, locals),
                 handler: self.bind_handler(handler, locals),
                 span: *span,
             }),
-            Stmt::If { branches, else_branch, span } => {
+            Stmt::If {
+                branches,
+                else_branch,
+                span,
+            } => {
                 let bound_branches = branches
                     .iter()
                     .map(|(condition, body)| {
@@ -926,12 +994,22 @@ impl<'a> Binder<'a> {
                     span: *span,
                 })
             }
-            Stmt::While { condition, body, span } => Some(HirStmt::While {
+            Stmt::While {
+                condition,
+                body,
+                span,
+            } => Some(HirStmt::While {
                 condition: self.bind_expr(condition, locals),
                 body: self.bind_statements(body, locals),
                 span: *span,
             }),
-            Stmt::For { counter, from, to, body, span } => {
+            Stmt::For {
+                counter,
+                from,
+                to,
+                body,
+                span,
+            } => {
                 let counter = match counter {
                     Expr::Ident(_) => self.bind_lvalue(counter, locals),
                     _ => {
@@ -951,7 +1029,12 @@ impl<'a> Binder<'a> {
                     span: *span,
                 })
             }
-            Stmt::ForEach { var, collection, body, span } => {
+            Stmt::ForEach {
+                var,
+                collection,
+                body,
+                span,
+            } => {
                 let var_expr = Expr::Ident(var.clone());
                 Some(HirStmt::ForEach {
                     var: self.bind_lvalue(&var_expr, locals),
@@ -960,7 +1043,11 @@ impl<'a> Binder<'a> {
                     span: *span,
                 })
             }
-            Stmt::Try { body, except_body, span } => Some(HirStmt::Try {
+            Stmt::Try {
+                body,
+                except_body,
+                span,
+            } => Some(HirStmt::Try {
                 body: self.bind_statements(body, locals),
                 except_body: self.bind_statements(except_body, locals),
                 span: *span,
@@ -978,6 +1065,11 @@ impl<'a> Binder<'a> {
 }
 
 fn is_assignable_argument(raw: &Expr, bound: &HirExpr) -> bool {
-    matches!(raw, Expr::Ident(_) | Expr::Member { .. } | Expr::Index { .. })
-        && matches!(bound, HirExpr::Var { .. } | HirExpr::Member { .. } | HirExpr::Index { .. })
+    matches!(
+        raw,
+        Expr::Ident(_) | Expr::Member { .. } | Expr::Index { .. }
+    ) && matches!(
+        bound,
+        HirExpr::Var { .. } | HirExpr::Member { .. } | HirExpr::Index { .. }
+    )
 }

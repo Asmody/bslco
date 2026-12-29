@@ -279,8 +279,7 @@ fn stream_view_binary_and_text_objects_survive_gc_stress() {
 "#;
     let dir = temp_dir("stream_gc_stress");
     let path = write_script(&dir, "main.os", script);
-    let report =
-        run_test_file_with_gc_stress(&path).expect("run stream gc-stress script");
+    let report = run_test_file_with_gc_stress(&path).expect("run stream gc-stress script");
     assert_eq!(report.total_tests, 1, "report: {report:?}");
     assert_eq!(report.failed_tests, 0, "report: {report:?}");
     assert!(report.ok(), "report: {report:?}");

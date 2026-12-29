@@ -170,7 +170,11 @@ impl Drop for CurrentDirRestore {
     }
 }
 
-fn run_test_file_inner(path: &Path, gc_stress: bool, cwd: Option<&Path>) -> Result<TestReport, RunError> {
+fn run_test_file_inner(
+    path: &Path,
+    gc_stress: bool,
+    cwd: Option<&Path>,
+) -> Result<TestReport, RunError> {
     let _cwd_guard_lock = RUN_TEST_CWD_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -239,8 +243,8 @@ fn run_test_file_inner(path: &Path, gc_stress: bool, cwd: Option<&Path>) -> Resu
         }
     }
 
-    let names = extract_test_names(&vm.runtime().heap, names_value)
-        .map_err(RunError::InvalidTestList)?;
+    let names =
+        extract_test_names(&vm.runtime().heap, names_value).map_err(RunError::InvalidTestList)?;
 
     let total_tests = names.len();
     let mut failed_tests = 0usize;

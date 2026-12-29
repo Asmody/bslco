@@ -61,5 +61,8 @@ fn token_spans_slice_the_original_source() {
 fn unknown_character_reports_diagnostic() {
     let text = SourceText::new(SourceId(0), "t.os", "А = #;");
     let out = lex(&text);
-    assert!(out.diagnostics.iter().any(|d| d.severity == Severity::Error && d.code == "lex.unexpected_char"));
+    assert!(out
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == Severity::Error && d.code == "lex.unexpected_char"));
 }

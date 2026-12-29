@@ -8,7 +8,10 @@ pub struct AirValidationError {
 
 impl AirValidationError {
     fn new(code: &'static str, message: impl Into<String>) -> Self {
-        Self { code, message: message.into() }
+        Self {
+            code,
+            message: message.into(),
+        }
     }
 }
 
@@ -19,21 +22,33 @@ impl AirModule {
             if function.id as usize != index {
                 errors.push(AirValidationError::new(
                     "air.bad_function_id",
-                    format!("Function {} has id {} at index {}", function.name, function.id, index),
+                    format!(
+                        "Function {} has id {} at index {}",
+                        function.name, function.id, index
+                    ),
                 ));
             }
             if function.blocks.is_empty() {
-                errors.push(AirValidationError::new("air.bad_entry", format!("Function {} has no blocks", function.name)));
+                errors.push(AirValidationError::new(
+                    "air.bad_entry",
+                    format!("Function {} has no blocks", function.name),
+                ));
                 continue;
             }
             if function.entry as usize >= function.blocks.len() {
-                errors.push(AirValidationError::new("air.bad_entry", format!("Bad entry block in {}", function.name)));
+                errors.push(AirValidationError::new(
+                    "air.bad_entry",
+                    format!("Bad entry block in {}", function.name),
+                ));
             }
             for (slot_index, param) in function.params.iter().enumerate() {
                 if param.slot as usize >= function.slots.len() {
                     errors.push(AirValidationError::new(
                         "air.bad_param",
-                        format!("Param {} of {} references missing slot {}", slot_index, function.name, param.slot),
+                        format!(
+                            "Param {} of {} references missing slot {}",
+                            slot_index, function.name, param.slot
+                        ),
                     ));
                 }
                 if let Some(thunk) = param.default_thunk {
@@ -52,7 +67,10 @@ impl AirModule {
                 if block.id as usize != block_index {
                     errors.push(AirValidationError::new(
                         "air.bad_block_id",
-                        format!("Block {} has id {} in {}", block_index, block.id, function.name),
+                        format!(
+                            "Block {} has id {} in {}",
+                            block_index, block.id, function.name
+                        ),
                     ));
                 }
                 let mut seen_catch = false;
@@ -61,7 +79,10 @@ impl AirModule {
                         if target as usize >= function.blocks.len() {
                             errors.push(AirValidationError::new(
                                 "air.bad_block",
-                                format!("Unwind target {} out of range in {}", target, function.name),
+                                format!(
+                                    "Unwind target {} out of range in {}",
+                                    target, function.name
+                                ),
                             ));
                         } else if !function.blocks[target as usize].handler {
                             errors.push(AirValidationError::new(
@@ -89,7 +110,11 @@ impl AirModule {
                 }
                 match &block.terminator {
                     AirTerminator::Jump(target) => check_block(*target, function, &mut errors),
-                    AirTerminator::Branch { condition, then_block, else_block } => {
+                    AirTerminator::Branch {
+                        condition,
+                        then_block,
+                        else_block,
+                    } => {
                         check_value(*condition, function, &mut errors);
                         check_block(*then_block, function, &mut errors);
                         check_block(*else_block, function, &mut errors);
@@ -99,7 +124,11 @@ impl AirModule {
                             check_value(*value, function, &mut errors);
                         }
                     }
-                    AirTerminator::Raise { value, unwind, span: _ } => {
+                    AirTerminator::Raise {
+                        value,
+                        unwind,
+                        span: _,
+                    } => {
                         if let Some(value) = value {
                             check_value(*value, function, &mut errors);
                         }
@@ -121,7 +150,11 @@ impl AirModule {
                 }
             }
         }
-        if errors.is_empty() { Ok(()) } else { Err(errors) }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
     }
 }
 
@@ -143,7 +176,12 @@ fn check_value(value: ValueId, function: &AirFunction, errors: &mut Vec<AirValid
     }
 }
 
-fn check_slot(slot: &SlotRef, module: &AirModule, function: &AirFunction, errors: &mut Vec<AirValidationError>) {
+fn check_slot(
+    slot: &SlotRef,
+    module: &AirModule,
+    function: &AirFunction,
+    errors: &mut Vec<AirValidationError>,
+) {
     let ok = match slot {
         SlotRef::Local(id) => (*id as usize) < function.slots.len(),
         SlotRef::Global(id) => (*id as usize) < module.globals.len(),
@@ -156,7 +194,12 @@ fn check_slot(slot: &SlotRef, module: &AirModule, function: &AirFunction, errors
     }
 }
 
-fn validate_instr(instr: &AirInstr, module: &AirModule, function: &AirFunction, errors: &mut Vec<AirValidationError>) {
+fn validate_instr(
+    instr: &AirInstr,
+    module: &AirModule,
+    function: &AirFunction,
+    errors: &mut Vec<AirValidationError>,
+) {
     let mut check_dest = |dest: ValueId| check_value(dest, function, errors);
     match instr {
         AirInstr::Const { dest, .. }
@@ -184,7 +227,11 @@ fn validate_instr(instr: &AirInstr, module: &AirModule, function: &AirFunction, 
             check_dest(*dest);
             check_value(*object, function, errors);
         }
-        AirInstr::RefMakeIndex { dest, object, index } => {
+        AirInstr::RefMakeIndex {
+            dest,
+            object,
+            index,
+        } => {
             check_dest(*dest);
             check_value(*object, function, errors);
             check_value(*index, function, errors);
@@ -205,7 +252,9 @@ fn validate_instr(instr: &AirInstr, module: &AirModule, function: &AirFunction, 
             check_dest(*dest);
             check_value(*operand, function, errors);
         }
-        AirInstr::Binary { dest, left, right, .. } => {
+        AirInstr::Binary {
+            dest, left, right, ..
+        } => {
             check_dest(*dest);
             check_value(*left, function, errors);
             check_value(*right, function, errors);
@@ -218,25 +267,47 @@ fn validate_instr(instr: &AirInstr, module: &AirModule, function: &AirFunction, 
             check_value(*object, function, errors);
             check_value(*value, function, errors);
         }
-        AirInstr::IndexGet { dest, object, index } => {
+        AirInstr::IndexGet {
+            dest,
+            object,
+            index,
+        } => {
             check_dest(*dest);
             check_value(*object, function, errors);
             check_value(*index, function, errors);
         }
-        AirInstr::IndexSet { object, index, value } => {
+        AirInstr::IndexSet {
+            object,
+            index,
+            value,
+        } => {
             check_value(*object, function, errors);
             check_value(*index, function, errors);
             check_value(*value, function, errors);
         }
         AirInstr::Call { dest, target, args } => {
-            if let Some(dest) = dest { check_dest(*dest); }
-            if let AirCallTarget::Dynamic(callee) = target { check_value(*callee, function, errors); }
-            for arg in args { check_value(*arg, function, errors); }
+            if let Some(dest) = dest {
+                check_dest(*dest);
+            }
+            if let AirCallTarget::Dynamic(callee) = target {
+                check_value(*callee, function, errors);
+            }
+            for arg in args {
+                check_value(*arg, function, errors);
+            }
         }
-        AirInstr::New { dest, type_ref, args } => {
+        AirInstr::New {
+            dest,
+            type_ref,
+            args,
+        } => {
             check_dest(*dest);
-            if let AirNewType::Dynamic(value) = type_ref { check_value(*value, function, errors); }
-            for arg in args { check_value(*arg, function, errors); }
+            if let AirNewType::Dynamic(value) = type_ref {
+                check_value(*value, function, errors);
+            }
+            for arg in args {
+                check_value(*arg, function, errors);
+            }
         }
         AirInstr::Execute { code } => check_value(*code, function, errors),
         AirInstr::AddHandler { event, handler } | AirInstr::RemoveHandler { event, handler } => {
@@ -247,7 +318,11 @@ fn validate_instr(instr: &AirInstr, module: &AirModule, function: &AirFunction, 
             check_dest(*dest);
             check_value(*collection, function, errors);
         }
-        AirInstr::IteratorNext { value_dest, done_dest, iterator } => {
+        AirInstr::IteratorNext {
+            value_dest,
+            done_dest,
+            iterator,
+        } => {
             check_dest(*value_dest);
             check_dest(*done_dest);
             check_value(*iterator, function, errors);

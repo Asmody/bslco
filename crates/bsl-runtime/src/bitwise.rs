@@ -13,7 +13,9 @@ pub(crate) fn call_builtin(
         "побитовоеи" => binary(&rt.heap, args, name, |left, right| left & right),
         "побитовоеине" => binary(&rt.heap, args, name, |left, right| left & !right),
         "побитовоеили" => binary(&rt.heap, args, name, |left, right| left | right),
-        "побитовоеисключительноеили" => binary(&rt.heap, args, name, |left, right| left ^ right),
+        "побитовоеисключительноеили" => {
+            binary(&rt.heap, args, name, |left, right| left ^ right)
+        }
         "побитовыйсдвигвлево" => shift(&rt.heap, args, name, true),
         "побитовыйсдвигвправо" => shift(&rt.heap, args, name, false),
         "установитьбит" => set_bit(rt, args, name),
@@ -70,12 +72,7 @@ fn binary(
     Ok(Value::int(operation(left, right) as i64))
 }
 
-fn shift(
-    heap: &Heap,
-    args: &[Value],
-    name: &str,
-    left_shift: bool,
-) -> Result<Value, RuntimeError> {
+fn shift(heap: &Heap, args: &[Value], name: &str, left_shift: bool) -> Result<Value, RuntimeError> {
     expect_args(name, args, 2)?;
     let number = int_arg(heap, args[0], "число")? as u32;
     let shift = int_arg(heap, args[1], "смещение")?;
@@ -98,11 +95,7 @@ fn set_bit(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, Runtim
     let bit = bit_arg(&rt.heap, args[1], "номер бита")?;
     let value = ops::to_bool(&rt.heap, args[2])?;
     let mask = 1u32 << bit;
-    let result = if value {
-        number | mask
-    } else {
-        number & !mask
-    };
+    let result = if value { number | mask } else { number & !mask };
     Ok(Value::int(result as i64))
 }
 

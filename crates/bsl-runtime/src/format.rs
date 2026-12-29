@@ -331,10 +331,7 @@ fn format_number(value: &Decimal, format: &str) -> Result<String, RuntimeError> 
                 rounded_int.len() > capacity
             };
             if overflow {
-                (
-                    "9".repeat(capacity),
-                    "9".repeat(effective_fraction),
-                )
+                ("9".repeat(capacity), "9".repeat(effective_fraction))
             } else if capacity == 0 {
                 (String::new(), rounded_frac)
             } else if leading_zeros {
@@ -376,8 +373,7 @@ fn format_number(value: &Decimal, format: &str) -> Result<String, RuntimeError> 
     let mut integer_text = int_out;
     if let Some((first, repeat)) = grouping {
         if !integer_text.is_empty() {
-            integer_text =
-                insert_group_separators(&integer_text, first, repeat, &group_separator);
+            integer_text = insert_group_separators(&integer_text, first, repeat, &group_separator);
         }
     }
 
@@ -509,12 +505,7 @@ fn parse_grouping(raw: &str) -> Option<(usize, usize)> {
     Some((first, repeat))
 }
 
-fn insert_group_separators(
-    digits: &str,
-    first: usize,
-    repeat: usize,
-    separator: &str,
-) -> String {
+fn insert_group_separators(digits: &str, first: usize, repeat: usize, separator: &str) -> String {
     let length = digits.len();
     if length == 0 || first == 0 {
         return digits.to_string();
@@ -618,9 +609,7 @@ fn long_date(parts: &DateParts, locale: Locale) -> String {
     match locale {
         Locale::RuRu => format!(
             "{} {} {:04} г.",
-            parts.day,
-            RU_MONTHS_GENITIVE[month_index],
-            parts.year
+            parts.day, RU_MONTHS_GENITIVE[month_index], parts.year
         ),
         Locale::EnUs => format!(
             "{} {}, {:04}",

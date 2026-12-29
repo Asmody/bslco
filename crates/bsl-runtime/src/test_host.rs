@@ -7,12 +7,10 @@ use std::rc::Rc;
 
 use crate::filesystem::temp_file_name;
 use crate::ops::{
-    canonical_type_name_ref, names_equal_ci, to_bool, type_name, type_name_cow,
-    value_to_string, values_equal,
+    canonical_type_name_ref, names_equal_ci, to_bool, type_name, type_name_cow, value_to_string,
+    values_equal,
 };
-use crate::{
-    decode_utf16, Decimal, Heap, HeapObject, HostObject, RuntimeError, Value, ValueTag,
-};
+use crate::{decode_utf16, Decimal, Heap, HeapObject, HostObject, RuntimeError, Value, ValueTag};
 
 /// Callback used by [`UnitTestHost`] to implement `ПроверитьКодСОшибкой`.
 ///
@@ -190,9 +188,7 @@ impl HostObject for UnitTestHost {
                 self.bump_checks();
                 if !found {
                     let comment = match args.get(2).copied() {
-                        Some(argument) => {
-                            value_to_string(heap, argument).unwrap_or_default()
-                        }
+                        Some(argument) => value_to_string(heap, argument).unwrap_or_default(),
                         None => String::new(),
                     };
                     let label = if comment.is_empty() {
@@ -263,7 +259,9 @@ impl HostObject for UnitTestHost {
                         true => match lower.as_str() {
                             "проверитьбольше" => "Проверка больше",
                             "проверитьменьше" => "Проверка меньше",
-                            "проверитьбольшеилиравно" => "Проверка больше или равно",
+                            "проверитьбольшеилиравно" => {
+                                "Проверка больше или равно"
+                            }
                             _ => "Проверка меньше или равно",
                         },
                         false => comment.as_str(),
@@ -794,9 +792,7 @@ pub fn extract_test_names(heap: &Heap, value: Value) -> Result<Vec<String>, Stri
                 type_name(heap, value)
             ))
         }
-        Err(error) => {
-            return Err(format!("Не удалось прочитать список тестов: {error}"))
-        }
+        Err(error) => return Err(format!("Не удалось прочитать список тестов: {error}")),
     };
 
     let mut names = Vec::with_capacity(items.len());
@@ -814,11 +810,7 @@ pub fn extract_test_names(heap: &Heap, value: Value) -> Result<Vec<String>, Stri
         };
         let units = match heap.get(item_id) {
             Ok(HeapObject::String(units)) => units,
-            Ok(_) => {
-                return Err(format!(
-                    "Элемент списка тестов {index} не является строкой"
-                ))
-            }
+            Ok(_) => return Err(format!("Элемент списка тестов {index} не является строкой")),
             Err(error) => {
                 return Err(format!(
                     "Не удалось прочитать элемент списка тестов {index}: {error}"

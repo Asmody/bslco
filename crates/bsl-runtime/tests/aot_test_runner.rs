@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use bsl_abi::{
-    NativeEntry, NativeExport, Rt, Status, STATUS_BSL, STATUS_INTERNAL, STATUS_OK, Value,
+    NativeEntry, NativeExport, Rt, Status, Value, STATUS_BSL, STATUS_INTERNAL, STATUS_OK,
 };
 use bsl_runtime::aot::{
     bsl_call_builtin, bsl_member_get, bsl_rt_free, bsl_rt_internal_error, bsl_rt_new,
@@ -59,13 +59,7 @@ fn text_of(rt: *mut Rt, value: Value) -> String {
 
 fn field(rt: *mut Rt, object: Value, name: &str) -> String {
     let mut out = Value::undefined();
-    let status = bsl_member_get(
-        rt,
-        &object,
-        name.as_ptr(),
-        name.len() as u32,
-        &mut out,
-    );
+    let status = bsl_member_get(rt, &object, name.as_ptr(), name.len() as u32, &mut out);
     assert_eq!(status, STATUS_OK, "member {name}");
     text_of(rt, out)
 }
@@ -152,7 +146,8 @@ extern "C-unwind" fn list_two_tests(
         return aot.fail_internal("unit test host is not an object");
     };
     match aot.runtime.heap.get(host_id) {
-        Ok(HeapObject::Host { type_name, .. }) if type_name == "ЮнитТестирование" => {}
+        Ok(HeapObject::Host { type_name, .. }) if type_name == "ЮнитТестирование" =>
+            {}
         _ => return aot.fail_internal("unit test host was not installed"),
     }
     let first = aot.runtime.alloc_string("Тест1");
@@ -256,12 +251,7 @@ extern "C-unwind" fn test_assertion_failure(
     _argc: u32,
     _out: *mut Value,
 ) -> Status {
-    call_assertion(
-        rt,
-        Value::int(1),
-        Some("первая\r\nвторая"),
-        Value::int(2),
-    )
+    call_assertion(rt, Value::int(1), Some("первая\r\nвторая"), Value::int(2))
 }
 
 extern "C-unwind" fn test_raises_exception(
@@ -543,24 +533,26 @@ fn run_test_module_validates_rt_and_export_table_arguments() {
     let rt = new_rt(1);
     let exports = [export("ПолучитьСписокТестов", list_two_tests)];
     assert_eq!(
-        bsl_run_test_module(
-            std::ptr::null_mut(),
-            exports.as_ptr(),
-            exports.len() as u32
-        ),
+        bsl_run_test_module(std::ptr::null_mut(), exports.as_ptr(), exports.len() as u32),
         STATUS_INTERNAL
     );
     assert_eq!(bsl_rt_internal_error(std::ptr::null_mut()), None);
 
     // Null pointer with zero length is an empty export table, not a slice.
-    assert_eq!(bsl_run_test_module(rt, std::ptr::null(), 0), STATUS_INTERNAL);
+    assert_eq!(
+        bsl_run_test_module(rt, std::ptr::null(), 0),
+        STATUS_INTERNAL
+    );
     assert_eq!(
         aot(rt).internal_error(),
         Some("В таблице экспортов не найден метод 'ПолучитьСписокТестов'")
     );
 
     // Null pointer with non-zero length is rejected before slicing.
-    assert_eq!(bsl_run_test_module(rt, std::ptr::null(), 1), STATUS_INTERNAL);
+    assert_eq!(
+        bsl_run_test_module(rt, std::ptr::null(), 1),
+        STATUS_INTERNAL
+    );
     assert_eq!(
         aot(rt).internal_error(),
         Some("Нулевой указатель таблицы экспортов")
@@ -568,8 +560,7 @@ fn run_test_module_validates_rt_and_export_table_arguments() {
 
     // Misaligned pointer is rejected before slicing.
     let storage = [0u64; 8];
-    let misaligned =
-        unsafe { (storage.as_ptr() as *const u8).add(1) as *const NativeExport };
+    let misaligned = unsafe { (storage.as_ptr() as *const u8).add(1) as *const NativeExport };
     assert_eq!(bsl_run_test_module(rt, misaligned, 1), STATUS_INTERNAL);
     assert_eq!(
         aot(rt).internal_error(),
@@ -625,7 +616,8 @@ extern "C-unwind" fn list_gc_stress(
         return aot.fail_internal("unit test host is not an object");
     };
     match aot.runtime.heap.get(host_id) {
-        Ok(HeapObject::Host { type_name, .. }) if type_name == "ЮнитТестирование" => {}
+        Ok(HeapObject::Host { type_name, .. }) if type_name == "ЮнитТестирование" =>
+            {}
         _ => return aot.fail_internal("unit test host was collected"),
     }
     let name = aot.runtime.alloc_string("ТестGC");

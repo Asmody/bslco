@@ -5,12 +5,12 @@ fn s(rt: &mut Runtime, text: &str) -> Value {
 }
 
 fn new_list(rt: &mut Runtime) -> Value {
-    rt.new_object("СписокЗначений", &[]).expect("Новый СписокЗначений")
+    rt.new_object("СписокЗначений", &[])
+        .expect("Новый СписокЗначений")
 }
 
 fn add(rt: &mut Runtime, list: Value, args: &[Value]) -> Value {
-    rt.call_method(list, "Добавить", args)
-        .expect("Добавить")
+    rt.call_method(list, "Добавить", args).expect("Добавить")
 }
 
 fn count(rt: &mut Runtime, list: Value) -> i64 {
@@ -29,8 +29,7 @@ fn elem_value(rt: &mut Runtime, elem: Value) -> Value {
 }
 
 fn elem_presentation(rt: &mut Runtime, elem: Value) -> Value {
-    rt.member_get(elem, "Представление")
-        .expect("Представление")
+    rt.member_get(elem, "Представление").expect("Представление")
 }
 
 fn elem_presentation_text(rt: &mut Runtime, elem: Value) -> String {
@@ -56,7 +55,10 @@ fn assert_bsl(result: Result<Value, RuntimeError>, expected: &str) {
 fn assert_read_only(result: Result<(), RuntimeError>) {
     match result {
         Err(RuntimeError::Bsl(message)) => {
-            assert_eq!(message, "Индексированное значение доступно только для чтения")
+            assert_eq!(
+                message,
+                "Индексированное значение доступно только для чтения"
+            )
         }
         other => panic!("expected read-only Bsl error, got {other:?}"),
     }
@@ -138,20 +140,13 @@ fn scenario_03_element_properties_and_defaults() {
     add(&mut rt, list, &[Value::int(2), p2, Value::bool(true)]);
     let p3 = s(&mut rt, "Представление3");
     let pic = s(&mut rt, "картинка");
-    add(
-        &mut rt,
-        list,
-        &[Value::int(3), p3, Value::bool(true), pic],
-    );
+    add(&mut rt, list, &[Value::int(3), p3, Value::bool(true), pic]);
     add(&mut rt, list, &[Value::int(1)]);
 
     let e0 = get(&mut rt, list, 0);
     assert_eq!(elem_value(&mut rt, e0), Value::int(1));
     assert_eq!(elem_presentation_text(&mut rt, e0), "Представление");
-    assert_eq!(
-        rt.member_get(e0, "Пометка").unwrap(),
-        Value::bool(false)
-    );
+    assert_eq!(rt.member_get(e0, "Пометка").unwrap(), Value::bool(false));
     assert_eq!(rt.member_get(e0, "Картинка").unwrap(), Value::undefined());
 
     let e1 = get(&mut rt, list, 1);
@@ -163,10 +158,7 @@ fn scenario_03_element_properties_and_defaults() {
     assert_eq!(elem_value(&mut rt, e2), Value::int(3));
     assert_eq!(elem_presentation_text(&mut rt, e2), "Представление3");
     assert_eq!(rt.member_get(e2, "Пометка").unwrap(), Value::bool(true));
-    assert_eq!(
-        rt.member_get(e2, "Картинка").unwrap(),
-        pic
-    );
+    assert_eq!(rt.member_get(e2, "Картинка").unwrap(), pic);
 
     let e3 = get(&mut rt, list, 3);
     assert_eq!(elem_presentation_text(&mut rt, e3), "");
@@ -231,9 +223,7 @@ fn scenario_07_list_index_method() {
     }
     for index in 0..4i64 {
         let elem = get(&mut rt, list, index);
-        let found = rt
-            .call_method(list, "Индекс", &[elem])
-            .expect("Индекс");
+        let found = rt.call_method(list, "Индекс", &[elem]).expect("Индекс");
         assert_eq!(found, Value::int(index));
     }
     let other = new_list(&mut rt);
@@ -362,10 +352,12 @@ fn scenario_09_move_method() {
     let c1 = get(&mut rt, list, 0);
     let c2 = get(&mut rt, list, 1);
 
-    rt.call_method(list, "Сдвинуть", &[c2, Value::int(-1)]).unwrap();
+    rt.call_method(list, "Сдвинуть", &[c2, Value::int(-1)])
+        .unwrap();
     assert_order_ints(&mut rt, list, &[2, 1, 3, 4, 5]);
 
-    rt.call_method(list, "Сдвинуть", &[c1, Value::int(2)]).unwrap();
+    rt.call_method(list, "Сдвинуть", &[c1, Value::int(2)])
+        .unwrap();
     assert_order_ints(&mut rt, list, &[2, 3, 4, 1, 5]);
 
     rt.call_method(list, "Сдвинуть", &[Value::int(3), Value::int(-2)])
@@ -764,7 +756,9 @@ fn scenario_23_load_values_with_coercion() {
     assert!(values_equal(&rt.heap, values[0], Value::int(12)).unwrap());
     assert!(values_equal(&rt.heap, values[1], Value::int(99)).unwrap());
 
-    let dumped = rt.call_method(list, "ВыгрузитьЗначения", &[]).expect("ВыгрузитьЗначения");
+    let dumped = rt
+        .call_method(list, "ВыгрузитьЗначения", &[])
+        .expect("ВыгрузитьЗначения");
     let id = dumped.as_obj().expect("array object");
     match rt.heap.get(id).unwrap() {
         HeapObject::Array(items) => {
@@ -801,7 +795,10 @@ fn type_labels_qualifiers_and_xml_stub() {
     let string_qualifiers = rt
         .new_object("КвалификаторыСтроки", &[Value::int(10)])
         .unwrap();
-    assert_eq!(type_name(&rt.heap, string_qualifiers), "КвалификаторыСтроки");
+    assert_eq!(
+        type_name(&rt.heap, string_qualifiers),
+        "КвалификаторыСтроки"
+    );
     assert_eq!(text(&rt, string_qualifiers), "КвалификаторыСтроки");
     assert_eq!(
         rt.member_get(string_qualifiers, "Длина").unwrap(),
@@ -826,13 +823,19 @@ fn type_labels_qualifiers_and_xml_stub() {
         number_qualifiers
     );
     let string_qualifiers_prop = rt.member_get(description, "КвалификаторыСтроки").unwrap();
-    assert_eq!(type_name(&rt.heap, string_qualifiers_prop), "КвалификаторыСтроки");
+    assert_eq!(
+        type_name(&rt.heap, string_qualifiers_prop),
+        "КвалификаторыСтроки"
+    );
     assert_eq!(
         rt.member_get(string_qualifiers_prop, "Длина").unwrap(),
         Value::int(0)
     );
     let date_qualifiers_prop = rt.member_get(description, "КвалификаторыДаты").unwrap();
-    assert_eq!(type_name(&rt.heap, date_qualifiers_prop), "КвалификаторыДаты");
+    assert_eq!(
+        type_name(&rt.heap, date_qualifiers_prop),
+        "КвалификаторыДаты"
+    );
 
     let xml = rt.new_object("ЗаписьXML", &[]).unwrap();
     assert_eq!(type_name(&rt.heap, xml), "ЗаписьXML");

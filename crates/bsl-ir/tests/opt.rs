@@ -45,12 +45,27 @@ fn dce_removes_unused_pure_ops_but_keeps_side_effects_and_throwing_ops() {
     );
     let ops = all_ops(&module, "П");
     assert!(
-        !ops.iter().any(|i| matches!(i, AirInstr::Const { value: AirConst::Number(r), .. } if r == "42")),
+        !ops.iter()
+            .any(|i| matches!(i, AirInstr::Const { value: AirConst::Number(r), .. } if r == "42")),
         "dead literal 42 must be removed"
     );
-    assert!(ops.iter().any(|i| matches!(i, AirInstr::Const { value: AirConst::Number(r), .. } if r == "2")));
-    assert!(ops.iter().any(|i| matches!(i, AirInstr::SlotSet { slot: SlotRef::Global(_), .. })));
-    assert!(ops.iter().any(|i| matches!(i, AirInstr::Binary { op: bsl_syntax::BinaryOp::Div, .. })));
+    assert!(ops
+        .iter()
+        .any(|i| matches!(i, AirInstr::Const { value: AirConst::Number(r), .. } if r == "2")));
+    assert!(ops.iter().any(|i| matches!(
+        i,
+        AirInstr::SlotSet {
+            slot: SlotRef::Global(_),
+            ..
+        }
+    )));
+    assert!(ops.iter().any(|i| matches!(
+        i,
+        AirInstr::Binary {
+            op: bsl_syntax::BinaryOp::Div,
+            ..
+        }
+    )));
 }
 
 #[test]
@@ -72,7 +87,8 @@ fn dce_keeps_may_throw_unused_const_and_slot_get_inside_try() {
         "unused may-throw const must survive DCE: {ops:?}"
     );
     assert!(
-        ops.iter().any(|op| matches!(op.instr, AirInstr::SlotGet { .. }) && op.unwind.is_some()),
+        ops.iter()
+            .any(|op| matches!(op.instr, AirInstr::SlotGet { .. }) && op.unwind.is_some()),
         "unused may-throw slot get must survive DCE: {ops:?}"
     );
 }
@@ -92,7 +108,9 @@ fn dce_keeps_may_throw_unused_const_and_slot_get_outside_try() {
         "unused may-throw const outside try must survive DCE: {ops:?}"
     );
     assert!(
-        !ops.iter().any(|i| matches!(i, AirInstr::Const { value: AirConst::Number(raw), .. } if raw == "42")),
+        !ops.iter().any(
+            |i| matches!(i, AirInstr::Const { value: AirConst::Number(raw), .. } if raw == "42")
+        ),
         "safe dead literal must still be removed: {ops:?}"
     );
     assert!(
@@ -114,12 +132,33 @@ fn folds_bool_constants_and_collapses_constant_branches() {
     );
     let function = module.functions.iter().find(|f| f.name == "Ф").unwrap();
     let ops = all_ops(&module, "Ф");
-    assert!(!function.blocks.iter().any(|b| matches!(b.terminator, AirTerminator::Branch { .. })));
+    assert!(!function
+        .blocks
+        .iter()
+        .any(|b| matches!(b.terminator, AirTerminator::Branch { .. })));
     assert!(!ops.iter().any(|i| matches!(i, AirInstr::ToBool { .. })));
-    assert!(!ops.iter().any(|i| matches!(i, AirInstr::Unary { op: UnaryOp::Not, .. })));
-    assert!(ops.iter().any(|i| matches!(i, AirInstr::Const { value: AirConst::Bool(true), .. })));
-    assert!(function.blocks.len() < 4, "else branch/merge should be collapsed or unreachable-removed");
-    assert!(function.blocks.iter().any(|b| matches!(b.terminator, AirTerminator::Return { value: Some(_) })));
+    assert!(!ops.iter().any(|i| matches!(
+        i,
+        AirInstr::Unary {
+            op: UnaryOp::Not,
+            ..
+        }
+    )));
+    assert!(ops.iter().any(|i| matches!(
+        i,
+        AirInstr::Const {
+            value: AirConst::Bool(true),
+            ..
+        }
+    )));
+    assert!(
+        function.blocks.len() < 4,
+        "else branch/merge should be collapsed or unreachable-removed"
+    );
+    assert!(function
+        .blocks
+        .iter()
+        .any(|b| matches!(b.terminator, AirTerminator::Return { value: Some(_) })));
 }
 
 #[test]
@@ -127,12 +166,18 @@ fn folds_ternary_with_constant_condition_and_drops_unreachable_branch() {
     let module = optimize("Функция Ф()\n Возврат ?(Истина, 1, 2);\n КонецФункции");
     let function = module.functions.iter().find(|f| f.name == "Ф").unwrap();
     let ops = all_ops(&module, "Ф");
-    assert!(!function.blocks.iter().any(|b| matches!(b.terminator, AirTerminator::Branch { .. })));
+    assert!(!function
+        .blocks
+        .iter()
+        .any(|b| matches!(b.terminator, AirTerminator::Branch { .. })));
     assert!(
-        !ops.iter().any(|i| matches!(i, AirInstr::Const { value: AirConst::Number(r), .. } if r == "2")),
+        !ops.iter()
+            .any(|i| matches!(i, AirInstr::Const { value: AirConst::Number(r), .. } if r == "2")),
         "unreachable else branch constants must be removed with the block"
     );
-    assert!(ops.iter().any(|i| matches!(i, AirInstr::Const { value: AirConst::Number(r), .. } if r == "1")));
+    assert!(ops
+        .iter()
+        .any(|i| matches!(i, AirInstr::Const { value: AirConst::Number(r), .. } if r == "1")));
 }
 
 #[test]
@@ -140,7 +185,13 @@ fn folds_simple_string_literal_concatenation() {
     let module = optimize("Функция Ф()\n Возврат \"abc\" + \"x\" + \"def\";\n КонецФункции");
     let ops = all_ops(&module, "Ф");
     assert!(
-        !ops.iter().any(|i| matches!(i, AirInstr::Binary { op: bsl_syntax::BinaryOp::Add, .. })),
+        !ops.iter().any(|i| matches!(
+            i,
+            AirInstr::Binary {
+                op: bsl_syntax::BinaryOp::Add,
+                ..
+            }
+        )),
         "constant string additions must be folded: {ops:?}"
     );
     assert!(

@@ -153,8 +153,8 @@ fn request_rejects_injection_in_url_method_and_headers_before_network() {
     }
 
     for url in ["http://127.0.0.1:1/pa\nth", "http://127.0.0.1:1/pa th"] {
-        let error = request(url, "GET", &[], None, timeout)
-            .expect_err("invalid URL path must fail");
+        let error =
+            request(url, "GET", &[], None, timeout).expect_err("invalid URL path must fail");
         assert!(
             !error.to_string().contains("подключ"),
             "invalid URL {url:?} must fail validation: {error}"
@@ -170,10 +170,7 @@ fn request_rejects_invalid_credentials_and_custom_method() {
     let address = s(&mut rt, "http://127.0.0.1:1");
     let bad_user = s(&mut rt, "user\r\nX-Injected: yes");
     let connection = rt
-        .new_object(
-            "HTTPСоединение",
-            &[address, Value::omitted(), bad_user],
-        )
+        .new_object("HTTPСоединение", &[address, Value::omitted(), bad_user])
         .expect("connection with bad user");
     let path = s(&mut rt, "/");
     let request_object = rt
@@ -346,17 +343,15 @@ fn http_valid_chunked_and_content_length_responses_work() {
 
 #[test]
 fn http_rejects_oversized_response_metadata() {
-    let huge_content_length =
-        b"HTTP/1.1 200 OK\r\nContent-Length: 999999999999\r\n\r\n".to_vec();
+    let huge_content_length = b"HTTP/1.1 200 OK\r\nContent-Length: 999999999999\r\n\r\n".to_vec();
     let (server, _captured) = OneShotServer::start(huge_content_length);
     assert!(
         request(&server.url(), "GET", &[], None, None).is_err(),
         "oversized Content-Length must fail"
     );
 
-    let (server, _captured) = OneShotServer::start(
-        b"HTTP/1.1 200 OK\r\nContent-Length: abc\r\n\r\n".to_vec(),
-    );
+    let (server, _captured) =
+        OneShotServer::start(b"HTTP/1.1 200 OK\r\nContent-Length: abc\r\n\r\n".to_vec());
     assert!(
         request(&server.url(), "GET", &[], None, None).is_err(),
         "invalid Content-Length must fail"
@@ -399,7 +394,9 @@ struct SequenceServer {
 impl SequenceServer {
     fn start(responses: Vec<Vec<u8>>) -> (Self, Arc<Mutex<Vec<Vec<u8>>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind sequence server");
-        listener.set_nonblocking(true).expect("nonblocking listener");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
         let addr = listener.local_addr().expect("local addr");
         let captured = Arc::new(Mutex::new(Vec::new()));
         let captured_thread = Arc::clone(&captured);
@@ -518,9 +515,8 @@ fn http_headers_accept_latin1_and_reject_duplicate_content_length() {
     .expect_err("mismatched request Content-Length must fail before connect");
     assert!(error.to_string().contains("не совпадает"));
 
-    let (server, captured) = OneShotServer::start(
-        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec(),
-    );
+    let (server, captured) =
+        OneShotServer::start(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
     let matching = [("Content-Length".to_string(), "0".to_string())];
     let response = request(
         &server.url(),
@@ -543,26 +539,21 @@ fn http_headers_accept_latin1_and_reject_duplicate_content_length() {
 #[test]
 fn http_connection_follows_redirects_unless_disabled() {
     let (server, captured) = SequenceServer::start(vec![
-        b"HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        b"HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_vec(),
         b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec(),
     ]);
     let mut rt = Runtime::new();
     rt.install_standard_globals();
     let url = s(&mut rt, &server.url());
-    let connection = rt
-        .new_object("HTTPСоединение", &[url])
-        .expect("connection");
+    let connection = rt.new_object("HTTPСоединение", &[url]).expect("connection");
     let path = s(&mut rt, "/start");
-    let request_object = rt
-        .new_object("HTTPЗапрос", &[path])
-        .expect("request");
+    let request_object = rt.new_object("HTTPЗапрос", &[path]).expect("request");
     let response = rt
         .call_method(connection, "Получить", &[request_object])
         .expect("redirected response");
     assert_eq!(
-        rt.member_get(response, "КодСостояния")
-            .unwrap()
-            .as_int(),
+        rt.member_get(response, "КодСостояния").unwrap().as_int(),
         Some(200)
     );
     let captured = captured.lock().unwrap();
@@ -575,9 +566,7 @@ fn http_connection_follows_redirects_unless_disabled() {
             .to_vec(),
     );
     let url = s(&mut rt, &server.url());
-    let connection = rt
-        .new_object("HTTPСоединение", &[url])
-        .expect("connection");
+    let connection = rt.new_object("HTTPСоединение", &[url]).expect("connection");
     rt.member_set(
         connection,
         "РазрешитьАвтоматическоеПеренаправление",
@@ -585,16 +574,12 @@ fn http_connection_follows_redirects_unless_disabled() {
     )
     .expect("disable redirects");
     let path = s(&mut rt, "/start");
-    let request_object = rt
-        .new_object("HTTPЗапрос", &[path])
-        .expect("request");
+    let request_object = rt.new_object("HTTPЗапрос", &[path]).expect("request");
     let response = rt
         .call_method(connection, "Получить", &[request_object])
         .expect("non-redirected response");
     assert_eq!(
-        rt.member_get(response, "КодСостояния")
-            .unwrap()
-            .as_int(),
+        rt.member_get(response, "КодСостояния").unwrap().as_int(),
         Some(307)
     );
     let headers = rt.member_get(response, "Заголовки").unwrap();

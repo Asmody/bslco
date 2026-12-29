@@ -195,7 +195,10 @@ fn formats_grouping_sequences_and_separators() {
         ("ЧГ=12,0,3; L=en_US", "123456,789123456789.12"),
         ("ЧГ=12,4;ЧРГ='.'; L=en_US", "12.3456.789123456789.12"),
         ("ЧГ=12,4;ЧРГ=','; L=en_US", "12,3456,789123456789.12"),
-        ("ЧГ=12,4;ЧРГ=',';ЧРД=','; L=en_US", "12,3456,789123456789,12"),
+        (
+            "ЧГ=12,4;ЧРГ=',';ЧРД=','; L=en_US",
+            "12,3456,789123456789,12",
+        ),
         ("ЧГ=6;ЧЦ=14; L=en_US", "99999999,999999"),
         ("ЧГ=12;ЧЦ=14; L=en_US", "99,999999999999"),
     ] {
@@ -312,7 +315,12 @@ fn formats_localized_date_time_and_long_date() {
     let first_time = date(&mut rt, [2014, 2, 7, 2, 25, 17]);
     let second_time = date(&mut rt, [2014, 12, 17, 2, 25, 17]);
     expect_fmt(&mut rt, first_time, "ДЛФ=ДВ; Л=ru_RU", "07.02.2014 2:25:17");
-    expect_fmt(&mut rt, second_time, "ДЛФ=ДВ; Л=ru_RU", "17.12.2014 2:25:17");
+    expect_fmt(
+        &mut rt,
+        second_time,
+        "ДЛФ=ДВ; Л=ru_RU",
+        "17.12.2014 2:25:17",
+    );
     expect_fmt(&mut rt, first_time, "ДЛФ=В; Л=ru_RU", "2:25:17");
     expect_fmt(&mut rt, first_time, "ДЛФ=ДД; Л=ru_RU", "7 февраля 2014 г.");
     expect_fmt(
@@ -338,17 +346,9 @@ fn formats_arbitrary_date_patterns_and_month_names() {
         (second, "ДФ='д-М-гг'", "17-12-14"),
         (first, "ДФ='д-МММ-гггг'; Л=en_US", "7-Feb-2014"),
         (second, "ДФ='д-МММ-гггг'; Л=en_US", "17-Dec-2014"),
-        (
-            first,
-            "ДФ='дд-ММММ-гггг'; Л=en_US",
-            "07-February-2014",
-        ),
+        (first, "ДФ='дд-ММММ-гггг'; Л=en_US", "07-February-2014"),
         (first, "ДФ='дд ММММ гггг'; Л=en_US", "07 February 2014"),
-        (
-            second,
-            "ДФ='дд-ММММ-гггг'; Л=en_US",
-            "17-December-2014",
-        ),
+        (second, "ДФ='дд-ММММ-гггг'; Л=en_US", "17-December-2014"),
         (second, "ДФ='дд ММММ гггг'; Л=en_US", "17 December 2014"),
         (first, "ДФ=ггггММддЧЧммсс", "20140207020805"),
     ] {
@@ -386,13 +386,20 @@ fn format_handles_strings_empty_values_and_malformed_patterns() {
     }
 
     // Malformed patterns must not panic.
-    for format in ["ЧЦ=abc; ЧДЦ=; ЧГ='unclosed", "=", ";;;", "ЧЦ=999999999999999999999999999"] {
+    for format in [
+        "ЧЦ=abc; ЧДЦ=; ЧГ='unclosed",
+        "=",
+        ";;;",
+        "ЧЦ=999999999999999999999999999",
+    ] {
         let format_value = s(&mut rt, format);
         let result = rt.call_builtin("Формат", &[Value::int(42), format_value]);
         assert!(result.is_ok(), "format {format:?}: {result:?}");
     }
 
-    let defaulted = rt.call_builtin("Формат", &[Value::int(42)]).expect("Формат(value)");
+    let defaulted = rt
+        .call_builtin("Формат", &[Value::int(42)])
+        .expect("Формат(value)");
     assert_eq!(value_to_string(&rt.heap, defaulted).unwrap(), "42");
 }
 
@@ -402,10 +409,19 @@ fn format_and_qualifiers_reject_unbounded_digit_limits() {
     for format in ["ЧДЦ=999999999999", "ЧЦ=999999999999"] {
         let format_value = s(&mut rt, format);
         let result = rt.call_builtin("Формат", &[Value::int(42), format_value]);
-        assert!(result.is_err(), "format {format:?} must be rejected: {result:?}");
+        assert!(
+            result.is_err(),
+            "format {format:?} must be rejected: {result:?}"
+        );
     }
     let result = rt.new_object("КвалификаторыСтроки", &[Value::int(4_000_000_000)]);
-    assert!(result.is_err(), "huge string qualifier length must be rejected");
+    assert!(
+        result.is_err(),
+        "huge string qualifier length must be rejected"
+    );
     let result = rt.new_object("КвалификаторыЧисла", &[Value::int(4_000_000_000)]);
-    assert!(result.is_err(), "huge number qualifier digits must be rejected");
+    assert!(
+        result.is_err(),
+        "huge number qualifier digits must be rejected"
+    );
 }

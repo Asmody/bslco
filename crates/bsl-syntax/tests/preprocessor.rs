@@ -1,6 +1,4 @@
-use bsl_syntax::{
-    parse_module, preprocess_with_defines, Defines, Severity, SourceId, SourceText,
-};
+use bsl_syntax::{parse_module, preprocess_with_defines, Defines, Severity, SourceId, SourceText};
 
 fn defines(windows: bool, linux: bool, macos: bool) -> Defines {
     let mut d = Defines::new();
@@ -27,7 +25,11 @@ fn excludes_code_in_false_branches_and_respects_elseif_else() {
          #КонецЕсли\n",
     );
     let pre = preprocess_with_defines(&source, &defines(true, false, false));
-    assert!(pre.diagnostics.is_empty(), "diagnostics: {:?}", pre.diagnostics);
+    assert!(
+        pre.diagnostics.is_empty(),
+        "diagnostics: {:?}",
+        pre.diagnostics
+    );
     assert!(!pre.text.contains("!!bad1"));
     assert!(!pre.text.contains("!!bad2"));
     assert!(!pre.text.contains("!!bad3"));
@@ -44,7 +46,9 @@ fn excludes_code_in_false_branches_and_respects_elseif_else() {
     );
     let out = parse_module(&stable_source);
     assert!(
-        !out.diagnostics.iter().any(|d| d.severity == Severity::Error),
+        !out.diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error),
         "parse diagnostics: {:?}",
         out.diagnostics
     );
@@ -82,12 +86,20 @@ fn unknown_flag_evaluates_to_false_without_error() {
          #КонецЕсли\n",
     );
     let pre = preprocess_with_defines(&source, &Defines::new());
-    assert!(pre.diagnostics.is_empty(), "diagnostics: {:?}", pre.diagnostics);
+    assert!(
+        pre.diagnostics.is_empty(),
+        "diagnostics: {:?}",
+        pre.diagnostics
+    );
     assert!(!pre.text.contains("А = 1;"));
     assert!(pre.text.contains("Б = 2;"));
 
     let out = parse_module(&source);
-    assert!(out.diagnostics.is_empty(), "diagnostics: {:?}", out.diagnostics);
+    assert!(
+        out.diagnostics.is_empty(),
+        "diagnostics: {:?}",
+        out.diagnostics
+    );
     assert_eq!(out.module.body.len(), 1);
 
     let only_false = SourceText::new(
@@ -96,7 +108,11 @@ fn unknown_flag_evaluates_to_false_without_error() {
         "#Если Клиент Тогда\nА = 1;\n#КонецЕсли\n",
     );
     let out = parse_module(&only_false);
-    assert!(out.diagnostics.is_empty(), "diagnostics: {:?}", out.diagnostics);
+    assert!(
+        out.diagnostics.is_empty(),
+        "diagnostics: {:?}",
+        out.diagnostics
+    );
     assert!(out.module.body.is_empty());
 }
 
@@ -158,7 +174,9 @@ fn multiline_directive_is_reported() {
     );
     let pre = preprocess_with_defines(&source, &defines(true, false, false));
     assert!(
-        pre.diagnostics.iter().any(|d| d.code == "preproc.multiline_directive"),
+        pre.diagnostics
+            .iter()
+            .any(|d| d.code == "preproc.multiline_directive"),
         "diagnostics: {:?}",
         pre.diagnostics
     );

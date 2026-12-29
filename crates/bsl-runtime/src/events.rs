@@ -51,9 +51,7 @@ fn handlers_match(heap: &Heap, left: Value, right: Value) -> bool {
                 receiver: right_recv,
                 name: right_name,
             },
-        ) => {
-            left_recv == right_recv && ops::names_equal_ci(left_name, right_name)
-        }
+        ) => left_recv == right_recv && ops::names_equal_ci(left_name, right_name),
         (HeapObject::Callable(left_call), HeapObject::Callable(right_call)) => {
             left_call == right_call
         }
@@ -116,11 +114,7 @@ pub fn remove_handler(
     Ok(())
 }
 
-pub fn handlers_for(
-    runtime: &Runtime,
-    source: Value,
-    event_name: &str,
-) -> Vec<Value> {
+pub fn handlers_for(runtime: &Runtime, source: Value, event_name: &str) -> Vec<Value> {
     let Some(source_id) = source.as_obj() else {
         return Vec::new();
     };

@@ -73,9 +73,7 @@ fn dynamic_remap_shifts_module_objects_ids() {
     assert_eq!(result.as_int(), Some(5));
     let program = vm.program();
     assert_eq!(program.modules.len(), 4);
-    let dynamic_module_id = program
-        .module_by_name("Тест")
-        .expect("dynamic test module");
+    let dynamic_module_id = program.module_by_name("Тест").expect("dynamic test module");
     let module_id = program.module_by_name("Модуль").expect("imported module");
     let other_id = program.module_by_name("Другой").expect("other module");
     assert_eq!(other_id, 1);

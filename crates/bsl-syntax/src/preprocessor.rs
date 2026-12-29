@@ -87,7 +87,10 @@ pub fn preprocess_with_defines(source: &SourceText, defines: &Defines) -> Prepro
             line_end
         };
         let line = &scan[line_start..content_end];
-        let indent = line.len() - line.trim_start_matches(|c: char| c == ' ' || c == '\t').len();
+        let indent = line.len()
+            - line
+                .trim_start_matches(|c: char| c == ' ' || c == '\t')
+                .len();
         let current_active = stack.last().map_or(true, |f| f.active);
 
         if line[indent..].starts_with('#') {
@@ -109,8 +112,12 @@ pub fn preprocess_with_defines(source: &SourceText, defines: &Defines) -> Prepro
             };
             match directive {
                 1 => {
-                    let condition =
-                        parse_condition_with_then(args_raw, defines, directive_span, &mut diagnostics);
+                    let condition = parse_condition_with_then(
+                        args_raw,
+                        defines,
+                        directive_span,
+                        &mut diagnostics,
+                    );
                     let active = current_active && condition;
                     stack.push(CondFrame {
                         parent_active: current_active,
@@ -124,7 +131,12 @@ pub fn preprocess_with_defines(source: &SourceText, defines: &Defines) -> Prepro
                         let parent = frame.parent_active;
                         let taken = frame.branch_taken;
                         let condition = if parent && !taken {
-                            parse_condition_with_then(args_raw, defines, directive_span, &mut diagnostics)
+                            parse_condition_with_then(
+                                args_raw,
+                                defines,
+                                directive_span,
+                                &mut diagnostics,
+                            )
                         } else {
                             false
                         };
@@ -263,7 +275,11 @@ fn parse_condition_with_then(
         }
     }
     if tokens.is_empty() {
-        diagnostics.error(span, "preproc.empty_condition", "Пустое условие директивы #Если");
+        diagnostics.error(
+            span,
+            "preproc.empty_condition",
+            "Пустое условие директивы #Если",
+        );
         return false;
     }
     let mut parser = CondParser {
@@ -278,7 +294,10 @@ fn parse_condition_with_then(
         parser.diagnostics.error(
             span,
             "preproc.bad_condition",
-            format!("Лишний текст в условии директивы: {}", parser.tokens[parser.pos]),
+            format!(
+                "Лишний текст в условии директивы: {}",
+                parser.tokens[parser.pos]
+            ),
         );
     }
     value

@@ -71,7 +71,10 @@ fn filesystem_owns_file_protocol_and_builtins() {
         "builtin_find_files",
         "builtin_path_kind",
     ] {
-        assert!(defines_fn(filesystem, symbol), "filesystem.rs must own {symbol}");
+        assert!(
+            defines_fn(filesystem, symbol),
+            "filesystem.rs must own {symbol}"
+        );
         assert!(
             !defines_fn(&runtime, symbol),
             "runtime modules must not define {symbol}"
@@ -100,12 +103,21 @@ fn datetime_and_math_own_time_and_math_builtins() {
         "builtin_standard_time_offset",
         "builtin_current_universal_date_millis",
     ] {
-        assert!(defines_fn(datetime, symbol), "datetime.rs must own {symbol}");
+        assert!(
+            defines_fn(datetime, symbol),
+            "datetime.rs must own {symbol}"
+        );
         assert!(
             !defines_fn(&runtime, symbol),
             "runtime modules must not define {symbol}"
         );
     }
-    assert!(defines_fn(math, "builtin_ceil"), "math.rs must own builtin_ceil");
-    assert!(!defines_fn(&runtime, "builtin_ceil"), "runtime modules must not define builtin_ceil");
+    assert!(
+        defines_fn(math, "builtin_ceil"),
+        "math.rs must own builtin_ceil"
+    );
+    assert!(
+        !defines_fn(&runtime, "builtin_ceil"),
+        "runtime modules must not define builtin_ceil"
+    );
 }

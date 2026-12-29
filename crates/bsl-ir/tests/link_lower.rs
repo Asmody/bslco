@@ -8,7 +8,11 @@ use bsl_syntax::SourceId;
 
 fn temp_dir(name: &str) -> PathBuf {
     let mut p = std::env::temp_dir();
-    p.push(format!("bslco_m1b_link_lower_{}_{}", name, std::process::id()));
+    p.push(format!(
+        "bslco_m1b_link_lower_{}_{}",
+        name,
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&p);
     fs::create_dir_all(&p).unwrap();
     p
@@ -147,7 +151,9 @@ fn lower_program_same_name_exports_and_case_insensitive_members() {
         .collect();
     assert_eq!(
         ops.iter()
-            .filter(|instr| matches!(instr, AirInstr::ImportedVar { module, .. } if *module == lib_id))
+            .filter(
+                |instr| matches!(instr, AirInstr::ImportedVar { module, .. } if *module == lib_id)
+            )
             .count(),
         2,
         "{ops:?}"
@@ -164,7 +170,10 @@ fn lower_program_same_name_exports_and_case_insensitive_members() {
     )));
     assert!(!ops.iter().any(|instr| matches!(
         instr,
-        AirInstr::Call { target: AirCallTarget::Dynamic(_), .. }
+        AirInstr::Call {
+            target: AirCallTarget::Dynamic(_),
+            ..
+        }
     )));
     let _ = fs::remove_dir_all(dir);
 }
@@ -206,12 +215,17 @@ fn lower_program_variable_shadowing_import_is_dynamic_member_call() {
     )));
     assert!(ops.iter().any(|instr| matches!(
         instr,
-        AirInstr::Call { target: AirCallTarget::Dynamic(_), .. }
+        AirInstr::Call {
+            target: AirCallTarget::Dynamic(_),
+            ..
+        }
     )));
     assert!(!ops.iter().any(|instr| matches!(
         instr,
-        AirInstr::Call { target: AirCallTarget::Imported { .. }, .. }
-            | AirInstr::ImportedVar { .. }
+        AirInstr::Call {
+            target: AirCallTarget::Imported { .. },
+            ..
+        } | AirInstr::ImportedVar { .. }
             | AirInstr::ImportedMethodRef { .. }
     )));
     let _ = fs::remove_dir_all(dir);
@@ -235,10 +249,11 @@ fn lower_program_keeps_source_ids_distinct() {
         .modules
         .iter()
         .flat_map(|module| {
-            module
-                .functions
-                .iter()
-                .flat_map(|f| f.blocks.iter().flat_map(|b| b.ops.iter().map(|o| o.span.source)))
+            module.functions.iter().flat_map(|f| {
+                f.blocks
+                    .iter()
+                    .flat_map(|b| b.ops.iter().map(|o| o.span.source))
+            })
         })
         .collect();
     assert!(

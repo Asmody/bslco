@@ -1,9 +1,9 @@
 //! Runtime core: shared heap/host state, allocation helpers, standard globals,
 //! and dispatch entry points for members, builtins, and object constructors.
 
+mod builtin_dispatch;
 mod members;
 mod objects;
-mod builtin_dispatch;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -28,12 +28,8 @@ use crate::value::{ObjId, Value, ValueTag};
 pub trait HostObject {
     fn type_name(&self) -> &str;
     fn get_member(&mut self, heap: &mut Heap, name: &str) -> Option<Value>;
-    fn set_member(
-        &mut self,
-        heap: &mut Heap,
-        name: &str,
-        value: Value,
-    ) -> Result<(), RuntimeError>;
+    fn set_member(&mut self, heap: &mut Heap, name: &str, value: Value)
+        -> Result<(), RuntimeError>;
     fn call_method(
         &mut self,
         heap: &mut Heap,
@@ -219,7 +215,9 @@ impl Runtime {
     }
 
     pub fn alloc_map(&mut self) -> Value {
-        let id = self.heap.alloc(HeapObject::Map(Box::new(crate::heap::MapState::new())));
+        let id = self
+            .heap
+            .alloc(HeapObject::Map(Box::new(crate::heap::MapState::new())));
         Value::obj(id)
     }
 
@@ -277,10 +275,7 @@ impl Runtime {
 
     /// GC roots for interned type objects.
     pub fn type_cache_roots(&self) -> Vec<Value> {
-        self.type_cache
-            .values()
-            .map(|id| Value::obj(*id))
-            .collect()
+        self.type_cache.values().map(|id| Value::obj(*id)).collect()
     }
 
     pub fn type_of(&mut self, value: Value) -> Value {
@@ -349,7 +344,11 @@ impl Runtime {
         Value::obj(id)
     }
 
-    pub fn alloc_located_error_info(&mut self, description: &str, location: ErrorLocation) -> Value {
+    pub fn alloc_located_error_info(
+        &mut self,
+        description: &str,
+        location: ErrorLocation,
+    ) -> Value {
         self.alloc_error_info_state(ErrorInfoState {
             description: crate::encode_utf16(description),
             cause: None,
@@ -358,7 +357,8 @@ impl Runtime {
     }
 
     pub fn set_named_global(&mut self, name: &str, value: Value) {
-        self.named_globals.insert(crate::ops::lower_name(name).into_owned(), value);
+        self.named_globals
+            .insert(crate::ops::lower_name(name).into_owned(), value);
     }
 
     pub fn named_global(&self, name: &str) -> Option<Value> {
@@ -483,17 +483,18 @@ impl Runtime {
             "РежимОткрытияФайла",
             &["Открыть", "Создать", "ОткрытьИлиСоздать", "Обрезать"],
         );
-        self.install_enum_global(
-            "ДоступКФайлу",
-            &["Чтение", "Запись", "ЧтениеИЗапись"],
-        );
+        self.install_enum_global("ДоступКФайлу", &["Чтение", "Запись", "ЧтениеИЗапись"]);
         self.install_enum_global(
             "ХешФункция",
             &["MD5", "SHA1", "SHA256", "SHA384", "SHA512", "CRC32"],
         );
         self.install_enum_global(
             "ВариантЗаписиДатыJSON",
-            &["ЛокальнаяДата", "ЛокальнаяДатаСоСмещением", "УниверсальнаяДата"],
+            &[
+                "ЛокальнаяДата",
+                "ЛокальнаяДатаСоСмещением",
+                "УниверсальнаяДата",
+            ],
         );
         self.install_enum_global("ПереносСтрокJSON", &["Авто", "Windows", "Unix", "Нет"]);
         self.install_enum_global(

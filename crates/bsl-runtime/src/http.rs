@@ -111,9 +111,7 @@ fn validate_host(host: &str, raw: &str) -> Result<(), RuntimeError> {
     if host.is_empty() {
         return Err(bsl(format!("Не указан хост в URL: '{raw}'")));
     }
-    if contains_control_or_whitespace(host)
-        || host.contains(['[', ']', '/', '?', '#', '@', ':'])
-    {
+    if contains_control_or_whitespace(host) || host.contains(['[', ']', '/', '?', '#', '@', ':']) {
         return Err(bsl(format!("Некорректный хост в URL: '{raw}'")));
     }
     Ok(())
@@ -409,7 +407,9 @@ fn read_response_head<R: BufRead>(
             .checked_add(line_len)
             .ok_or_else(|| bsl("Превышен допустимый размер заголовков HTTP-ответа".to_string()))?;
         if header_bytes > limits.max_header_total {
-            return Err(bsl("Превышен допустимый размер заголовков HTTP-ответа".to_string()));
+            return Err(bsl(
+                "Превышен допустимый размер заголовков HTTP-ответа".to_string()
+            ));
         }
         if let Some((name, value)) = line.split_once(':') {
             response_headers.push((name.trim().to_string(), value.trim().to_string()));
@@ -528,12 +528,13 @@ fn read_response_body<R: BufRead>(
                     if head.header_count > limits.max_header_count {
                         return Err(bsl("Слишком много заголовков HTTP-ответа".to_string()));
                     }
-                    head.header_bytes = head.header_bytes.checked_add(trailer_len).ok_or_else(|| {
-                        bsl("Превышен допустимый размер заголовков HTTP-ответа".to_string())
-                    })?;
+                    head.header_bytes =
+                        head.header_bytes.checked_add(trailer_len).ok_or_else(|| {
+                            bsl("Превышен допустимый размер заголовков HTTP-ответа".to_string())
+                        })?;
                     if head.header_bytes > limits.max_header_total {
                         return Err(bsl(
-                            "Превышен допустимый размер заголовков HTTP-ответа".to_string(),
+                            "Превышен допустимый размер заголовков HTTP-ответа".to_string()
                         ));
                     }
                 }
@@ -541,15 +542,15 @@ fn read_response_body<R: BufRead>(
             }
             if size > limits.max_chunk_size {
                 return Err(bsl(
-                    "Превышен допустимый размер chunk-блока HTTP-ответа".to_string(),
+                    "Превышен допустимый размер chunk-блока HTTP-ответа".to_string()
                 ));
             }
-            let new_total = total.checked_add(size).ok_or_else(|| {
-                bsl("Превышен допустимый размер тела HTTP-ответа".to_string())
-            })?;
+            let new_total = total
+                .checked_add(size)
+                .ok_or_else(|| bsl("Превышен допустимый размер тела HTTP-ответа".to_string()))?;
             if max_body.is_some_and(|limit| new_total > limit) {
                 return Err(bsl(
-                    "Превышен допустимый размер тела HTTP-ответа".to_string(),
+                    "Превышен допустимый размер тела HTTP-ответа".to_string()
                 ));
             }
             read_exact_body(
@@ -592,12 +593,12 @@ fn read_response_body<R: BufRead>(
             if count == 0 {
                 break;
             }
-            total = total.checked_add(count).ok_or_else(|| {
-                bsl("Превышен допустимый размер тела HTTP-ответа".to_string())
-            })?;
+            total = total
+                .checked_add(count)
+                .ok_or_else(|| bsl("Превышен допустимый размер тела HTTP-ответа".to_string()))?;
             if max_body.is_some_and(|limit| total > limit) {
                 return Err(bsl(
-                    "Превышен допустимый размер тела HTTP-ответа".to_string(),
+                    "Превышен допустимый размер тела HTTP-ответа".to_string()
                 ));
             }
             sink(&buffer[..count])?;
@@ -667,9 +668,7 @@ fn resolve_addresses(
     });
     match receiver.recv_timeout(remaining) {
         Ok(Ok(addresses)) => Ok(addresses),
-        Ok(Err(error)) => Err(bsl(format!(
-            "Не удалось разрешить хост '{host}': {error}"
-        ))),
+        Ok(Err(error)) => Err(bsl(format!("Не удалось разрешить хост '{host}': {error}"))),
         Err(mpsc::RecvTimeoutError::Timeout) => {
             Err(bsl(format!("Таймаут подключения к {host}:{port}")))
         }
@@ -724,17 +723,9 @@ fn send_request(
     }
     let effective_timeout = timeout_or_default(timeout);
     let deadline = Instant::now().checked_add(effective_timeout);
-    let addresses = resolve_addresses(
-        &parsed.host,
-        parsed.port,
-        deadline,
-        effective_timeout,
-    )?;
+    let addresses = resolve_addresses(&parsed.host, parsed.port, deadline, effective_timeout)?;
     if addresses.is_empty() {
-        return Err(bsl(format!(
-            "Не удалось разрешить хост '{}'",
-            parsed.host
-        )));
+        return Err(bsl(format!("Не удалось разрешить хост '{}'", parsed.host)));
     }
     let mut last_connect_error = None;
     let mut timed_out = false;
@@ -856,17 +847,12 @@ fn download_url_to_file(
     let limits = ResponseLimits::default();
     let mut head = read_response_head(&mut reader, &limits, None)?;
     if !(200..=299).contains(&head.status) {
-        return Err(bsl(format!(
-            "{failure_prefix}: статус {}",
-            head.status
-        )));
+        return Err(bsl(format!("{failure_prefix}: статус {}", head.status)));
     }
     filesystem::write_binary_file_streaming(destination, |file| {
         read_response_body(&mut reader, false, &limits, &mut head, None, |chunk| {
             file.write_all(chunk).map_err(|error| {
-                RuntimeError::Bsl(format!(
-                    "Ошибка записи в файл '{destination}': {error}"
-                ))
+                RuntimeError::Bsl(format!("Ошибка записи в файл '{destination}': {error}"))
             })
         })
     })
@@ -1020,7 +1006,9 @@ pub(crate) fn new_connection_object(
         timeout_seconds,
         allow_redirects: true,
     };
-    let id = runtime.heap.alloc(HeapObject::HttpConnection(Box::new(state)));
+    let id = runtime
+        .heap
+        .alloc(HeapObject::HttpConnection(Box::new(state)));
     Ok(Value::obj(id))
 }
 
@@ -1120,8 +1108,8 @@ pub(crate) fn call_proxy_method(
             }
             Ok(Value::undefined())
         }
-        "пользователь" | "user" | "пароль" | "password" | "сервер" | "server" | "порт"
-        | "port" => {
+        "пользователь" | "user" | "пароль" | "password" | "сервер" | "server" | "порт" | "port" =>
+        {
             expect_arg_count(name, &args, 1, 1)?;
             let protocol = string_value(runtime, args[0], "протокола")?.to_lowercase();
             let Some(entry) = state.entries.get(&protocol) else {
@@ -1287,7 +1275,8 @@ pub(crate) fn connection_member_set(
         "таймаут" | "timeout" => {
             state.timeout_seconds = parse_timeout_value(runtime, value)?;
         }
-        "разрешитьавтоматическоеперенаправление" | "allowautoredirect" => {
+        "разрешитьавтоматическоеперенаправление" | "allowautoredirect" =>
+        {
             state.allow_redirects = ops::to_bool(&runtime.heap, value)?;
         }
         _ => return Err(RuntimeError::UnknownMember(name.to_string())),
@@ -1334,11 +1323,13 @@ fn expect_arg_count(
 }
 
 fn response_object(runtime: &mut Runtime, data: HttpResponseData) -> Value {
-    let id = runtime.heap.alloc(HeapObject::HttpResponse(HttpResponseState {
-        status: data.status,
-        headers: data.headers,
-        body: data.body.into(),
-    }));
+    let id = runtime
+        .heap
+        .alloc(HeapObject::HttpResponse(HttpResponseState {
+            status: data.status,
+            headers: data.headers,
+            body: data.body.into(),
+        }));
     Value::obj(id)
 }
 
@@ -1380,9 +1371,7 @@ fn combined_url(state: &HttpConnectionState, path: &str) -> String {
         return path.to_string();
     }
     let host = host_for_authority(&state.host);
-    let mut url = String::with_capacity(
-        state.scheme.len() + host.len() + 16 + path.len(),
-    );
+    let mut url = String::with_capacity(state.scheme.len() + host.len() + 16 + path.len());
     url.push_str(&state.scheme);
     url.push_str("://");
     url.push_str(&host);
@@ -1438,9 +1427,7 @@ pub(crate) fn call_connection_method(
         .as_deref()
         .is_some_and(|proxy| !proxy.trim().is_empty())
     {
-        return Err(bsl(
-            "Прокси не поддерживается в HTTP-клиенте".to_string(),
-        ));
+        return Err(bsl("Прокси не поддерживается в HTTP-клиенте".to_string()));
     }
     let lower = crate::ops::lower_name(name);
     let (method, request_data) = if let Some(method) = standard_http_method(lower.as_ref()) {
@@ -1449,7 +1436,10 @@ pub(crate) fn call_connection_method(
     } else if matches!(lower.as_str(), "вызватьhttpметод" | "callhttpmethod") {
         expect_arg_count(name, &args, 2, 2)?;
         let method = string_value(runtime, args[0], "HTTP-метода")?;
-        (method.to_ascii_uppercase(), request_object_state(runtime, args[1])?)
+        (
+            method.to_ascii_uppercase(),
+            request_object_state(runtime, args[1])?,
+        )
     } else {
         return Err(RuntimeError::UnknownMethod(name.to_string()));
     };
@@ -1496,9 +1486,7 @@ pub(crate) fn call_connection_method(
             current_body.as_deref(),
             timeout,
         )?;
-        if !state.allow_redirects
-            || !matches!(data.status, 301 | 302 | 303 | 307 | 308)
-        {
+        if !state.allow_redirects || !matches!(data.status, 301 | 302 | 303 | 307 | 308) {
             break data;
         }
         let Some(location) = header_value(&data.headers, "location").map(str::trim) else {
@@ -1616,11 +1604,9 @@ pub(crate) fn is_request_method(name: &str) -> bool {
 }
 
 fn request_body_binary(runtime: &mut Runtime, bytes: &[u8]) -> Value {
-    let id = runtime
-        .heap
-        .alloc(HeapObject::BinaryData(BinaryDataState {
-            data: bytes.to_vec(),
-        }));
+    let id = runtime.heap.alloc(HeapObject::BinaryData(BinaryDataState {
+        data: bytes.to_vec(),
+    }));
     Value::obj(id)
 }
 
@@ -1659,10 +1645,12 @@ pub(crate) fn call_request_method(
         }
         "установитьтелоиздвоичныхданных" | "setbodyfrombinarydata" => {
             expect_arg_count(name, &args, 1, 1)?;
-            match args[0].as_obj().and_then(|obj| match runtime.heap.get(obj) {
-                Ok(HeapObject::BinaryData(data)) => Some(data.data.clone()),
-                _ => None,
-            }) {
+            match args[0]
+                .as_obj()
+                .and_then(|obj| match runtime.heap.get(obj) {
+                    Ok(HeapObject::BinaryData(data)) => Some(data.data.clone()),
+                    _ => None,
+                }) {
                 Some(data) => {
                     state.body = Some(body_memory_stream(data, true));
                     update_request(runtime, id, state)?;
@@ -1805,7 +1793,10 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
-    fn parse_with_limits(response: &[u8], limits: &ResponseLimits) -> Result<HttpResponseData, RuntimeError> {
+    fn parse_with_limits(
+        response: &[u8],
+        limits: &ResponseLimits,
+    ) -> Result<HttpResponseData, RuntimeError> {
         let mut reader = Cursor::new(response);
         read_response(&mut reader, false, limits)
     }
@@ -1817,8 +1808,7 @@ mod tests {
             ..ResponseLimits::default()
         };
 
-        let content_length =
-            b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n123456789";
+        let content_length = b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n123456789";
         let error = parse_with_limits(content_length, &limits).expect_err("content-length cap");
         assert!(error.to_string().contains("Превышен"), "{error}");
 
@@ -1835,7 +1825,8 @@ mod tests {
         let error = parse_with_limits(chunked_total, &chunk_limits).expect_err("chunk total cap");
         assert!(error.to_string().contains("Превышен"), "{error}");
 
-        let chunk_size = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\n123456789\r\n0\r\n\r\n";
+        let chunk_size =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\n123456789\r\n0\r\n\r\n";
         let chunk_limits = ResponseLimits {
             max_chunk_size: 8,
             ..ResponseLimits::default()
@@ -1858,24 +1849,33 @@ mod tests {
             max_header_line: 8,
             ..ResponseLimits::default()
         };
-        let error = parse_with_limits(b"HTTP/1.1 200 OK\r\nX-Long: value\r\n\r\n", &header_line_limit)
-            .expect_err("header line cap");
+        let error = parse_with_limits(
+            b"HTTP/1.1 200 OK\r\nX-Long: value\r\n\r\n",
+            &header_line_limit,
+        )
+        .expect_err("header line cap");
         assert!(error.to_string().contains("Превышен"), "{error}");
 
         let header_count_limit = ResponseLimits {
             max_header_count: 1,
             ..ResponseLimits::default()
         };
-        let error = parse_with_limits(b"HTTP/1.1 200 OK\r\nA: 1\r\nB: 2\r\n\r\n", &header_count_limit)
-            .expect_err("header count cap");
+        let error = parse_with_limits(
+            b"HTTP/1.1 200 OK\r\nA: 1\r\nB: 2\r\n\r\n",
+            &header_count_limit,
+        )
+        .expect_err("header count cap");
         assert!(error.to_string().contains("Слишком много"), "{error}");
 
         let header_total_limit = ResponseLimits {
             max_header_total: 10,
             ..ResponseLimits::default()
         };
-        let error = parse_with_limits(b"HTTP/1.1 200 OK\r\nA: 12345678\r\n\r\n", &header_total_limit)
-            .expect_err("header total cap");
+        let error = parse_with_limits(
+            b"HTTP/1.1 200 OK\r\nA: 12345678\r\n\r\n",
+            &header_total_limit,
+        )
+        .expect_err("header total cap");
         assert!(error.to_string().contains("Превышен"), "{error}");
     }
 }

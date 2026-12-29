@@ -279,10 +279,7 @@ fn reflector_methods_table_exposes_annotations_params_and_nested_values() {
     assert_eq!(cell_text(&mut vm, ann2_p0, "Имя"), "ДажеСПараметром");
     assert_eq!(cell_text(&mut vm, ann2_p0, "Значение"), "Да");
     let ann2_p1 = table_row(&mut vm, ann2_params, 1);
-    assert_eq!(
-        cell_text(&mut vm, ann2_p1, "Имя"),
-        "СПараметромБезЗначения"
-    );
+    assert_eq!(cell_text(&mut vm, ann2_p1, "Имя"), "СПараметромБезЗначения");
     assert_eq!(
         cell(&mut vm, ann2_p1, "Значение").tag(),
         ValueTag::Undefined
@@ -342,19 +339,34 @@ fn reflector_methods_table_exposes_annotations_params_and_nested_values() {
         cell(&mut vm, param2_ann2, "Параметры")
     };
     assert_eq!(table_count(&mut vm, param2_ann2_params), 3);
-    assert_eq!(cell_at(&mut vm, param2_ann2_params, 0, "Значение").as_int(), Some(3));
-    assert_eq!(cell_at(&mut vm, param2_ann2_params, 1, "Значение").as_int(), Some(4));
-    assert_eq!(cell_at(&mut vm, param2_ann2_params, 2, "Значение").as_int(), Some(-5));
+    assert_eq!(
+        cell_at(&mut vm, param2_ann2_params, 0, "Значение").as_int(),
+        Some(3)
+    );
+    assert_eq!(
+        cell_at(&mut vm, param2_ann2_params, 1, "Значение").as_int(),
+        Some(4)
+    );
+    assert_eq!(
+        cell_at(&mut vm, param2_ann2_params, 2, "Значение").as_int(),
+        Some(-5)
+    );
     assert_eq!(cell_table_count(&mut vm, param_rows[2], "Аннотации"), 0);
     assert_eq!(cell_table_count(&mut vm, param_rows[3], "Аннотации"), 0);
 
     let empty_row = find_row(&mut vm, table, "БезПараметров");
-    assert_eq!(cell_type(&mut vm, empty_row, "Параметры"), "ТаблицаЗначений");
+    assert_eq!(
+        cell_type(&mut vm, empty_row, "Параметры"),
+        "ТаблицаЗначений"
+    );
     assert_eq!(cell_table_count(&mut vm, empty_row, "Параметры"), 0);
     let empty_params = cell(&mut vm, empty_row, "Параметры");
     assert!(has_column(&mut vm, empty_params, "Имя"));
     assert!(has_column(&mut vm, empty_params, "Аннотации"));
-    assert_eq!(cell_type(&mut vm, empty_row, "Аннотации"), "ТаблицаЗначений");
+    assert_eq!(
+        cell_type(&mut vm, empty_row, "Аннотации"),
+        "ТаблицаЗначений"
+    );
     assert_eq!(cell_table_count(&mut vm, empty_row, "Аннотации"), 0);
     let empty_annotations = cell(&mut vm, empty_row, "Аннотации");
     assert!(has_column(&mut vm, empty_annotations, "Имя"));
@@ -485,10 +497,7 @@ fn reflector_reflects_annotations_of_loaded_string_script() {
 
 #[test]
 fn reflector_reflects_annotations_of_loaded_script_file() {
-    let files = [
-        ("main.os", FILE_LOAD_MAIN),
-        ("lib.os", FILE_LOAD_LIB),
-    ];
+    let files = [("main.os", FILE_LOAD_MAIN), ("lib.os", FILE_LOAD_LIB)];
     let (mut vm, dir) = build_vm_keep(&files);
     let props = vm.call_export("main", "Тест", vec![]);
     let _ = std::fs::remove_dir_all(&dir);
@@ -498,10 +507,7 @@ fn reflector_reflects_annotations_of_loaded_script_file() {
     let field = table_row(&mut vm, props, 0);
     assert_eq!(cell_text(&mut vm, field, "Имя"), "Поле1");
     let annotations = cell(&mut vm, field, "Аннотации");
-    assert_eq!(
-        annotation_names(&mut vm, annotations),
-        vec!["Аннотация1"]
-    );
+    assert_eq!(annotation_names(&mut vm, annotations), vec!["Аннотация1"]);
 }
 
 #[test]

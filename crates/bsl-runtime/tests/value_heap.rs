@@ -68,9 +68,15 @@ fn value_is_16_bytes_and_round_trips_all_tags() {
     assert_eq!(omitted.heap_obj(), None);
     assert_ne!(omitted.tag(), ValueTag::Undefined);
 
-    let id = ObjId { index: 7, generation: 3 };
+    let id = ObjId {
+        index: 7,
+        generation: 3,
+    };
     assert_eq!(ObjId::from_handle(id.to_handle()), id);
-    let other = ObjId { index: 1, generation: 0 };
+    let other = ObjId {
+        index: 1,
+        generation: 0,
+    };
     assert_eq!(ObjId::from_handle(other.to_handle()), other);
     assert_ne!(id.to_handle(), other.to_handle());
 
@@ -111,7 +117,10 @@ fn gc_keeps_roots_and_invalidates_unreachable_handles() {
     let live = heap.alloc(HeapObject::String(encode_utf16("жив")));
     let dead = heap.alloc(HeapObject::Array(vec![Value::int(1)]));
     let root = Value::string(live);
-    let array = heap.alloc(HeapObject::Array(vec![Value::obj(live), Value::undefined()]));
+    let array = heap.alloc(HeapObject::Array(vec![
+        Value::obj(live),
+        Value::undefined(),
+    ]));
     let freed = heap.collect(&[root, Value::obj(array)]);
     assert_eq!(freed, 1);
     assert!(heap.get(live).is_ok());
@@ -126,9 +135,21 @@ fn gc_keeps_roots_and_invalidates_unreachable_handles() {
 fn fresh_slots_start_at_generation_zero() {
     let mut heap = Heap::new();
     let first = heap.alloc(HeapObject::Decimal(Decimal::from_i64(1)));
-    assert_eq!(first, ObjId { index: 0, generation: 0 });
+    assert_eq!(
+        first,
+        ObjId {
+            index: 0,
+            generation: 0
+        }
+    );
     let second = heap.alloc(HeapObject::Decimal(Decimal::from_i64(2)));
-    assert_eq!(second, ObjId { index: 1, generation: 0 });
+    assert_eq!(
+        second,
+        ObjId {
+            index: 1,
+            generation: 0
+        }
+    );
     assert_eq!(heap.live_count(), 2);
 }
 
@@ -137,9 +158,10 @@ fn deep_tracing_retains_all_children_and_frees_only_unreachable() {
     let mut heap = Heap::new();
 
     let text = heap.alloc(HeapObject::String(encode_utf16("строка")));
-    let struct_value = heap.alloc(HeapObject::Structure(vec![
-        ("поле".to_string(), Value::string(text)),
-    ]));
+    let struct_value = heap.alloc(HeapObject::Structure(vec![(
+        "поле".to_string(),
+        Value::string(text),
+    )]));
     let index_key = heap.alloc(HeapObject::Decimal(Decimal::from_i64(1)));
     let cell_ref = heap.alloc(HeapObject::Ref(RefTarget::Cell(Value::string(text))));
     let member_ref = heap.alloc(HeapObject::Ref(RefTarget::Member {
@@ -216,8 +238,23 @@ fn deep_tracing_retains_all_children_and_frees_only_unreachable() {
 
     // Everything reachable through Array -> Structure/Map -> Ref/Iterator/BoundMethod survives.
     for id in [
-        text, struct_value, index_key, cell_ref, member_ref, index_ref, iterator, receiver, bound,
-        map, root_array, host, callable, module_ref, type_value, script_value, uuid_value,
+        text,
+        struct_value,
+        index_key,
+        cell_ref,
+        member_ref,
+        index_ref,
+        iterator,
+        receiver,
+        bound,
+        map,
+        root_array,
+        host,
+        callable,
+        module_ref,
+        type_value,
+        script_value,
+        uuid_value,
     ] {
         assert!(heap.get(id).is_ok(), "object {id:?} should be live");
     }
@@ -305,8 +342,14 @@ fn decimal_parse_and_format_round_trip() {
     assert_eq!(Decimal::parse("0").unwrap().to_string(), "0");
     assert_eq!(Decimal::parse("-0").unwrap().to_string(), "0");
     assert_eq!(Decimal::parse("1.0").unwrap(), Decimal::from_i64(1));
-    assert_eq!(Decimal::parse("0.10").unwrap(), Decimal::parse("0.1").unwrap());
-    assert_eq!(Decimal::from_parts(110, 2).unwrap(), Decimal::parse("1.1").unwrap());
+    assert_eq!(
+        Decimal::parse("0.10").unwrap(),
+        Decimal::parse("0.1").unwrap()
+    );
+    assert_eq!(
+        Decimal::from_parts(110, 2).unwrap(),
+        Decimal::parse("1.1").unwrap()
+    );
     assert_eq!(Decimal::from_parts(12345, 2).unwrap(), d);
 
     assert_eq!(Decimal::from_i64(-5).to_string(), "-5");
@@ -336,7 +379,10 @@ fn decimal_parse_accepts_exponents_safely() {
     assert_eq!(Decimal::parse("-2.5e1").unwrap().to_string(), "-25");
     assert_eq!(Decimal::parse("0e10").unwrap().to_string(), "0");
     assert_eq!(Decimal::parse("1.0e-0").unwrap().to_string(), "1");
-    assert_eq!(Decimal::parse("10e-27").unwrap(), Decimal::parse("1e-26").unwrap());
+    assert_eq!(
+        Decimal::parse("10e-27").unwrap(),
+        Decimal::parse("1e-26").unwrap()
+    );
     assert_eq!(Decimal::parse("1e-28").unwrap().scale(), 28);
     assert_eq!(Decimal::parse("1e38").unwrap().mantissa(), 10i128.pow(38));
 
@@ -381,18 +427,36 @@ fn decimal_arithmetic_and_comparison() {
     assert_eq!((dec("10").div(&dec("4")).unwrap()).to_string(), "2.5");
     assert_eq!((dec("-7").div(&dec("2")).unwrap()).to_string(), "-3.5");
     assert_eq!(dec("0").div(&dec("5")).unwrap().to_string(), "0");
-    assert_eq!(dec("1").div(&dec("3")).unwrap().to_string(), "0.333333333333");
-    assert_eq!(dec("2").div(&dec("3")).unwrap().to_string(), "0.666666666666");
-    assert_eq!(dec("-2").div(&dec("3")).unwrap().to_string(), "-0.666666666666");
+    assert_eq!(
+        dec("1").div(&dec("3")).unwrap().to_string(),
+        "0.333333333333"
+    );
+    assert_eq!(
+        dec("2").div(&dec("3")).unwrap().to_string(),
+        "0.666666666666"
+    );
+    assert_eq!(
+        dec("-2").div(&dec("3")).unwrap().to_string(),
+        "-0.666666666666"
+    );
     assert_eq!(dec("6").div(&dec("2")).unwrap().to_string(), "3");
-    assert_eq!(dec("1").div(&dec("0")).unwrap_err(), RuntimeError::DivisionByZero);
-    assert_eq!(dec("-1").div(&dec("0")).unwrap_err(), RuntimeError::DivisionByZero);
+    assert_eq!(
+        dec("1").div(&dec("0")).unwrap_err(),
+        RuntimeError::DivisionByZero
+    );
+    assert_eq!(
+        dec("-1").div(&dec("0")).unwrap_err(),
+        RuntimeError::DivisionByZero
+    );
 
     assert_eq!(dec("1.0").cmp(&dec("1")), std::cmp::Ordering::Equal);
     assert_eq!(dec("-1").cmp(&dec("1")), std::cmp::Ordering::Less);
     assert_eq!(dec("1.25").cmp(&dec("1.250")), std::cmp::Ordering::Equal);
     assert_eq!(dec("2.5").cmp(&dec("2.49")), std::cmp::Ordering::Greater);
-    assert_eq!(dec("0.1").add(&dec("0.2")).unwrap().cmp(&dec("0.3")), std::cmp::Ordering::Equal);
+    assert_eq!(
+        dec("0.1").add(&dec("0.2")).unwrap().cmp(&dec("0.3")),
+        std::cmp::Ordering::Equal
+    );
 
     assert_eq!(dec("5").neg().unwrap().to_string(), "-5");
     assert_eq!(dec("-5").neg().unwrap().to_string(), "5");
@@ -408,8 +472,14 @@ fn decimal_arithmetic_and_comparison() {
 
     // Overflow cases map to InvalidOperand, never panic.
     let max = Decimal::from_parts(i128::MAX, 0).unwrap();
-    assert!(matches!(max.add(&Decimal::from_i64(1)), Err(RuntimeError::InvalidOperand(_))));
-    assert!(matches!(max.mul(&Decimal::from_i64(2)), Err(RuntimeError::InvalidOperand(_))));
+    assert!(matches!(
+        max.add(&Decimal::from_i64(1)),
+        Err(RuntimeError::InvalidOperand(_))
+    ));
+    assert!(matches!(
+        max.mul(&Decimal::from_i64(2)),
+        Err(RuntimeError::InvalidOperand(_))
+    ));
     let min = Decimal::from_parts(i128::MIN, 0).unwrap();
     assert!(matches!(min.neg(), Err(RuntimeError::InvalidOperand(_))));
     let min_scaled = Decimal::from_parts(i128::MIN, 12).unwrap();
@@ -441,17 +511,17 @@ fn string_literal_decoding() {
         decode_string_literal("\"Первая\n\t// комментарий\n\n\t|Вторая\"").unwrap(),
         "Первая\nВторая"
     );
-    assert_eq!(
-        decode_string_literal("\"a\r\n  |b\"").unwrap(),
-        "a\nb"
-    );
+    assert_eq!(decode_string_literal("\"a\r\n  |b\"").unwrap(), "a\nb");
     assert_eq!(
         decode_string_literal("\"строка с \"\"кавычками\"\" и | знаком\"").unwrap(),
         "строка с \"кавычками\" и | знаком"
     );
 
     for bad in ["", "abc", "\"abc", "\"abc\" \"def", "\"a\" x", "\"a\nb\""] {
-        assert!(decode_string_literal(bad).is_err(), "{bad:?} must be rejected");
+        assert!(
+            decode_string_literal(bad).is_err(),
+            "{bad:?} must be rejected"
+        );
     }
     assert!(matches!(
         decode_string_literal("\"abc"),

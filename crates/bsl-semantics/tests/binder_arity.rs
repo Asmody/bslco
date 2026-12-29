@@ -43,7 +43,12 @@ fn required_param_after_optional_declares_and_accepts_two_arguments() {
     let test = &result.module.methods[1];
     match &test.body[0] {
         HirStmt::Expr {
-            expr: HirExpr::Call { target: HirCallTarget::Method { name, .. }, args, .. },
+            expr:
+                HirExpr::Call {
+                    target: HirCallTarget::Method { name, .. },
+                    args,
+                    ..
+                },
             ..
         } => {
             assert_eq!(name, "П");
@@ -53,7 +58,10 @@ fn required_param_after_optional_declares_and_accepts_two_arguments() {
         other => panic!("unexpected stmt: {other:?}"),
     }
     match &test.body[1] {
-        HirStmt::Expr { expr: HirExpr::Call { args, .. }, .. } => {
+        HirStmt::Expr {
+            expr: HirExpr::Call { args, .. },
+            ..
+        } => {
             assert_eq!(args.len(), 2);
             assert!(matches!(args[0], HirExpr::Omitted { .. }));
             assert!(matches!(args[1], HirExpr::Number { .. }));
@@ -73,7 +81,12 @@ fn required_param_after_optional_rejects_too_few_arguments() {
          КонецПроцедуры",
     );
     let codes = error_codes(&result);
-    assert_eq!(codes, vec!["sem.wrong_arg_count", "sem.wrong_arg_count"], "{:?}", result.diagnostics);
+    assert_eq!(
+        codes,
+        vec!["sem.wrong_arg_count", "sem.wrong_arg_count"],
+        "{:?}",
+        result.diagnostics
+    );
 }
 
 #[test]
@@ -94,7 +107,12 @@ fn optional_trailing_param_allows_short_calls() {
              Q();\n\
          КонецПроцедуры",
     );
-    assert_eq!(error_codes(&bad), vec!["sem.wrong_arg_count"], "{:?}", bad.diagnostics);
+    assert_eq!(
+        error_codes(&bad),
+        vec!["sem.wrong_arg_count"],
+        "{:?}",
+        bad.diagnostics
+    );
 }
 
 #[test]
@@ -110,7 +128,10 @@ fn all_optional_params_allow_empty_and_omitted_calls() {
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     let test = &result.module.methods[1];
     match &test.body[0] {
-        HirStmt::Expr { expr: HirExpr::Call { args, .. }, .. } => {
+        HirStmt::Expr {
+            expr: HirExpr::Call { args, .. },
+            ..
+        } => {
             assert_eq!(args.len(), 2);
             assert!(matches!(args[0], HirExpr::Omitted { .. }));
             assert!(matches!(args[1], HirExpr::Number { .. }));
@@ -118,7 +139,10 @@ fn all_optional_params_allow_empty_and_omitted_calls() {
         other => panic!("unexpected stmt: {other:?}"),
     }
     match &test.body[1] {
-        HirStmt::Expr { expr: HirExpr::Call { args, .. }, .. } => assert!(args.is_empty()),
+        HirStmt::Expr {
+            expr: HirExpr::Call { args, .. },
+            ..
+        } => assert!(args.is_empty()),
         other => panic!("unexpected stmt: {other:?}"),
     }
 }
@@ -133,13 +157,21 @@ fn variadic_global_function_accepts_extra_arguments() {
         true,
     );
 
-    let text = SourceText::new(SourceId(0), "t.os", "Процедура Тест()\n    Мин(3, 1, 2, 5, 4);\nКонецПроцедуры");
+    let text = SourceText::new(
+        SourceId(0),
+        "t.os",
+        "Процедура Тест()\n    Мин(3, 1, 2, 5, 4);\nКонецПроцедуры",
+    );
     let parsed = parse_module(&text);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let ok = bind_module(&parsed.module, &registry);
     assert!(ok.diagnostics.is_empty(), "{:?}", ok.diagnostics);
 
-    let text = SourceText::new(SourceId(0), "t.os", "Процедура Тест()\n    Мин();\nКонецПроцедуры");
+    let text = SourceText::new(
+        SourceId(0),
+        "t.os",
+        "Процедура Тест()\n    Мин();\nКонецПроцедуры",
+    );
     let parsed = parse_module(&text);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let bad = bind_module(&parsed.module, &registry);

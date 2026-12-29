@@ -219,14 +219,7 @@ pub fn emit_test_program_core(
     entry_module: ModuleId,
     script_path: &str,
 ) -> Result<LlvmProgram, LlvmError> {
-    emit_test_program_core_with_sources(
-        program,
-        modules,
-        target,
-        entry_module,
-        script_path,
-        &[],
-    )
+    emit_test_program_core_with_sources(program, modules, target, entry_module, script_path, &[])
 }
 
 /// Emits deterministic textual LLVM IR for static AOT test mode with module

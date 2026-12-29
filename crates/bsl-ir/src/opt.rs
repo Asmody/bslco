@@ -41,14 +41,13 @@ fn fold_constants_and_branches(function: &mut AirFunction) -> bool {
                 }
                 AirInstr::ToBool { dest, value } => match constants.get(value) {
                     Some(AirConst::Bool(b)) => Some((*dest, AirConst::Bool(*b))),
-                    Some(AirConst::Number(raw)) => parse_int_const(raw)
-                        .map(|value| (*dest, AirConst::Bool(value != 0))),
+                    Some(AirConst::Number(raw)) => {
+                        parse_int_const(raw).map(|value| (*dest, AirConst::Bool(value != 0)))
+                    }
                     _ => None,
                 },
                 AirInstr::Unary { dest, op, operand } => match (op, constants.get(operand)) {
-                    (UnaryOp::Not, Some(AirConst::Bool(b))) => {
-                        Some((*dest, AirConst::Bool(!*b)))
-                    }
+                    (UnaryOp::Not, Some(AirConst::Bool(b))) => Some((*dest, AirConst::Bool(!*b))),
                     (UnaryOp::Not, Some(AirConst::Number(raw))) => {
                         parse_int_const(raw).map(|value| (*dest, AirConst::Bool(value == 0)))
                     }
@@ -65,14 +64,17 @@ fn fold_constants_and_branches(function: &mut AirFunction) -> bool {
                     }
                     _ => None,
                 },
-                AirInstr::Binary { dest, op, left, right } => {
-                    match (constants.get(left), constants.get(right)) {
-                        (Some(left_const), Some(right_const)) => {
-                            fold_binary(*op, left_const, right_const).map(|value| (*dest, value))
-                        }
-                        _ => None,
+                AirInstr::Binary {
+                    dest,
+                    op,
+                    left,
+                    right,
+                } => match (constants.get(left), constants.get(right)) {
+                    (Some(left_const), Some(right_const)) => {
+                        fold_binary(*op, left_const, right_const).map(|value| (*dest, value))
                     }
-                }
+                    _ => None,
+                },
                 _ => None,
             };
             if let Some((dest, value)) = folded {
@@ -87,16 +89,18 @@ fn fold_constants_and_branches(function: &mut AirFunction) -> bool {
             }
         }
         let folded_terminator = match &block.terminator {
-            AirTerminator::Branch { condition, then_block, else_block } => {
-                match constants.get(condition) {
-                    Some(AirConst::Bool(value)) => Some(AirTerminator::Jump(if *value {
-                        *then_block
-                    } else {
-                        *else_block
-                    })),
-                    _ => None,
-                }
-            }
+            AirTerminator::Branch {
+                condition,
+                then_block,
+                else_block,
+            } => match constants.get(condition) {
+                Some(AirConst::Bool(value)) => Some(AirTerminator::Jump(if *value {
+                    *then_block
+                } else {
+                    *else_block
+                })),
+                _ => None,
+            },
             _ => None,
         };
         if let Some(terminator) = folded_terminator {
@@ -128,14 +132,21 @@ fn fold_binary(op: BinaryOp, left: &AirConst, right: &AirConst) -> Option<AirCon
         let a = parse_int_const(a)?;
         let b = parse_int_const(b)?;
         let folded = match op {
-            BinaryOp::Add => a.checked_add(b).map(|value| AirConst::Number(value.to_string())),
-            BinaryOp::Sub => a.checked_sub(b).map(|value| AirConst::Number(value.to_string())),
-            BinaryOp::Mul => a.checked_mul(b).map(|value| AirConst::Number(value.to_string())),
+            BinaryOp::Add => a
+                .checked_add(b)
+                .map(|value| AirConst::Number(value.to_string())),
+            BinaryOp::Sub => a
+                .checked_sub(b)
+                .map(|value| AirConst::Number(value.to_string())),
+            BinaryOp::Mul => a
+                .checked_mul(b)
+                .map(|value| AirConst::Number(value.to_string())),
             BinaryOp::Div => {
                 if b == 0 {
                     None
                 } else if a.checked_rem(b) == Some(0) {
-                    a.checked_div(b).map(|value| AirConst::Number(value.to_string()))
+                    a.checked_div(b)
+                        .map(|value| AirConst::Number(value.to_string()))
                 } else {
                     // Exact integer division only; non-exact results are Decimal.
                     None
@@ -145,9 +156,7 @@ fn fold_binary(op: BinaryOp, left: &AirConst, right: &AirConst) -> Option<AirCon
                 if b == 0 {
                     None
                 } else {
-                    Some(AirConst::Number(
-                        a.checked_rem(b).unwrap_or(0).to_string(),
-                    ))
+                    Some(AirConst::Number(a.checked_rem(b).unwrap_or(0).to_string()))
                 }
             }
             BinaryOp::Eq => Some(AirConst::Bool(a == b)),
@@ -202,7 +211,9 @@ fn collect_used_values(function: &AirFunction) -> HashSet<ValueId> {
             AirTerminator::Return { value: Some(value) } => {
                 used.insert(*value);
             }
-            AirTerminator::Raise { value: Some(value), .. } => {
+            AirTerminator::Raise {
+                value: Some(value), ..
+            } => {
                 used.insert(*value);
             }
             _ => {}
@@ -263,7 +274,11 @@ fn instr_uses(instr: &AirInstr, used: &mut HashSet<ValueId>) {
             used.insert(*object);
             used.insert(*index);
         }
-        AirInstr::IndexSet { object, index, value } => {
+        AirInstr::IndexSet {
+            object,
+            index,
+            value,
+        } => {
             used.insert(*object);
             used.insert(*index);
             used.insert(*value);
@@ -287,8 +302,7 @@ fn instr_uses(instr: &AirInstr, used: &mut HashSet<ValueId>) {
         AirInstr::Execute { code } => {
             used.insert(*code);
         }
-        AirInstr::AddHandler { event, handler }
-        | AirInstr::RemoveHandler { event, handler } => {
+        AirInstr::AddHandler { event, handler } | AirInstr::RemoveHandler { event, handler } => {
             used.insert(*event);
             used.insert(*handler);
         }
@@ -349,10 +363,7 @@ fn const_may_throw(value: &AirConst) -> bool {
         AirConst::Number(raw) => !number_literal_is_valid(raw),
         AirConst::Date(raw) => !date_literal_is_valid(raw),
         AirConst::String(_) => false,
-        AirConst::Undefined
-        | AirConst::Null
-        | AirConst::Bool(_)
-        | AirConst::Omitted => false,
+        AirConst::Undefined | AirConst::Null | AirConst::Bool(_) | AirConst::Omitted => false,
     }
 }
 
@@ -447,7 +458,11 @@ fn decimal_parse_is_valid(text: &str) -> bool {
         if pos == exp_start {
             return false;
         }
-        let signed_exponent = if exponent_negative { -exponent } else { exponent };
+        let signed_exponent = if exponent_negative {
+            -exponent
+        } else {
+            exponent
+        };
         let final_scale = scale - i128::from(signed_exponent);
         if final_scale < 0 {
             let extra = (-final_scale) as u128;
@@ -558,11 +573,18 @@ fn remove_unreachable_blocks(function: &mut AirFunction) -> bool {
         }
         match block.terminator {
             AirTerminator::Jump(target) => stack.push(target),
-            AirTerminator::Branch { then_block, else_block, .. } => {
+            AirTerminator::Branch {
+                then_block,
+                else_block,
+                ..
+            } => {
                 stack.push(then_block);
                 stack.push(else_block);
             }
-            AirTerminator::Raise { unwind: Some(target), .. } => stack.push(target),
+            AirTerminator::Raise {
+                unwind: Some(target),
+                ..
+            } => stack.push(target),
             _ => {}
         }
     }
@@ -590,20 +612,31 @@ fn remove_unreachable_blocks(function: &mut AirFunction) -> bool {
                 op.unwind = Some(mapping.get(&target).copied().unwrap_or(fallback));
             }
         }
-        block.terminator = match std::mem::replace(&mut block.terminator, AirTerminator::Unreachable) {
-            AirTerminator::Jump(target) => AirTerminator::Jump(mapping.get(&target).copied().unwrap_or(fallback)),
-            AirTerminator::Branch { condition, then_block, else_block } => AirTerminator::Branch {
-                condition,
-                then_block: mapping.get(&then_block).copied().unwrap_or(fallback),
-                else_block: mapping.get(&else_block).copied().unwrap_or(fallback),
-            },
-            AirTerminator::Raise { value, unwind, span } => AirTerminator::Raise {
-                value,
-                unwind: unwind.map(|target| mapping.get(&target).copied().unwrap_or(fallback)),
-                span,
-            },
-            other => other,
-        };
+        block.terminator =
+            match std::mem::replace(&mut block.terminator, AirTerminator::Unreachable) {
+                AirTerminator::Jump(target) => {
+                    AirTerminator::Jump(mapping.get(&target).copied().unwrap_or(fallback))
+                }
+                AirTerminator::Branch {
+                    condition,
+                    then_block,
+                    else_block,
+                } => AirTerminator::Branch {
+                    condition,
+                    then_block: mapping.get(&then_block).copied().unwrap_or(fallback),
+                    else_block: mapping.get(&else_block).copied().unwrap_or(fallback),
+                },
+                AirTerminator::Raise {
+                    value,
+                    unwind,
+                    span,
+                } => AirTerminator::Raise {
+                    value,
+                    unwind: unwind.map(|target| mapping.get(&target).copied().unwrap_or(fallback)),
+                    span,
+                },
+                other => other,
+            };
     }
     function.entry = mapping.get(&function.entry).copied().unwrap_or(fallback);
     function.blocks = new_blocks;

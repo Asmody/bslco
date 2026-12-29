@@ -35,7 +35,11 @@ fn multiline_string_skips_comment_and_blank_lines_between_continuations() {
         "Текст = \"Первая\n\t// комментарий\n\n\t|Вторая\";",
     );
     let out = lex(&source);
-    assert!(out.diagnostics.is_empty(), "unexpected diagnostics: {:?}", out.diagnostics);
+    assert!(
+        out.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        out.diagnostics
+    );
     let string = out
         .tokens
         .iter()
@@ -64,7 +68,11 @@ fn date_literals_with_separators_and_words_are_valid() {
          Г = '0001-01-01 00:00';\n",
     );
     let out = lex(&source);
-    assert!(out.diagnostics.is_empty(), "unexpected diagnostics: {:?}", out.diagnostics);
+    assert!(
+        out.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        out.diagnostics
+    );
     assert_eq!(
         out.tokens
             .iter()

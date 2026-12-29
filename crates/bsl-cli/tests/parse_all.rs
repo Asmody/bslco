@@ -33,10 +33,7 @@ fn parse_all_reference_corpus() {
     files.sort();
     assert!(!files.is_empty(), "no .os files found under {root}");
 
-    let expected_errors = [
-        "preprocessor/use-fail.os",
-        "preprocessor/multiline-fail.os",
-    ];
+    let expected_errors = ["preprocessor/use-fail.os", "preprocessor/multiline-fail.os"];
     let root_path = Path::new(&root);
     let mut failures = Vec::new();
     let mut unexpected_ok = Vec::new();
@@ -73,8 +70,19 @@ fn parse_all_reference_corpus() {
                 eprintln!("  {}: {}", error.code, error.message);
             }
         }
-        panic!("{} of {} files failed to parse", failures.len(), files.len());
+        panic!(
+            "{} of {} files failed to parse",
+            failures.len(),
+            files.len()
+        );
     }
-    assert!(unexpected_ok.is_empty(), "expected-error fixtures parsed cleanly");
-    println!("parsed {} files ({} expected-error fixtures)", files.len(), expected_errors.len());
+    assert!(
+        unexpected_ok.is_empty(),
+        "expected-error fixtures parsed cleanly"
+    );
+    println!(
+        "parsed {} files ({} expected-error fixtures)",
+        files.len(),
+        expected_errors.len()
+    );
 }

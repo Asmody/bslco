@@ -14,8 +14,7 @@ const RUNTIME_SPECIAL_GLOBALS: &[&str] = &[
 ];
 
 fn spec_names(spec: &FunctionSpec) -> impl Iterator<Item = String> + '_ {
-    std::iter::once(spec.name.to_string())
-        .chain(spec.aliases.iter().map(|alias| alias.to_string()))
+    std::iter::once(spec.name.to_string()).chain(spec.aliases.iter().map(|alias| alias.to_string()))
 }
 
 #[test]
@@ -55,7 +54,11 @@ fn catalog_functions_resolve_to_runtime_builtins() {
 fn builtin_canonical_names_are_in_catalog() {
     let catalog: BTreeMap<String, &str> = FUNCTIONS
         .iter()
-        .flat_map(|spec| spec_names(spec).into_iter().map(move |name| (name.to_lowercase(), spec.name)))
+        .flat_map(|spec| {
+            spec_names(spec)
+                .into_iter()
+                .map(move |name| (name.to_lowercase(), spec.name))
+        })
         .collect();
     for id in BuiltinId::ALL {
         let canonical = id.canonical();
@@ -82,7 +85,10 @@ fn catalog_function_aliases_do_not_collide() {
                 continue; // case variants within one entry (HTTP/Http) are allowed
             }
             if let Some(previous) = owners.insert(lower.clone(), spec.name) {
-                panic!("name '{name}' is declared by both '{previous}' and '{}'", spec.name);
+                panic!(
+                    "name '{name}' is declared by both '{previous}' and '{}'",
+                    spec.name
+                );
             }
         }
     }
@@ -96,7 +102,11 @@ fn vm_only_policy_is_single_source() {
         .map(|name| name.to_lowercase())
         .collect();
     for name in VM_ONLY_GLOBALS {
-        assert_eq!(*name, name.to_lowercase(), "VM-only name must be lowercase: {name}");
+        assert_eq!(
+            *name,
+            name.to_lowercase(),
+            "VM-only name must be lowercase: {name}"
+        );
         assert!(is_vm_only_global(name));
         let is_language_special = matches!(*name, "выполнить" | "рефлектор");
         assert!(

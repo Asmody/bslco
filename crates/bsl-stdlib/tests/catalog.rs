@@ -1,14 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use bsl_stdlib::{
-    is_vm_only_global, FUNCTIONS, GLOBAL_PROPERTIES, TYPES, VM_ONLY_GLOBALS,
-};
+use bsl_stdlib::{is_vm_only_global, FUNCTIONS, GLOBAL_PROPERTIES, TYPES, VM_ONLY_GLOBALS};
 
 #[test]
 fn catalog_primary_names_are_unique_inside_each_namespace() {
     let mut types = BTreeSet::new();
     for spec in TYPES {
-        assert!(types.insert(spec.name.to_lowercase()), "duplicate type {}", spec.name);
+        assert!(
+            types.insert(spec.name.to_lowercase()),
+            "duplicate type {}",
+            spec.name
+        );
     }
     let mut functions = BTreeSet::new();
     for spec in FUNCTIONS {
@@ -40,7 +42,10 @@ fn catalog_function_names_and_aliases_do_not_collide() {
                 continue; // case variants within one entry (HTTP/Http) are allowed
             }
             if let Some(previous) = owners.insert(lower, spec.name) {
-                panic!("name '{name}' is declared by both '{previous}' and '{}'", spec.name);
+                panic!(
+                    "name '{name}' is declared by both '{previous}' and '{}'",
+                    spec.name
+                );
             }
         }
     }

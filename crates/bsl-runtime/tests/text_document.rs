@@ -9,7 +9,10 @@ static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 fn temp_dir(name: &str) -> PathBuf {
     let id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
     let mut path = std::env::temp_dir();
-    path.push(format!("bslco_text_document_{name}_{}_{id}", std::process::id()));
+    path.push(format!(
+        "bslco_text_document_{name}_{}_{id}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
     path
@@ -131,7 +134,15 @@ fn add_line_splits_newlines_and_preserves_empty_and_whitespace() {
 
     let mut expected = String::new();
     for line in [
-        "", "  ", "", "Добрый вечер", "До свидания", "two", "three", "four", "five",
+        "",
+        "  ",
+        "",
+        "Добрый вечер",
+        "До свидания",
+        "two",
+        "three",
+        "four",
+        "five",
     ] {
         expected.push_str(line);
         expected.push('\n');
@@ -182,10 +193,7 @@ fn insert_line_clamps_and_splices_multiline() {
         let arg = s(&mut rt, value);
         call_ok(&mut rt, doc, "ВставитьСтроку", &[Value::int(index), arg]);
     }
-    assert_eq!(
-        doc_text(&mut rt, doc),
-        "first\nminus\nzero\n1\n2\n3\n"
-    );
+    assert_eq!(doc_text(&mut rt, doc), "first\nminus\nzero\n1\n2\n3\n");
 
     let far = s(&mut rt, "Строка 100");
     call_ok(&mut rt, doc, "ВставитьСтроку", &[Value::int(100), far]);
@@ -396,7 +404,12 @@ fn write_and_read_explicit_encodings_and_separator() {
     let custom = new_doc(&mut rt);
     let source = s(&mut rt, &nobom_string);
     let separator = s(&mut rt, "|");
-    call_ok(&mut rt, custom, "Прочитать", &[source, Value::undefined(), separator]);
+    call_ok(
+        &mut rt,
+        custom,
+        "Прочитать",
+        &[source, Value::undefined(), separator],
+    );
     assert_eq!(doc_count(&mut rt, custom), 2);
     assert_eq!(doc_text(&mut rt, custom), "a\nb\n");
 
@@ -427,7 +440,10 @@ fn write_zero_lines_creates_and_truncates_empty_file() {
     let target = s(&mut rt, &path_string);
     call_ok(&mut rt, doc, "Записать", &[target]);
     assert!(path.exists(), "zero-line write must create the file");
-    assert!(fs::read(&path).unwrap().is_empty(), "zero-line write writes no bytes");
+    assert!(
+        fs::read(&path).unwrap().is_empty(),
+        "zero-line write writes no bytes"
+    );
     assert_eq!(used_name(&mut rt, doc), path_string);
 
     fs::write(&path, b"again").unwrap();
@@ -488,9 +504,7 @@ fn file_objects_and_nul_safe_paths() {
     let doc = new_doc(&mut rt);
     add_lines(&mut rt, doc, &["x", "y"]);
     let file_path = s(&mut rt, &path_string);
-    let file = rt
-        .new_object("Файл", &[file_path])
-        .expect("Новый Файл");
+    let file = rt.new_object("Файл", &[file_path]).expect("Новый Файл");
     call_ok(&mut rt, doc, "Записать", &[file]);
     assert_eq!(used_name(&mut rt, doc), path_string);
     let content = fs::read_to_string(&path).unwrap();
@@ -510,8 +524,15 @@ fn file_objects_and_nul_safe_paths() {
     let prior = used_name(&mut rt, doc);
     let missing_value = s(&mut rt, &path_text(&missing));
     let err = err_text(call(&mut rt, doc, "Прочитать", &[missing_value]));
-    assert!(err.contains("Ошибка чтения файла"), "unexpected error: {err}");
-    assert_eq!(used_name(&mut rt, doc), prior, "failed read keeps used name");
+    assert!(
+        err.contains("Ошибка чтения файла"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        used_name(&mut rt, doc),
+        prior,
+        "failed read keeps used name"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -559,12 +580,12 @@ fn arguments_properties_methods_and_bound_methods() {
     ));
 
     let read_only = s(&mut rt, "x");
-    assert!(rt.member_set(doc, "ИспользуемоеИмяФайла", read_only).is_err());
+    assert!(rt
+        .member_set(doc, "ИспользуемоеИмяФайла", read_only)
+        .is_err());
     assert!(rt.member_set(doc, "НетТакогоСвойства", read_only).is_err());
 
-    let bound = rt
-        .member_get(doc, "ПолучитьТекст")
-        .expect("method lookup");
+    let bound = rt.member_get(doc, "ПолучитьТекст").expect("method lookup");
     let id = bound.as_obj().expect("bound method object");
     match rt.heap.get(id).expect("bound method heap object") {
         HeapObject::BoundMethod { receiver, name } => {

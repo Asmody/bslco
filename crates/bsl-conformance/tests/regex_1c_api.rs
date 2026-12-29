@@ -10,10 +10,7 @@ static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 fn one_c_regex_global_api_works_through_standard_conformance_pipeline() {
     let id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
     let mut dir = std::env::temp_dir();
-    dir.push(format!(
-        "bslco_regex_1c_api_{}_{id}",
-        std::process::id()
-    ));
+    dir.push(format!("bslco_regex_1c_api_{}_{id}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let path: PathBuf = dir.join("main.os");

@@ -280,7 +280,8 @@ fn find_toolchain_clang() -> Result<PathBuf, LlvmBuildError> {
         return Ok(clang);
     }
     Err(LlvmBuildError::Toolchain(
-        "clang not found in PATH or standard locations; install LLVM or set BSLCO_CLANG".to_string(),
+        "clang not found in PATH or standard locations; install LLVM or set BSLCO_CLANG"
+            .to_string(),
     ))
 }
 
@@ -805,10 +806,7 @@ mod tests {
             *cache = Some((ToolchainEnvKey::current(), fake));
             previous
         };
-        let _guard = EnvVarGuard::set(
-            "BSLCO_CLANG",
-            "C:/definitely/missing/bslco-clang.exe",
-        );
+        let _guard = EnvVarGuard::set("BSLCO_CLANG", "C:/definitely/missing/bslco-clang.exe");
         let result = discover_toolchain();
         {
             let mut cache = TOOLCHAIN_CACHE
@@ -818,7 +816,9 @@ mod tests {
         }
         let error = result.expect_err("changed BSLCO_CLANG must bypass cached toolchain");
         assert!(
-            error.to_string().contains("BSLCO_CLANG points to missing file"),
+            error
+                .to_string()
+                .contains("BSLCO_CLANG points to missing file"),
             "unexpected error: {error}"
         );
     }

@@ -59,7 +59,11 @@ pub(crate) fn call_builtin(
 }
 
 impl Runtime {
-    pub(crate) fn builtin_ceil(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+    pub(crate) fn builtin_ceil(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
         if args.is_empty() {
             return Err(RuntimeError::InsufficientArguments(name.to_string()));
         }
@@ -124,18 +128,11 @@ fn overflow_error() -> RuntimeError {
 fn missing_optional(value: Option<&Value>) -> bool {
     match value {
         None => true,
-        Some(value) => matches!(
-            value.tag(),
-            ValueTag::Omitted | ValueTag::Undefined
-        ),
+        Some(value) => matches!(value.tag(), ValueTag::Omitted | ValueTag::Undefined),
     }
 }
 
-fn numeric_decimal(
-    heap: &Heap,
-    value: Value,
-    label: &str,
-) -> Result<Decimal, RuntimeError> {
+fn numeric_decimal(heap: &Heap, value: Value, label: &str) -> Result<Decimal, RuntimeError> {
     match value.tag() {
         ValueTag::Int => Ok(Decimal::from_i64(value.as_int().unwrap_or(0))),
         ValueTag::Decimal => ops::decimal_from_value(heap, value),
@@ -332,11 +329,7 @@ fn round(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeE
     Ok(rt.alloc_decimal(rounded))
 }
 
-fn parse_integer_decimal(
-    heap: &Heap,
-    value: Value,
-    label: &str,
-) -> Result<i64, RuntimeError> {
+fn parse_integer_decimal(heap: &Heap, value: Value, label: &str) -> Result<i64, RuntimeError> {
     let decimal = numeric_decimal(heap, value, label)?;
     decimal.to_i64_exact().ok_or_else(|| {
         RuntimeError::Bsl(format!(
@@ -455,9 +448,7 @@ fn wide_mul_round29(left: &Decimal, right: &Decimal) -> Result<Decimal, RuntimeE
         let mut carry = 0u32;
         for (right_index, &right_digit) in right_digits.iter().enumerate() {
             let index = left_index + right_index;
-            let sum = product[index]
-                + u32::from(left_digit) * u32::from(right_digit)
-                + carry;
+            let sum = product[index] + u32::from(left_digit) * u32::from(right_digit) + carry;
             product[index] = sum % 10;
             carry = sum / 10;
         }
@@ -636,11 +627,7 @@ fn comparison_error(heap: &Heap, left: Value, right: Value) -> RuntimeError {
     ))
 }
 
-fn compare_numbers(
-    heap: &Heap,
-    left: Value,
-    right: Value,
-) -> Result<Ordering, RuntimeError> {
+fn compare_numbers(heap: &Heap, left: Value, right: Value) -> Result<Ordering, RuntimeError> {
     if let (Some(left), Some(right)) = (left.as_int(), right.as_int()) {
         return Ok(left.cmp(&right));
     }

@@ -23,7 +23,8 @@ impl Runtime {
     }
 
     pub fn make_ref_index(&mut self, object: Value, index: Value) -> ObjId {
-        self.heap.alloc(HeapObject::Ref(RefTarget::Index { object, index }))
+        self.heap
+            .alloc(HeapObject::Ref(RefTarget::Index { object, index }))
     }
 
     pub fn ref_get(&mut self, reference: Value) -> Result<Value, RuntimeError> {
@@ -102,7 +103,9 @@ impl Runtime {
         let args = self.deref_args(args)?;
         match crate::ops::lower_name(type_name).as_str() {
             "массив" | "array" => self.new_array_object(&args),
-            "фиксированныймассив" | "fixedarray" => self.new_fixed_array_object(&args),
+            "фиксированныймассив" | "fixedarray" => {
+                self.new_fixed_array_object(&args)
+            }
             "структура" | "structure" => {
                 let fields = self.structure_fields_from_args(&args, false)?;
                 let id = self.heap.alloc(HeapObject::Structure(fields));
@@ -114,8 +117,12 @@ impl Runtime {
                 Ok(Value::obj(id))
             }
             "соответствие" | "map" => self.new_map_object(&args),
-            "фиксированноесоответствие" | "fixedmap" => self.new_fixed_map_object(&args),
-            "уникальныйидентификатор" | "uuid" => self.new_uuid_object(&args),
+            "фиксированноесоответствие" | "fixedmap" => {
+                self.new_fixed_map_object(&args)
+            }
+            "уникальныйидентификатор" | "uuid" => {
+                self.new_uuid_object(&args)
+            }
             "чтениеjson" | "jsonreader" => Ok(crate::json::new_reader(self)),
             "записьjson" | "jsonwriter" => crate::json::new_writer(self, &args),
             "параметрызаписиjson" | "jsonwriteparams" => {
@@ -159,17 +166,31 @@ impl Runtime {
             "текстовыйдокумент" | "textdocument" => {
                 crate::text_document::new_text_document(self, &args)
             }
-            "потоквпамяти" | "memorystream" => crate::streams::new_memory_stream(self, &args),
-            "файловыйпоток" | "filestream" => crate::streams::new_file_stream(self, &args),
-            "чтениеданных" | "datareader" => crate::streams::new_data_reader(self, &args),
-            "хешированиеданных" | "hashingdata" => crate::hashing::new_hashing_data(self, &args),
-            "двоичныеданные" | "binarydata" => crate::streams::new_binary_data(self, &args),
-            "буфердвоичныхданных" | "binarybuffer" => crate::binary_buffer::new_buffer(self, &args),
+            "потоквпамяти" | "memorystream" => {
+                crate::streams::new_memory_stream(self, &args)
+            }
+            "файловыйпоток" | "filestream" => {
+                crate::streams::new_file_stream(self, &args)
+            }
+            "чтениеданных" | "datareader" => {
+                crate::streams::new_data_reader(self, &args)
+            }
+            "хешированиеданных" | "hashingdata" => {
+                crate::hashing::new_hashing_data(self, &args)
+            }
+            "двоичныеданные" | "binarydata" => {
+                crate::streams::new_binary_data(self, &args)
+            }
+            "буфердвоичныхданных" | "binarybuffer" => {
+                crate::binary_buffer::new_buffer(self, &args)
+            }
             "генераторслучайныхчисел" | "randomnumbergenerator" | "randomgenerator" => {
                 self.new_random_generator_object(&args)
             }
             "действие" | "action" => self.new_action_object(&args),
-            "записьданных" | "datawriter" => crate::streams::new_data_writer(self, &args),
+            "записьданных" | "datawriter" => {
+                crate::streams::new_data_writer(self, &args)
+            }
             "таблицазначений" | "valuetable" => Ok(table::new_value_table(self)),
             "деревозначений" | "valuetree" => Ok(tree::new_value_tree(self)),
             "файл" | "file" => self.new_file_object(&args),
@@ -179,8 +200,12 @@ impl Runtime {
             "информацияодиске" | "driveinfo" => {
                 crate::drive_info::new_drive_info_object(self, &args)
             }
-            "информацияобошибке" | "errorinfo" => self.new_error_info_object(&args),
-            "регулярноевыражение" | "regex" => crate::regex::new_pattern_object(self, &args),
+            "информацияобошибке" | "errorinfo" => {
+                self.new_error_info_object(&args)
+            }
+            "регулярноевыражение" | "regex" => {
+                crate::regex::new_pattern_object(self, &args)
+            }
             "интернетпрокси" | "internetproxy" => {
                 crate::http::new_proxy_object(self, &args)
             }
@@ -228,7 +253,9 @@ impl Runtime {
                 }
             }
         } else {
-            [0x4f, 0x53, 0x2e, 0x52, 0x61, 0x6e, 0x64, 0x21, 0, 0, 0, 0, 0, 0, 0, 0]
+            [
+                0x4f, 0x53, 0x2e, 0x52, 0x61, 0x6e, 0x64, 0x21, 0, 0, 0, 0, 0, 0, 0, 0,
+            ]
         };
         let mut state = 0u64;
         for chunk in seed_bytes.chunks_exact(8) {
@@ -246,11 +273,9 @@ impl Runtime {
         if z == 0 {
             z = 0x9E3779B97F4A7C15;
         }
-        let id = self
-            .heap
-            .alloc(HeapObject::RandomGenerator(Box::new(
-                crate::heap::RandomGeneratorState { state: z },
-            )));
+        let id = self.heap.alloc(HeapObject::RandomGenerator(Box::new(
+            crate::heap::RandomGeneratorState { state: z },
+        )));
         Ok(Value::obj(id))
     }
 
@@ -280,12 +305,12 @@ impl Runtime {
                 "Имя метода действия не должно быть пустым".to_string(),
             ));
         }
-        let id = self.heap.alloc(HeapObject::Action(Box::new(
-            crate::heap::ActionState {
+        let id = self
+            .heap
+            .alloc(HeapObject::Action(Box::new(crate::heap::ActionState {
                 receiver,
                 method_name,
-            },
-        )));
+            })));
         Ok(Value::obj(id))
     }
 
@@ -324,7 +349,11 @@ impl Runtime {
         }
         let mut state = match self.heap.get(id)? {
             HeapObject::RandomGenerator(state) => state.state,
-            _ => return Err(RuntimeError::Bsl("Ожидался генератор случайных чисел".to_string())),
+            _ => {
+                return Err(RuntimeError::Bsl(
+                    "Ожидался генератор случайных чисел".to_string(),
+                ))
+            }
         };
         // SplitMix64 generator.
         state = state.wrapping_add(0x9E3779B97F4A7C15);
@@ -357,9 +386,7 @@ impl Runtime {
             {
                 String::new()
             }
-            Some(value) if value.tag() == ValueTag::Str => {
-                ops::decode_string(&self.heap, value)?
-            }
+            Some(value) if value.tag() == ValueTag::Str => ops::decode_string(&self.heap, value)?,
             Some(value) => {
                 return Err(constructor_type_error(
                     &self.heap,
@@ -372,8 +399,7 @@ impl Runtime {
             let valid_stack = match stack.tag() {
                 ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => true,
                 ValueTag::Obj => match stack.as_obj().map(|id| self.heap.get(id)) {
-                    Some(Ok(HeapObject::Array(_)))
-                    | Some(Ok(HeapObject::FixedArray(_))) => true,
+                    Some(Ok(HeapObject::Array(_))) | Some(Ok(HeapObject::FixedArray(_))) => true,
                     _ => false,
                 },
                 _ => false,
@@ -538,8 +564,7 @@ impl Runtime {
         }
         if args.len() > 1 {
             return Err(RuntimeError::Bsl(
-                "Недопустимое количество аргументов конструктора ФиксированногоМассива"
-                    .to_string(),
+                "Недопустимое количество аргументов конструктора ФиксированногоМассива".to_string(),
             ));
         }
         let items = match self.array_snapshot(args[0])? {
@@ -567,13 +592,7 @@ impl Runtime {
         }
         let entries = match self.map_snapshot(args[0])? {
             Some(entries) => entries,
-            None => {
-                return Err(constructor_type_error(
-                    &self.heap,
-                    "Соответствия",
-                    args[0],
-                ))
-            }
+            None => return Err(constructor_type_error(&self.heap, "Соответствия", args[0])),
         };
         let state = collections::build_map_state(&self.heap, entries)?;
         let id = self.heap.alloc(HeapObject::Map(Box::new(state)));
@@ -612,9 +631,7 @@ impl Runtime {
             return Ok(None);
         };
         match self.heap.get(id)? {
-            HeapObject::Array(items) | HeapObject::FixedArray(items) => {
-                Ok(Some(items.clone()))
-            }
+            HeapObject::Array(items) | HeapObject::FixedArray(items) => Ok(Some(items.clone())),
             _ => Ok(None),
         }
     }
@@ -681,15 +698,20 @@ impl Runtime {
                         for (key, value) in fields {
                             let key_value = self.alloc_string(&key);
                             let id = self.heap.alloc(HeapObject::KeyValue(Box::new(
-                                crate::heap::KeyValueState { key: key_value, value },
+                                crate::heap::KeyValueState {
+                                    key: key_value,
+                                    value,
+                                },
                             )));
                             pairs.push(Value::obj(id));
                         }
                         pairs
                     }
                     HeapObject::Map(map) => {
-                        let entries: Vec<(Value, Value)> =
-                            map.live_entries().map(|(key, value)| (*key, *value)).collect();
+                        let entries: Vec<(Value, Value)> = map
+                            .live_entries()
+                            .map(|(key, value)| (*key, *value))
+                            .collect();
                         let mut pairs = Vec::with_capacity(entries.len());
                         for (key, value) in entries {
                             let id = self.heap.alloc(HeapObject::KeyValue(Box::new(

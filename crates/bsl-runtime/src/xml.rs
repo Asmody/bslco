@@ -171,9 +171,7 @@ pub(crate) fn xml_value(
         }
         "уникальныйидентификатор" => {
             let bytes = parse_uuid(&text).map_err(|_| {
-                xml_error(format!(
-                    "Некорректный уникальный идентификатор: '{text}'"
-                ))
+                xml_error(format!("Некорректный уникальный идентификатор: '{text}'"))
             })?;
             let id = runtime.heap.alloc(HeapObject::Uuid { bytes });
             Ok(Value::obj(id))

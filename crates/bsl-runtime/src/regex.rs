@@ -153,9 +153,7 @@ impl ClassItem {
                     if folded >= *low && folded <= *high {
                         return true;
                     }
-                    if low_folded <= high_folded
-                        && folded >= *low_folded
-                        && folded <= *high_folded
+                    if low_folded <= high_folded && folded >= *low_folded && folded <= *high_folded
                     {
                         return true;
                     }
@@ -426,12 +424,7 @@ impl<'a> Parser<'a> {
                         if low > high {
                             return Err(pattern_error("неверный диапазон в классе символов"));
                         }
-                        items.push(ClassItem::Range(
-                            low,
-                            high,
-                            fold_unit(low),
-                            fold_unit(high),
-                        ));
+                        items.push(ClassItem::Range(low, high, fold_unit(low), fold_unit(high)));
                     }
                     ClassAtom::Item(_) => {
                         return Err(pattern_error("недопустимый диапазон в классе символов"));
@@ -579,9 +572,7 @@ impl<'a> Parser<'a> {
             digits += 1;
             value = value
                 .checked_mul(10)
-                .and_then(|value| {
-                    value.checked_add((unit - byte(b'0')) as usize)
-                })
+                .and_then(|value| value.checked_add((unit - byte(b'0')) as usize))
                 .ok_or_else(|| pattern_error("слишком большое значение квантификатора"))?;
             if value > MAX_REPEAT_COPIES {
                 return Err(pattern_error("слишком большое значение квантификатора"));
@@ -620,11 +611,7 @@ impl Compiler {
         Ok(self.insts.len() - 1)
     }
 
-    fn compile_expr(
-        &mut self,
-        expr: &Expr,
-        mapping: &[usize],
-    ) -> Result<(), RuntimeError> {
+    fn compile_expr(&mut self, expr: &Expr, mapping: &[usize]) -> Result<(), RuntimeError> {
         if self.depth >= MAX_COMPILE_DEPTH {
             return Err(pattern_error("слишком глубокая вложенность выражения"));
         }
@@ -634,11 +621,7 @@ impl Compiler {
         result
     }
 
-    fn compile_expr_inner(
-        &mut self,
-        expr: &Expr,
-        mapping: &[usize],
-    ) -> Result<(), RuntimeError> {
+    fn compile_expr_inner(&mut self, expr: &Expr, mapping: &[usize]) -> Result<(), RuntimeError> {
         match expr {
             Expr::Empty => {}
             Expr::Char(unit) => {
@@ -698,11 +681,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn compile_alt(
-        &mut self,
-        branches: &[Expr],
-        mapping: &[usize],
-    ) -> Result<(), RuntimeError> {
+    fn compile_alt(&mut self, branches: &[Expr], mapping: &[usize]) -> Result<(), RuntimeError> {
         if branches.is_empty() {
             return Ok(());
         }
@@ -872,9 +851,7 @@ impl Regex {
         let last_start = if hints.anchored { 0 } else { input.len() };
         for start in from..=last_start {
             if let Some(expected) = hints.first_unit {
-                if start >= input.len()
-                    || !units_equal(input[start], expected, flags.ignore_case)
-                {
+                if start >= input.len() || !units_equal(input[start], expected, flags.ignore_case) {
                     continue;
                 }
             }
@@ -1062,11 +1039,7 @@ impl Regex {
         Ok(())
     }
 
-    pub fn split(
-        &self,
-        input: &[u16],
-        flags: RegexFlags,
-    ) -> Result<Vec<Vec<u16>>, RuntimeError> {
+    pub fn split(&self, input: &[u16], flags: RegexFlags) -> Result<Vec<Vec<u16>>, RuntimeError> {
         let mut parts = Vec::new();
         let mut last = 0usize;
         self.for_each_match(input, flags, false, |found| {
@@ -1136,8 +1109,7 @@ impl Regex {
             let mut failed = false;
             match &self.program[pc] {
                 Inst::Char(expected) => {
-                    if pos < input.len() && units_equal(input[pos], *expected, flags.ignore_case)
-                    {
+                    if pos < input.len() && units_equal(input[pos], *expected, flags.ignore_case) {
                         pos += 1;
                         pc += 1;
                     } else {
@@ -1161,8 +1133,8 @@ impl Regex {
                     }
                 }
                 Inst::Start => {
-                    let at_start = pos == 0
-                        || (flags.multiline && pos > 0 && input[pos - 1] == 0x0A);
+                    let at_start =
+                        pos == 0 || (flags.multiline && pos > 0 && input[pos - 1] == 0x0A);
                     if at_start {
                         pc += 1;
                     } else {
@@ -1615,11 +1587,7 @@ fn units_equal(left: u16, right: u16, ignore_case: bool) -> bool {
 
 // Runtime object integration.
 
-fn expect_method_args(
-    name: &str,
-    args: &[Value],
-    expected: usize,
-) -> Result<(), RuntimeError> {
+fn expect_method_args(name: &str, args: &[Value], expected: usize) -> Result<(), RuntimeError> {
     if args.len() < expected {
         return Err(RuntimeError::InsufficientArguments(name.to_string()));
     }
@@ -1649,8 +1617,7 @@ fn string_argument<'a>(
         });
     }
     Ok(std::borrow::Cow::Borrowed(ops::string_units(
-        &rt.heap,
-        value,
+        &rt.heap, value,
     )?))
 }
 
@@ -1705,10 +1672,7 @@ fn group_state(heap: &Heap, id: ObjId) -> Result<&RegexGroupState, RuntimeError>
     }
 }
 
-pub(crate) fn new_pattern_object(
-    rt: &mut Runtime,
-    args: &[Value],
-) -> Result<Value, RuntimeError> {
+pub(crate) fn new_pattern_object(rt: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
     if args.is_empty() {
         return Err(RuntimeError::Bsl(
             "Недостаточно фактических параметров: не указан шаблон регулярного выражения"
@@ -1717,8 +1681,7 @@ pub(crate) fn new_pattern_object(
     }
     if args.len() > 1 {
         return Err(RuntimeError::Bsl(
-            "Слишком много фактических параметров для конструктора РегулярноеВыражение"
-                .to_string(),
+            "Слишком много фактических параметров для конструктора РегулярноеВыражение".to_string(),
         ));
     }
     let argument = args[0];
@@ -1730,11 +1693,13 @@ pub(crate) fn new_pattern_object(
     }
     let pattern = ops::string_units(&rt.heap, argument)?;
     let regex = Regex::compile_utf16(pattern)?;
-    let id = rt.heap.alloc(HeapObject::RegexPattern(Box::new(RegexPatternState {
-        regex,
-        ignore_case: true,
-        multiline: true,
-    })));
+    let id = rt
+        .heap
+        .alloc(HeapObject::RegexPattern(Box::new(RegexPatternState {
+            regex,
+            ignore_case: true,
+            multiline: true,
+        })));
     Ok(Value::obj(id))
 }
 
@@ -1753,20 +1718,16 @@ pub(crate) fn alloc_group(rt: &mut Runtime, group: Capture) -> Value {
 }
 
 fn alloc_match_collection(rt: &mut Runtime, matches: Vec<RegexMatch>) -> Value {
-    let id = rt
-        .heap
-        .alloc(HeapObject::RegexMatchCollection(RegexMatchCollectionState {
-            matches,
-        }));
+    let id = rt.heap.alloc(HeapObject::RegexMatchCollection(
+        RegexMatchCollectionState { matches },
+    ));
     Value::obj(id)
 }
 
 fn alloc_group_collection(rt: &mut Runtime, groups: Vec<Capture>) -> Value {
-    let id = rt
-        .heap
-        .alloc(HeapObject::RegexGroupCollection(RegexGroupCollectionState {
-            groups,
-        }));
+    let id = rt.heap.alloc(HeapObject::RegexGroupCollection(
+        RegexGroupCollectionState { groups },
+    ));
     Value::obj(id)
 }
 
@@ -1785,7 +1746,10 @@ pub(crate) fn is_pattern_method(name: &str) -> bool {
 }
 
 pub(crate) fn is_match_collection_method(name: &str) -> bool {
-    matches!(crate::ops::lower_name(name).as_str(), "количество" | "count")
+    matches!(
+        crate::ops::lower_name(name).as_str(),
+        "количество" | "count"
+    )
 }
 
 pub(crate) fn is_group_collection_method(name: &str) -> bool {
@@ -2161,9 +2125,7 @@ fn optional_regex_bool(
         {
             Ok(default)
         }
-        Some(value) if value.tag() == ValueTag::Bool => {
-            Ok(value.as_bool().unwrap_or(false))
-        }
+        Some(value) if value.tag() == ValueTag::Bool => Ok(value.as_bool().unwrap_or(false)),
         Some(value) => Err(RuntimeError::TypeMismatch {
             expected: "Булево",
             actual: ops::type_name(&rt.heap, value),
@@ -2203,27 +2165,20 @@ fn regex_flags(ignore_case: bool, multiline: bool) -> RegexFlags {
 }
 
 fn alloc_search_result(rt: &mut Runtime, mat: Option<RegexMatch>) -> Value {
-    let id = rt
-        .heap
-        .alloc(HeapObject::RegexSearchResult(Box::new(RegexSearchResultState {
-            mat,
-        })));
+    let id = rt.heap.alloc(HeapObject::RegexSearchResult(Box::new(
+        RegexSearchResultState { mat },
+    )));
     Value::obj(id)
 }
 
 fn alloc_search_group(rt: &mut Runtime, group: Capture) -> Value {
-    let id = rt
-        .heap
-        .alloc(HeapObject::RegexSearchGroup(Box::new(RegexSearchGroupState {
-            group,
-        })));
+    let id = rt.heap.alloc(HeapObject::RegexSearchGroup(Box::new(
+        RegexSearchGroupState { group },
+    )));
     Value::obj(id)
 }
 
-fn search_result_state(
-    heap: &Heap,
-    id: ObjId,
-) -> Result<&RegexSearchResultState, RuntimeError> {
+fn search_result_state(heap: &Heap, id: ObjId) -> Result<&RegexSearchResultState, RuntimeError> {
     match heap.get(id)? {
         HeapObject::RegexSearchResult(state) => Ok(state),
         _ => Err(RuntimeError::InvalidOperand(
@@ -2342,11 +2297,7 @@ pub(crate) fn call_search_result_method(
     }
 }
 
-fn regex_like(
-    rt: &mut Runtime,
-    args: &[Value],
-    name: &str,
-) -> Result<Value, RuntimeError> {
+fn regex_like(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
     expect_builtin_args(name, args, 2, 4)?;
     let input = string_argument(rt, args[0])?;
     let pattern = string_argument(rt, args[1])?;
@@ -2357,11 +2308,7 @@ fn regex_like(
     Ok(Value::bool(matched))
 }
 
-fn regex_find_all(
-    rt: &mut Runtime,
-    args: &[Value],
-    name: &str,
-) -> Result<Value, RuntimeError> {
+fn regex_find_all(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
     expect_builtin_args(name, args, 2, 4)?;
     let input = string_argument(rt, args[0])?;
     let pattern = string_argument(rt, args[1])?;
@@ -2376,11 +2323,7 @@ fn regex_find_all(
     Ok(rt.alloc_array(items))
 }
 
-fn regex_replace(
-    rt: &mut Runtime,
-    args: &[Value],
-    name: &str,
-) -> Result<Value, RuntimeError> {
+fn regex_replace(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
     expect_builtin_args(name, args, 3, 5)?;
     let input = string_argument(rt, args[0])?;
     let pattern = string_argument(rt, args[1])?;
@@ -2388,19 +2331,11 @@ fn regex_replace(
     let ignore_case = optional_regex_bool(rt, args.get(3), false)?;
     let multiline = optional_regex_bool(rt, args.get(4), false)?;
     let regex = Regex::compile_utf16(&pattern)?;
-    let result = regex.replace_all(
-        &input,
-        &replacement,
-        regex_flags(ignore_case, multiline),
-    )?;
+    let result = regex.replace_all(&input, &replacement, regex_flags(ignore_case, multiline))?;
     Ok(rt.alloc_string_utf16(result))
 }
 
-fn regex_find(
-    rt: &mut Runtime,
-    args: &[Value],
-    name: &str,
-) -> Result<Value, RuntimeError> {
+fn regex_find(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
     expect_builtin_args(name, args, 2, 7)?;
     let input = string_argument(rt, args[0])?;
     let pattern = string_argument(rt, args[1])?;

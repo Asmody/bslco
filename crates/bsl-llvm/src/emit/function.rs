@@ -656,13 +656,7 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
                         | BinaryOp::Gt
                         | BinaryOp::Ge
                 ) {
-                    self.emit_binary_fast(
-                        *op,
-                        &left_ptr,
-                        &right_ptr,
-                        &dest_ptr,
-                        unwind,
-                    );
+                    self.emit_binary_fast(*op, &left_ptr, &right_ptr, &dest_ptr, unwind);
                 } else {
                     self.emit_status_invoke(
                         "@bsl_binary",
@@ -942,9 +936,7 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
             "{existing} = load %bsl.Value, ptr {slot_ptr}, align 8"
         ));
         let tag = self.temp("tag");
-        self.emit_line(&format!(
-            "{tag} = extractvalue %bsl.Value {existing}, 0"
-        ));
+        self.emit_line(&format!("{tag} = extractvalue %bsl.Value {existing}, 0"));
         let is_ref = self.temp("isref");
         self.emit_line(&format!("{is_ref} = icmp eq i8 {tag}, 9"));
         let fast = self.next_label("loc.set.fast");
@@ -1056,9 +1048,7 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
         let fast = self.next_label("bin.fast");
         let slow = self.next_label("bin.slow");
         let join = self.next_label("bin.join");
-        self.emit_line(&format!(
-            "br i1 {both_int}, label %{fast}, label %{slow}"
-        ));
+        self.emit_line(&format!("br i1 {both_int}, label %{fast}, label %{slow}"));
         self.label(&fast);
         let left = self.temp("l");
         self.emit_line(&format!("{left} = extractvalue %bsl.Value {left_value}, 2"));
@@ -1080,11 +1070,11 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
                 let result = self.temp("sum");
                 self.emit_line(&format!("{result} = extractvalue {{ i64, i1 }} {pair}, 0"));
                 let overflow = self.temp("ov");
-                self.emit_line(&format!("{overflow} = extractvalue {{ i64, i1 }} {pair}, 1"));
-                let ok = self.next_label("bin.ok");
                 self.emit_line(&format!(
-                    "br i1 {overflow}, label %{slow}, label %{ok}"
+                    "{overflow} = extractvalue {{ i64, i1 }} {pair}, 1"
                 ));
+                let ok = self.next_label("bin.ok");
+                self.emit_line(&format!("br i1 {overflow}, label %{slow}, label %{ok}"));
                 self.label(&ok);
                 Some((result, 3u8))
             }
@@ -1110,9 +1100,7 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
                     let inexact = self.temp("inexact");
                     self.emit_line(&format!("{inexact} = icmp ne i64 {remainder}, 0"));
                     let exact = self.next_label("bin.exact");
-                    self.emit_line(&format!(
-                        "br i1 {inexact}, label %{slow}, label %{exact}"
-                    ));
+                    self.emit_line(&format!("br i1 {inexact}, label %{slow}, label %{exact}"));
                     self.label(&exact);
                     let result = self.temp("q");
                     self.emit_line(&format!("{result} = sdiv i64 {left}, {right}"));
@@ -1361,7 +1349,11 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
                 ));
                 self.emit_line("br label %bsl.exit.ok");
             }
-            AirTerminator::Raise { value, unwind, span } => {
+            AirTerminator::Raise {
+                value,
+                unwind,
+                span,
+            } => {
                 let status = self.temp("st");
                 match value {
                     Some(value) => {

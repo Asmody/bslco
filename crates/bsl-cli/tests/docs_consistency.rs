@@ -10,7 +10,8 @@ fn repo_path(relative: &str) -> PathBuf {
 
 fn read_repo_file(relative: &str) -> String {
     let path = repo_path(relative);
-    fs::read_to_string(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+    fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
 }
 
 fn assert_contains(haystack: &str, needle: &str, context: &str) {
@@ -40,11 +41,7 @@ fn architecture_doc_has_required_sections() {
         "§7.4",
         "2026-12-28-review-fixes-compute-benchmarks.md",
     ] {
-        assert_contains(
-            &text,
-            needle,
-            "docs/architecture.md (benchmark/DoD notes)",
-        );
+        assert_contains(&text, needle, "docs/architecture.md (benchmark/DoD notes)");
     }
     assert!(
         !text.contains("docs/superpowers") && !text.contains("m1-t2-audit"),

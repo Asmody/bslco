@@ -1,12 +1,14 @@
-use bsl_semantics::{
-    bind_module, BindResult, ContextRegistry, HirExpr, HirStmt, SymbolKind,
-};
+use bsl_semantics::{bind_module, BindResult, ContextRegistry, HirExpr, HirStmt, SymbolKind};
 use bsl_syntax::{parse_module, SourceId, SourceText};
 
 fn bind(src: &str) -> BindResult {
     let text = SourceText::new(SourceId(0), "t.os", src);
     let parsed = parse_module(&text);
-    assert!(parsed.diagnostics.is_empty(), "parse: {:?}", parsed.diagnostics);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "parse: {:?}",
+        parsed.diagnostics
+    );
     bind_module(&parsed.module, &ContextRegistry::new())
 }
 
@@ -36,7 +38,11 @@ fn if_while_for_foreach_bind_nested_bodies() {
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     let body = &result.module.methods[0].body;
     match &body[0] {
-        HirStmt::If { branches, else_branch, .. } => {
+        HirStmt::If {
+            branches,
+            else_branch,
+            ..
+        } => {
             assert_eq!(branches.len(), 2);
             assert!(branches[0].1.len() == 1);
             assert!(branches[1].1.len() == 1);
@@ -80,7 +86,10 @@ fn implicit_local_from_nested_branch_is_visible_after_branch() {
     assert_eq!(symbols, vec![SymbolKind::LocalVar]);
     assert!(matches!(
         &result.module.methods[0].body[1],
-        HirStmt::Return { value: Some(HirExpr::Var { .. }), .. }
+        HirStmt::Return {
+            value: Some(HirExpr::Var { .. }),
+            ..
+        }
     ));
 }
 
@@ -126,7 +135,10 @@ fn invalid_assignment_targets_are_diagnosed() {
     );
     let codes: Vec<_> = result.diagnostics.iter().map(|d| d.code).collect();
     assert_eq!(
-        codes.iter().filter(|c| **c == "sem.invalid_assignment_target").count(),
+        codes
+            .iter()
+            .filter(|c| **c == "sem.invalid_assignment_target")
+            .count(),
         2,
         "{codes:?}"
     );
@@ -142,7 +154,12 @@ fn foreach_loop_variable_requires_valid_lvalue() {
          КонецПроцедуры",
     );
     let codes: Vec<_> = invalid.diagnostics.iter().map(|d| d.code).collect();
-    assert_eq!(codes, vec!["sem.invalid_assignment_target"], "{:?}", invalid.diagnostics);
+    assert_eq!(
+        codes,
+        vec!["sem.invalid_assignment_target"],
+        "{:?}",
+        invalid.diagnostics
+    );
 
     let valid = bind(
         "Перем Массив;\n\
@@ -153,7 +170,10 @@ fn foreach_loop_variable_requires_valid_lvalue() {
     );
     assert!(valid.diagnostics.is_empty(), "{:?}", valid.diagnostics);
     match &valid.module.methods[0].body[0] {
-        HirStmt::ForEach { var: HirExpr::Var { symbol, .. }, .. } => {
+        HirStmt::ForEach {
+            var: HirExpr::Var { symbol, .. },
+            ..
+        } => {
             assert_eq!(valid.module.symbols.get(*symbol).kind, SymbolKind::LocalVar);
         }
         other => panic!("unexpected stmt: {other:?}"),
@@ -169,6 +189,9 @@ fn module_body_control_flow_binds_with_module_scope() {
          КонецЕсли;",
     );
     // Начать is unknown → diagnostic, but control flow itself binds.
-    assert!(result.diagnostics.iter().any(|d| d.code == "sem.unknown_identifier"));
+    assert!(result
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "sem.unknown_identifier"));
     assert!(matches!(result.module.body[0], HirStmt::If { .. }));
 }

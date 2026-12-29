@@ -13,8 +13,7 @@ use crate::runtime::Runtime;
 use crate::value::{ObjId, Value, ValueTag};
 
 pub(crate) const CLOSED_STREAM_MESSAGE: &str = "Ошибка обращения к закрытому потоку";
-pub(crate) const READ_ONLY_STREAM_MESSAGE: &str =
-    "Попытка записи в поток не поддерживающий запись";
+pub(crate) const READ_ONLY_STREAM_MESSAGE: &str = "Попытка записи в поток не поддерживающий запись";
 
 fn closed_stream_error() -> RuntimeError {
     RuntimeError::Bsl(CLOSED_STREAM_MESSAGE.to_string())
@@ -139,11 +138,16 @@ fn base64_value_builtin(runtime: &mut Runtime, args: &[Value]) -> Result<Value, 
     expect_exact_arg_count("Base64Значение", args, 1)?;
     let text = string_arg(&runtime.heap, args[0])?;
     let data = crate::encoding::base64_decode(&text)?;
-    let id = runtime.heap.alloc(HeapObject::BinaryData(BinaryDataState { data }));
+    let id = runtime
+        .heap
+        .alloc(HeapObject::BinaryData(BinaryDataState { data }));
     Ok(Value::obj(id))
 }
 
-pub(crate) fn new_memory_stream(runtime: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
+pub(crate) fn new_memory_stream(
+    runtime: &mut Runtime,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
     expect_arg_range("ПотокВПамяти", args, 0, 1)?;
     let mut data = Vec::new();
     if let Some(arg) = args.first().copied() {
@@ -192,11 +196,16 @@ pub(crate) fn new_memory_stream(runtime: &mut Runtime, args: &[Value]) -> Result
     Ok(Value::obj(id))
 }
 
-pub(crate) fn new_binary_data(runtime: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
+pub(crate) fn new_binary_data(
+    runtime: &mut Runtime,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
     expect_arg_range("ДвоичныеДанные", args, 1, 1)?;
     let raw = string_arg(&runtime.heap, args[0])?;
     let data = filesystem::read_binary_file(&raw)?;
-    let id = runtime.heap.alloc(HeapObject::BinaryData(BinaryDataState { data }));
+    let id = runtime
+        .heap
+        .alloc(HeapObject::BinaryData(BinaryDataState { data }));
     Ok(Value::obj(id))
 }
 
@@ -214,10 +223,7 @@ fn binary_data_slice<'a>(runtime: &'a Runtime, value: Value) -> Result<&'a [u8],
     })
 }
 
-fn binary_data_slice_by_id<'a>(
-    runtime: &'a Runtime,
-    id: ObjId,
-) -> Result<&'a [u8], RuntimeError> {
+fn binary_data_slice_by_id<'a>(runtime: &'a Runtime, id: ObjId) -> Result<&'a [u8], RuntimeError> {
     match runtime.heap.get(id)? {
         HeapObject::BinaryData(state) => Ok(state.data.as_slice()),
         _ => Err(RuntimeError::InvalidOperand(
@@ -352,7 +358,9 @@ pub(crate) fn parse_bom_flag(
                     if enum_name.eq_ignore_ascii_case("ИспользованиеByteOrderMark") {
                         return match crate::ops::lower_name(value_name).as_str() {
                             "использовать" | "use" => Ok(true),
-                            "неиспользовать" | "donotuse" | "do not use" | "none" => Ok(false),
+                            "неиспользовать" | "donotuse" | "do not use" | "none" => {
+                                Ok(false)
+                            }
                             _ => Err(RuntimeError::TypeMismatch {
                                 expected: "ИспользованиеByteOrderMark",
                                 actual: value_name.clone(),
@@ -395,7 +403,9 @@ fn binary_data_from_string_builtin(
     let encoding = optional_text_encoding(runtime, args.get(1).copied())?;
     let add_bom = parse_bom_flag(runtime, args.get(2).copied())?;
     let data = string_to_binary_bytes(&text, encoding, add_bom);
-    let id = runtime.heap.alloc(HeapObject::BinaryData(BinaryDataState { data }));
+    let id = runtime
+        .heap
+        .alloc(HeapObject::BinaryData(BinaryDataState { data }));
     Ok(Value::obj(id))
 }
 
@@ -427,7 +437,10 @@ fn memory_stream_from_value(
     })
 }
 
-pub(crate) fn new_data_writer(runtime: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
+pub(crate) fn new_data_writer(
+    runtime: &mut Runtime,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
     expect_arg_range("ЗаписьДанных", args, 1, 2)?;
     let stream = memory_stream_from_value(runtime, args[0])?;
     let encoding = match args.get(1).copied() {
@@ -547,8 +560,12 @@ pub(crate) fn memory_stream_get_property(
     };
     let inner = state.inner.borrow();
     match ops::lower_name(name).as_str() {
-        "доступназапись" | "canwrite" => Ok(Some(Value::bool(state.writable && !inner.closed))),
-        "доступноизменениепозиции" | "canseek" => Ok(Some(Value::bool(!inner.closed))),
+        "доступназапись" | "canwrite" => {
+            Ok(Some(Value::bool(state.writable && !inner.closed)))
+        }
+        "доступноизменениепозиции" | "canseek" => {
+            Ok(Some(Value::bool(!inner.closed)))
+        }
         "доступночтение" | "canread" => Ok(Some(Value::bool(!inner.closed))),
         _ => Ok(None),
     }
@@ -564,14 +581,24 @@ pub(crate) fn file_stream_get_property(
         _ => return Ok(None),
     };
     match ops::lower_name(name).as_str() {
-        "доступназапись" | "canwrite" => Ok(Some(Value::bool(state.writable && !state.closed))),
-        "доступноизменениепозиции" | "canseek" => Ok(Some(Value::bool(!state.closed))),
-        "доступночтение" | "canread" => Ok(Some(Value::bool(state.readable && !state.closed))),
+        "доступназапись" | "canwrite" => {
+            Ok(Some(Value::bool(state.writable && !state.closed)))
+        }
+        "доступноизменениепозиции" | "canseek" => {
+            Ok(Some(Value::bool(!state.closed)))
+        }
+        "доступночтение" | "canread" => {
+            Ok(Some(Value::bool(state.readable && !state.closed)))
+        }
         _ => Ok(None),
     }
 }
 
-pub(crate) fn stream_value_bytes(runtime: &mut Runtime, value: Value, limit: Option<usize>) -> Result<Vec<u8>, RuntimeError> {
+pub(crate) fn stream_value_bytes(
+    runtime: &mut Runtime,
+    value: Value,
+    limit: Option<usize>,
+) -> Result<Vec<u8>, RuntimeError> {
     if let Some(id) = value.as_obj() {
         match runtime.heap.get(id)? {
             HeapObject::MemoryStream(state) => return read_bytes(&state, limit),
@@ -651,7 +678,9 @@ pub(crate) fn call_memory_stream_method(
             };
             let target = base + i128::from(offset);
             if target < 0 {
-                return Err(RuntimeError::Bsl("Недопустимая позиция в потоке".to_string()));
+                return Err(RuntimeError::Bsl(
+                    "Недопустимая позиция в потоке".to_string(),
+                ));
             }
             let target = usize::try_from(target)
                 .map_err(|_| RuntimeError::Bsl("Недопустимая позиция в потоке".to_string()))?;
@@ -711,9 +740,7 @@ pub(crate) fn call_memory_stream_method(
                     return Err(closed_stream_error());
                 }
                 let start = inner.pos.min(inner.data.len());
-                let end = start
-                    .saturating_add(length as usize)
-                    .min(inner.data.len());
+                let end = start.saturating_add(length as usize).min(inner.data.len());
                 let bytes = inner.data[start..end].to_vec();
                 inner.pos = end;
                 bytes
@@ -730,7 +757,9 @@ pub(crate) fn call_memory_stream_method(
             inner.closed = true;
             let data = inner.data.clone();
             Ok(Value::obj(
-                runtime.heap.alloc(HeapObject::BinaryData(BinaryDataState { data })),
+                runtime
+                    .heap
+                    .alloc(HeapObject::BinaryData(BinaryDataState { data })),
             ))
         }
         "установитьразмер" => {
@@ -772,7 +801,9 @@ pub(crate) fn call_memory_stream_method(
                                     return Err(closed_stream_error());
                                 }
                                 if !state.writable {
-                                    return Err(RuntimeError::Bsl("Поток не поддерживает запись".into()));
+                                    return Err(RuntimeError::Bsl(
+                                        "Поток не поддерживает запись".into(),
+                                    ));
                                 }
                                 state
                                     .file
@@ -780,7 +811,9 @@ pub(crate) fn call_memory_stream_method(
                                     .ok_or_else(closed_stream_error)?
                                     .try_clone()
                                     .map_err(|error| {
-                                        RuntimeError::Bsl(format!("Ошибка записи файлового потока: {error}"))
+                                        RuntimeError::Bsl(format!(
+                                            "Ошибка записи файлового потока: {error}"
+                                        ))
                                     })?
                             }
                             _ => unreachable!(),
@@ -818,16 +851,14 @@ fn data_writer_text_encoding(
             ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
         ) {
             let parsed = optional_text_encoding(runtime, Some(value))?;
-            return parsed.ok_or_else(|| {
-                RuntimeError::Bsl("Недопустимая кодировка текста".to_string())
-            });
+            return parsed
+                .ok_or_else(|| RuntimeError::Bsl("Недопустимая кодировка текста".to_string()));
         }
     }
     match default_encoding {
         None => Ok(TextEncoding::Utf8NoBom),
-        Some(name) => filesystem::text_encoding_from_name(name).ok_or_else(|| {
-            RuntimeError::Bsl(format!("Недопустимая кодировка текста: {name}"))
-        }),
+        Some(name) => filesystem::text_encoding_from_name(name)
+            .ok_or_else(|| RuntimeError::Bsl(format!("Недопустимая кодировка текста: {name}"))),
     }
 }
 
@@ -957,10 +988,13 @@ pub fn size(state: &MemoryStreamState) -> Result<usize, RuntimeError> {
     Ok(inner.data.len())
 }
 
-
 fn enum_value_of(runtime: &Runtime, value: Value, expected: &str) -> Option<String> {
     if let Some(id) = value.as_obj() {
-        if let Ok(HeapObject::EnumValue { enum_name, value_name }) = runtime.heap.get(id) {
+        if let Ok(HeapObject::EnumValue {
+            enum_name,
+            value_name,
+        }) = runtime.heap.get(id)
+        {
             if enum_name.eq_ignore_ascii_case(expected) {
                 return Some(ops::lower_name(value_name).into_owned());
             }
@@ -1035,7 +1069,10 @@ fn open_file_stream_value(
                     .read(true)
                     .open(filesystem::os_path(&path))
             } else {
-                Err(std::io::Error::new(std::io::ErrorKind::Other, "open failed"))
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "open failed",
+                ))
             }
         })
         .map_err(|error| RuntimeError::Bsl(format!("Ошибка открытия файла '{path}': {error}")))?;
@@ -1051,7 +1088,10 @@ fn open_file_stream_value(
     Ok(Value::obj(id))
 }
 
-pub(crate) fn new_file_stream(runtime: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
+pub(crate) fn new_file_stream(
+    runtime: &mut Runtime,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
     expect_arg_range("ФайловыйПоток", args, 1, 4)?;
     let path = path_value(runtime, args[0])?;
     let mut mode = "открыть".to_string();
@@ -1093,9 +1133,11 @@ pub(crate) fn call_file_streams_method(
             let mut path = None;
             let mut buffer_size = None;
             for arg in args.iter().copied() {
-                if let Some(value) = enum_value_of(runtime, arg, "РежимОткрытияФайла") {
+                if let Some(value) = enum_value_of(runtime, arg, "РежимОткрытияФайла")
+                {
                     mode = value;
-                } else if let Some(value) = enum_value_of(runtime, arg, "ДоступКФайлу") {
+                } else if let Some(value) = enum_value_of(runtime, arg, "ДоступКФайлу")
+                {
                     access = value;
                 } else if arg.tag() == ValueTag::Str || arg.tag() == ValueTag::Obj {
                     if path.is_none() {
@@ -1132,10 +1174,14 @@ pub(crate) fn call_file_stream_method(
                     .as_mut()
                     .ok_or_else(closed_stream_error)?
                     .stream_position()
-                    .map_err(|error| RuntimeError::Bsl(format!("Ошибка позиционирования потока: {error}")))?;
+                    .map_err(|error| {
+                        RuntimeError::Bsl(format!("Ошибка позиционирования потока: {error}"))
+                    })?;
                 return Ok(Value::int(pos as i64));
             }
-            return Err(RuntimeError::InvalidOperand("Ожидался файловый поток".into()));
+            return Err(RuntimeError::InvalidOperand(
+                "Ожидался файловый поток".into(),
+            ));
         }
         "закрыть" | "close" => {
             expect_exact_arg_count(name, &args, 0)?;
@@ -1159,7 +1205,11 @@ pub(crate) fn call_file_stream_method(
                         .map(|meta| meta.len() as i64)
                         .unwrap_or(0)
                 }
-                _ => return Err(RuntimeError::InvalidOperand("Ожидался файловый поток".into())),
+                _ => {
+                    return Err(RuntimeError::InvalidOperand(
+                        "Ожидался файловый поток".into(),
+                    ))
+                }
             };
             Ok(Value::int(len))
         }
@@ -1169,7 +1219,11 @@ pub(crate) fn call_file_stream_method(
             let kind = stream_position_from_value(runtime, args[1])?;
             let state = match runtime.heap.get_mut(id)? {
                 HeapObject::FileStream(state) => state,
-                _ => return Err(RuntimeError::InvalidOperand("Ожидался файловый поток".into())),
+                _ => {
+                    return Err(RuntimeError::InvalidOperand(
+                        "Ожидался файловый поток".into(),
+                    ))
+                }
             };
             if state.closed {
                 return Err(closed_stream_error());
@@ -1180,8 +1234,9 @@ pub(crate) fn call_file_stream_method(
                 StreamPosition::End => SeekFrom::End(offset),
                 StreamPosition::Current => SeekFrom::Current(offset),
             };
-            file.seek(from)
-                .map_err(|error| RuntimeError::Bsl(format!("Ошибка позиционирования потока: {error}")))?;
+            file.seek(from).map_err(|error| {
+                RuntimeError::Bsl(format!("Ошибка позиционирования потока: {error}"))
+            })?;
             Ok(Value::undefined())
         }
         "записать" | "write" => {
@@ -1194,7 +1249,11 @@ pub(crate) fn call_file_stream_method(
             )?;
             let state = match runtime.heap.get_mut(id)? {
                 HeapObject::FileStream(state) => state,
-                _ => return Err(RuntimeError::InvalidOperand("Ожидался файловый поток".into())),
+                _ => {
+                    return Err(RuntimeError::InvalidOperand(
+                        "Ожидался файловый поток".into(),
+                    ))
+                }
             };
             if state.closed {
                 return Err(closed_stream_error());
@@ -1207,7 +1266,9 @@ pub(crate) fn call_file_stream_method(
                 .as_mut()
                 .ok_or_else(closed_stream_error)?
                 .write_all(&bytes)
-                .map_err(|error| RuntimeError::Bsl(format!("Ошибка записи в файловый поток: {error}")))?;
+                .map_err(|error| {
+                    RuntimeError::Bsl(format!("Ошибка записи в файловый поток: {error}"))
+                })?;
             Ok(Value::undefined())
         }
         "прочитать" | "read" => {
@@ -1221,7 +1282,11 @@ pub(crate) fn call_file_stream_method(
             let count = {
                 let state = match runtime.heap.get_mut(id)? {
                     HeapObject::FileStream(state) => state,
-                    _ => return Err(RuntimeError::InvalidOperand("Ожидался файловый поток".into())),
+                    _ => {
+                        return Err(RuntimeError::InvalidOperand(
+                            "Ожидался файловый поток".into(),
+                        ))
+                    }
                 };
                 if state.closed {
                     return Err(closed_stream_error());
@@ -1234,7 +1299,9 @@ pub(crate) fn call_file_stream_method(
                     .as_mut()
                     .ok_or_else(closed_stream_error)?
                     .read(&mut bytes)
-                    .map_err(|error| RuntimeError::Bsl(format!("Ошибка чтения файлового потока: {error}")))?
+                    .map_err(|error| {
+                        RuntimeError::Bsl(format!("Ошибка чтения файлового потока: {error}"))
+                    })?
             };
             bytes.truncate(count);
             crate::binary_buffer::write_buffer_slice(runtime, args[0], offset as usize, &bytes)?;
@@ -1245,7 +1312,11 @@ pub(crate) fn call_file_stream_method(
             let bytes = {
                 let state = match runtime.heap.get_mut(id)? {
                     HeapObject::FileStream(state) => state,
-                    _ => return Err(RuntimeError::InvalidOperand("Ожидался файловый поток".into())),
+                    _ => {
+                        return Err(RuntimeError::InvalidOperand(
+                            "Ожидался файловый поток".into(),
+                        ))
+                    }
                 };
                 if state.closed {
                     return Err(closed_stream_error());
@@ -1262,21 +1333,26 @@ pub(crate) fn call_file_stream_method(
                 state.file.take();
                 data
             };
-            Ok(Value::obj(runtime.heap.alloc(HeapObject::BinaryData(BinaryDataState { data: bytes }))))
+            Ok(Value::obj(runtime.heap.alloc(HeapObject::BinaryData(
+                BinaryDataState { data: bytes },
+            ))))
         }
         _ => Err(RuntimeError::UnknownMethod(name.to_string())),
     }
 }
 
-pub(crate) fn new_data_reader(runtime: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
+pub(crate) fn new_data_reader(
+    runtime: &mut Runtime,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
     expect_arg_range("ЧтениеДанных", args, 1, 1)?;
     let value = args[0];
     let data = if let Some(id) = value.as_obj() {
         match runtime.heap.get(id)? {
             HeapObject::BinaryData(state) => state.data.clone(),
-            HeapObject::MemoryStream(_) | HeapObject::FileStream(_) | HeapObject::BinaryBuffer(_) => {
-                stream_value_bytes(runtime, value, None)?
-            }
+            HeapObject::MemoryStream(_)
+            | HeapObject::FileStream(_)
+            | HeapObject::BinaryBuffer(_) => stream_value_bytes(runtime, value, None)?,
             _ => {
                 return Err(RuntimeError::TypeMismatch {
                     expected: "ДвоичныеДанные или Поток",
@@ -1322,7 +1398,11 @@ pub(crate) fn call_data_reader_method(
             }
             let state = match runtime.heap.get_mut(id)? {
                 HeapObject::DataReader(state) => state,
-                _ => return Err(RuntimeError::InvalidOperand("Ожидался объект ЧтениеДанных".into())),
+                _ => {
+                    return Err(RuntimeError::InvalidOperand(
+                        "Ожидался объект ЧтениеДанных".into(),
+                    ))
+                }
             };
             if state.closed {
                 return Err(closed_stream_error());
@@ -1334,7 +1414,11 @@ pub(crate) fn call_data_reader_method(
             expect_exact_arg_count(name, &args, 0)?;
             let state = match runtime.heap.get_mut(id)? {
                 HeapObject::DataReader(state) => state,
-                _ => return Err(RuntimeError::InvalidOperand("Ожидался объект ЧтениеДанных".into())),
+                _ => {
+                    return Err(RuntimeError::InvalidOperand(
+                        "Ожидался объект ЧтениеДанных".into(),
+                    ))
+                }
             };
             if state.closed {
                 return Err(closed_stream_error());
@@ -1350,7 +1434,11 @@ pub(crate) fn call_data_reader_method(
             expect_exact_arg_count(name, &args, 0)?;
             let state = match runtime.heap.get_mut(id)? {
                 HeapObject::DataReader(state) => state,
-                _ => return Err(RuntimeError::InvalidOperand("Ожидался объект ЧтениеДанных".into())),
+                _ => {
+                    return Err(RuntimeError::InvalidOperand(
+                        "Ожидался объект ЧтениеДанных".into(),
+                    ))
+                }
             };
             if state.closed {
                 return Err(closed_stream_error());
@@ -1359,7 +1447,10 @@ pub(crate) fn call_data_reader_method(
                 return Ok(Value::undefined());
             }
             let start = state.pos;
-            while state.pos < state.data.len() && state.data[state.pos] != b'\n' && state.data[state.pos] != b'\r' {
+            while state.pos < state.data.len()
+                && state.data[state.pos] != b'\n'
+                && state.data[state.pos] != b'\r'
+            {
                 state.pos += 1;
             }
             let end = state.pos;
@@ -1377,12 +1468,23 @@ pub(crate) fn call_data_reader_method(
             expect_arg_range(name, &args, 0, 1)?;
             let limit = match args.first().copied() {
                 None => 0usize,
-                Some(value) if matches!(value.tag(), ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted) => 0,
+                Some(value)
+                    if matches!(
+                        value.tag(),
+                        ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
+                    ) =>
+                {
+                    0
+                }
                 Some(value) => ops::index_to_i64(&runtime.heap, value)?.max(0) as usize,
             };
             let state = match runtime.heap.get_mut(id)? {
                 HeapObject::DataReader(state) => state,
-                _ => return Err(RuntimeError::InvalidOperand("Ожидался объект ЧтениеДанных".into())),
+                _ => {
+                    return Err(RuntimeError::InvalidOperand(
+                        "Ожидался объект ЧтениеДанных".into(),
+                    ))
+                }
             };
             if state.closed {
                 return Err(closed_stream_error());
@@ -1503,9 +1605,7 @@ impl Runtime {
             ValueTag::Obj => {
                 let id = value.as_obj().ok_or(RuntimeError::InvalidHandle)?;
                 match self.heap.get(id)? {
-                    HeapObject::MemoryStream(state) => {
-                        Ok(TextWriterTarget::Stream(state.clone()))
-                    }
+                    HeapObject::MemoryStream(state) => Ok(TextWriterTarget::Stream(state.clone())),
                     _ => Err(RuntimeError::TypeMismatch {
                         expected: "Строка или ПотокВПамяти",
                         actual: ops::type_name(&self.heap, value),
@@ -1594,17 +1694,15 @@ impl Runtime {
                 } else {
                     &[]
                 };
-                let file = match filesystem::open_text_file_for_writer(
-                    path,
-                    params.append,
-                    initial_bytes,
-                ) {
-                    Ok(file) => file,
-                    Err(error) => {
-                        self.file_locks.release_owner(owner);
-                        return Err(error);
-                    }
-                };
+                let file =
+                    match filesystem::open_text_file_for_writer(path, params.append, initial_bytes)
+                    {
+                        Ok(file) => file,
+                        Err(error) => {
+                            self.file_locks.release_owner(owner);
+                            return Err(error);
+                        }
+                    };
                 file_for_state = Some(crate::heap::SharedFileHandle::new(file));
                 Some(owner)
             }
@@ -1621,8 +1719,8 @@ impl Runtime {
                 state.encoding = params.encoding;
                 state.line_delimiter = params.line_delimiter.clone();
                 state.eol_replacement = params.eol_replacement.clone();
-                state.bom_pending = matches!(&params.target, TextWriterTarget::Stream(_))
-                    && params.write_bom;
+                state.bom_pending =
+                    matches!(&params.target, TextWriterTarget::Stream(_)) && params.write_bom;
                 state.lock_owner = lock_owner;
                 Ok(())
             }
@@ -1736,16 +1834,18 @@ impl Runtime {
     }
 
     pub(crate) fn new_text_writer_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
-        let id = self.heap.alloc(HeapObject::TextWriter(Box::new(TextWriterState {
-            target: None,
-            file: None,
-            closed: true,
-            encoding: TextEncoding::Utf8NoBom,
-            line_delimiter: "\n".to_string(),
-            eol_replacement: "\r\n".to_string(),
-            bom_pending: false,
-            lock_owner: None,
-        })));
+        let id = self
+            .heap
+            .alloc(HeapObject::TextWriter(Box::new(TextWriterState {
+                target: None,
+                file: None,
+                closed: true,
+                encoding: TextEncoding::Utf8NoBom,
+                line_delimiter: "\n".to_string(),
+                eol_replacement: "\r\n".to_string(),
+                bom_pending: false,
+                lock_owner: None,
+            })));
         if args.is_empty() {
             return Ok(Value::obj(id));
         }
@@ -1756,36 +1856,40 @@ impl Runtime {
 
     pub(crate) fn new_text_reader_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
         if args.is_empty() {
-            let id = self.heap.alloc(HeapObject::TextReader(Box::new(TextReaderState {
+            let id = self
+                .heap
+                .alloc(HeapObject::TextReader(Box::new(TextReaderState {
+                    source: None,
+                    encoding: None,
+                    line_delimiter: vec![10],
+                    eol_delimiter: vec![13, 10],
+                    eol_delimiter_explicit: false,
+                    analyze_default_line_feed: true,
+                    closed: true,
+                    lock_owner: None,
+                    file: None,
+                    content: None,
+                    cursor: 0,
+                })));
+            return Ok(Value::obj(id));
+        }
+        let params = self.parse_text_reader_args(args)?;
+        let analyze_default_line_feed = !params.line_delimiter_explicit;
+        let id = self
+            .heap
+            .alloc(HeapObject::TextReader(Box::new(TextReaderState {
                 source: None,
                 encoding: None,
                 line_delimiter: vec![10],
                 eol_delimiter: vec![13, 10],
                 eol_delimiter_explicit: false,
-                analyze_default_line_feed: true,
+                analyze_default_line_feed,
                 closed: true,
                 lock_owner: None,
                 file: None,
                 content: None,
                 cursor: 0,
             })));
-            return Ok(Value::obj(id));
-        }
-        let params = self.parse_text_reader_args(args)?;
-        let analyze_default_line_feed = !params.line_delimiter_explicit;
-        let id = self.heap.alloc(HeapObject::TextReader(Box::new(TextReaderState {
-            source: None,
-            encoding: None,
-            line_delimiter: vec![10],
-            eol_delimiter: vec![13, 10],
-            eol_delimiter_explicit: false,
-            analyze_default_line_feed,
-            closed: true,
-            lock_owner: None,
-            file: None,
-            content: None,
-            cursor: 0,
-        })));
         let (lock_owner, file) =
             self.open_text_reader_source(id, &params.source, params.exclusive)?;
         match self.heap.get_mut(id)? {
@@ -1842,8 +1946,14 @@ fn text_writer_lock_owner(runtime: &Runtime, id: ObjId) -> Result<Option<ObjId>,
 pub(crate) fn is_text_writer_method(name: &str) -> bool {
     matches!(
         crate::ops::lower_name(name).as_str(),
-        "записать" | "write" | "записатьстроку" | "writeline" | "открыть" | "open"
-            | "закрыть" | "close"
+        "записать"
+            | "write"
+            | "записатьстроку"
+            | "writeline"
+            | "открыть"
+            | "open"
+            | "закрыть"
+            | "close"
     )
 }
 
@@ -1986,8 +2096,14 @@ pub(crate) fn call_text_writer_method(
 pub(crate) fn is_text_reader_method(name: &str) -> bool {
     matches!(
         crate::ops::lower_name(name).as_str(),
-        "прочитать" | "read" | "прочитатьстроку" | "readline" | "открыть" | "open"
-            | "закрыть" | "close"
+        "прочитать"
+            | "read"
+            | "прочитатьстроку"
+            | "readline"
+            | "открыть"
+            | "open"
+            | "закрыть"
+            | "close"
     )
 }
 
@@ -2070,9 +2186,10 @@ fn ensure_reader_content(runtime: &mut Runtime, id: ObjId) -> Result<(), Runtime
     let bytes = match meta.source {
         TextReaderSource::File(path) => {
             use std::io::Read;
-            let handle = meta.file.as_ref().ok_or_else(|| {
-                RuntimeError::Bsl("Файл не открыт".to_string())
-            })?;
+            let handle = meta
+                .file
+                .as_ref()
+                .ok_or_else(|| RuntimeError::Bsl("Файл не открыт".to_string()))?;
             let mut file = handle.borrow_mut();
             let mut bytes = Vec::new();
             file.read_to_end(&mut bytes).map_err(|error| {
@@ -2167,9 +2284,8 @@ fn reader_read(
                     .min(content_len),
                 None => content_len,
             };
-            let chunk = state.content.as_ref().expect("reader content loaded")
-                [state.cursor..end]
-                .to_vec();
+            let chunk =
+                state.content.as_ref().expect("reader content loaded")[state.cursor..end].to_vec();
             state.cursor = end;
             (Some(chunk), is_stream && end >= content_len)
         }
@@ -2204,9 +2320,7 @@ fn reader_read_line(runtime: &mut Runtime, id: ObjId) -> Result<Value, RuntimeEr
                 let content = state.content.as_ref().expect("reader content loaded");
                 if state.line_delimiter.is_empty() {
                     (content[cursor..].to_vec(), content_len)
-                } else if let Some(position) =
-                    find_units(content, &state.line_delimiter, cursor)
-                {
+                } else if let Some(position) = find_units(content, &state.line_delimiter, cursor) {
                     (
                         content[cursor..position].to_vec(),
                         position + state.line_delimiter.len(),
@@ -2228,11 +2342,7 @@ fn reader_read_line(runtime: &mut Runtime, id: ObjId) -> Result<Value, RuntimeEr
     }
 }
 
-fn open_text_reader(
-    runtime: &mut Runtime,
-    id: ObjId,
-    args: &[Value],
-) -> Result<(), RuntimeError> {
+fn open_text_reader(runtime: &mut Runtime, id: ObjId, args: &[Value]) -> Result<(), RuntimeError> {
     let params = runtime.parse_text_reader_args(args)?;
     let old_owner = match runtime.heap.get(id)? {
         HeapObject::TextReader(state) => state.lock_owner,

@@ -44,7 +44,11 @@ fn script_instance_fields_are_traced_as_gc_children() {
     let instance_id = instance.as_obj().unwrap();
 
     rt.heap.collect(&[instance]);
-    assert_eq!(rt.heap.live_count(), 2, "instance and its field should survive");
+    assert_eq!(
+        rt.heap.live_count(),
+        2,
+        "instance and its field should survive"
+    );
     assert!(rt.heap.get(instance_id).is_ok());
     assert_eq!(text(&rt, field), "поле экземпляра");
 
@@ -93,11 +97,7 @@ fn file_constructor_exposes_file_object_with_path_parts() {
     assert_eq!(type_name(&rt.heap, file), "Файл");
     assert_eq!(text(&rt, file), "Файл");
 
-    let expected_parent = full_path
-        .parent()
-        .unwrap()
-        .to_string_lossy()
-        .to_string();
+    let expected_parent = full_path.parent().unwrap().to_string_lossy().to_string();
     let mut expected_parent_trailing = expected_parent.clone();
     if !expected_parent_trailing.ends_with(['\\', '/']) {
         expected_parent_trailing.push(std::path::MAIN_SEPARATOR);
@@ -133,10 +133,7 @@ fn path_join_builtin_joins_all_arguments() {
     let pair = rt
         .call_builtin("объединитьпути", &[base_value, file_value])
         .unwrap();
-    assert_eq!(
-        text(&rt, pair),
-        base.join("script.os").to_string_lossy()
-    );
+    assert_eq!(text(&rt, pair), base.join("script.os").to_string_lossy());
 }
 
 #[test]

@@ -13,10 +13,7 @@ static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 fn temp_dir(name: &str) -> PathBuf {
     let id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
     let mut path = std::env::temp_dir();
-    path.push(format!(
-        "bslco_streams_{name}_{}_{id}",
-        std::process::id()
-    ));
+    path.push(format!("bslco_streams_{name}_{}_{id}", std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
     path
@@ -65,7 +62,11 @@ fn stream_globals_install_enum_members_and_encoding_utf8() {
     assert_eq!(type_name(&rt.heap, position), "ПозицияВПотоке");
     for name in ["Начало", "Конец", "Текущая"] {
         let value = member(&mut rt, position, name);
-        assert_eq!(type_name(&rt.heap, value), "ПозицияВПотоке", "member {name}");
+        assert_eq!(
+            type_name(&rt.heap, value),
+            "ПозицияВПотоке",
+            "member {name}"
+        );
         assert_eq!(text_of(&rt, value), name, "member text {name}");
     }
 
@@ -124,7 +125,8 @@ fn memory_stream_binary_data_and_data_writer_handle_raw_bytes_and_positions() {
 
     // Current -7 moves from 14 back to 7, so the next write overwrites.
     let offset = Value::int(-7);
-    rt.call_method(stream, "Перейти", &[offset, current]).unwrap();
+    rt.call_method(stream, "Перейти", &[offset, current])
+        .unwrap();
     rt.call_method(writer, "Записать", &[data]).unwrap();
     assert_eq!(
         rt.call_method(stream, "Размер", &[]).unwrap().as_int(),
@@ -133,7 +135,8 @@ fn memory_stream_binary_data_and_data_writer_handle_raw_bytes_and_positions() {
     );
 
     let zero = Value::int(0);
-    rt.call_method(stream, "Перейти", &[zero, beginning]).unwrap();
+    rt.call_method(stream, "Перейти", &[zero, beginning])
+        .unwrap();
     rt.call_method(writer, "Записать", &[data]).unwrap();
     assert_eq!(
         rt.call_method(stream, "Размер", &[]).unwrap().as_int(),
@@ -295,19 +298,19 @@ fn stream_objects_are_gc_leaves_and_survive_rooted_collection() {
     let text_path = dir.join("text.txt");
     fs::write(&text_path, "text").unwrap();
     let text_path_value = s(&mut rt, &text_path.to_string_lossy());
-    let text_writer = rt
-        .new_object("ЗаписьТекста", &[text_path_value])
-        .unwrap();
+    let text_writer = rt.new_object("ЗаписьТекста", &[text_path_value]).unwrap();
     let reader_path = dir.join("reader.txt");
     fs::write(&reader_path, "text").unwrap();
     let reader_path_value = s(&mut rt, &reader_path.to_string_lossy());
-    let text_reader = rt
-        .new_object("ЧтениеТекста", &[reader_path_value])
-        .unwrap();
+    let text_reader = rt.new_object("ЧтениеТекста", &[reader_path_value]).unwrap();
 
     let roots = [binary, stream, view, writer, text_writer, text_reader];
     rt.heap.collect(&roots);
-    assert_eq!(rt.heap.live_count(), roots.len(), "stream objects are GC leaves");
+    assert_eq!(
+        rt.heap.live_count(),
+        roots.len(),
+        "stream objects are GC leaves"
+    );
     for value in roots {
         assert!(
             rt.heap.get(value.as_obj().unwrap()).is_ok(),
@@ -345,7 +348,11 @@ fn read_bytes_past_end_keeps_position_and_closed_reads_fail() {
     assert!(read_bytes(&state, None).unwrap().is_empty());
     assert_eq!(state.inner.borrow().pos, 5, "past-end read keeps position");
     assert!(read_bytes(&state, Some(0)).unwrap().is_empty());
-    assert_eq!(state.inner.borrow().pos, 5, "past-end zero read keeps position");
+    assert_eq!(
+        state.inner.borrow().pos,
+        5,
+        "past-end zero read keeps position"
+    );
 
     state.inner.borrow_mut().pos = 1;
     assert_eq!(read_bytes(&state, Some(1)).unwrap(), vec![2]);
@@ -541,7 +548,9 @@ fn data_writer_text_methods_honor_default_and_override_encoding() {
         .expect_err("invalid encoding must fail");
     assert!(error.to_string().contains("Недопустимая кодировка"));
     let bad_line = Value::int(1);
-    assert!(rt.call_method(cp_writer, "ЗаписатьСтроку", &[bad_line]).is_err());
+    assert!(rt
+        .call_method(cp_writer, "ЗаписатьСтроку", &[bad_line])
+        .is_err());
     rt.call_method(writer, "Закрыть", &[]).unwrap();
     rt.call_method(writer, "Закрыть", &[]).unwrap();
     assert_eq!(

@@ -89,16 +89,28 @@ fn run_vm_pair(path: &Path, file: &str, expected_tests: usize, require_checks: b
     );
     let normal = normal.unwrap_or_else(|error| panic!("{file}: run failed: {error}\n{context}"));
     let stress = stress.unwrap_or_else(|error| panic!("{file}: stress failed: {error}\n{context}"));
-    assert_eq!(normal.total_tests, expected_tests, "{file}: total\n{context}");
+    assert_eq!(
+        normal.total_tests, expected_tests,
+        "{file}: total\n{context}"
+    );
     assert_eq!(normal.failed_tests, 0, "{file}: failures\n{context}");
     assert!(normal.ok(), "{file}: report not ok\n{context}");
     if require_checks {
         assert!(normal.checks > 0, "{file}: expected checks\n{context}");
     }
-    assert_eq!(stress.total_tests, normal.total_tests, "{file}: stress total\n{context}");
-    assert_eq!(stress.passed_tests, normal.passed_tests, "{file}: stress passed\n{context}");
+    assert_eq!(
+        stress.total_tests, normal.total_tests,
+        "{file}: stress total\n{context}"
+    );
+    assert_eq!(
+        stress.passed_tests, normal.passed_tests,
+        "{file}: stress passed\n{context}"
+    );
     assert_eq!(stress.failed_tests, 0, "{file}: stress failures\n{context}");
-    assert_eq!(stress.checks, normal.checks, "{file}: stress checks\n{context}");
+    assert_eq!(
+        stress.checks, normal.checks,
+        "{file}: stress checks\n{context}"
+    );
     assert!(stress.ok(), "{file}: stress not ok\n{context}");
 }
 

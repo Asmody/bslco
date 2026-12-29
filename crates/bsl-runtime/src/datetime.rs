@@ -53,8 +53,7 @@ pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year_of_era = year - era * 400;
     let month_prime = if month > 2 { month - 3 } else { month + 9 };
     let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
-    let day_of_era =
-        year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
 }
 
@@ -244,10 +243,13 @@ fn iso_error(text: &str) -> RuntimeError {
     RuntimeError::Bsl(format!("Некорректная дата JSON: {text}"))
 }
 
-fn parse_ascii_digits(bytes: &[u8], start: usize, end: usize, text: &str) -> Result<i64, RuntimeError> {
-    let slice = bytes
-        .get(start..end)
-        .ok_or_else(|| iso_error(text))?;
+fn parse_ascii_digits(
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+    text: &str,
+) -> Result<i64, RuntimeError> {
+    let slice = bytes.get(start..end).ok_or_else(|| iso_error(text))?;
     let mut value = 0i64;
     for &byte in slice {
         if !byte.is_ascii_digit() {
@@ -545,9 +547,7 @@ mod platform {
         }
         let days = days_from_civil(year, month, day);
         days.checked_mul(86_400)?.checked_add(
-            i64::from(tm.tm_hour) * 3_600
-                + i64::from(tm.tm_min) * 60
-                + i64::from(tm.tm_sec),
+            i64::from(tm.tm_hour) * 3_600 + i64::from(tm.tm_min) * 60 + i64::from(tm.tm_sec),
         )
     }
 
@@ -709,8 +709,7 @@ pub fn start_of_week_ticks(ticks: i64) -> i64 {
 /// Returns ticks for Sunday 23:59:59 of the week containing `ticks`.
 pub fn end_of_week_ticks(ticks: i64) -> i64 {
     let start = start_of_week_ticks(ticks);
-    start
-        .saturating_add((6 * SECONDS_PER_DAY + 23 * 3_600 + 59 * 60 + 59) * TICKS_PER_SECOND)
+    start.saturating_add((6 * SECONDS_PER_DAY + 23 * 3_600 + 59 * 60 + 59) * TICKS_PER_SECOND)
 }
 
 impl Runtime {

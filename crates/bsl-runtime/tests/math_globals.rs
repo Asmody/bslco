@@ -25,7 +25,11 @@ fn assert_number(rt: &Runtime, value: Value, expected: &str) {
 }
 
 fn assert_int(value: Value) {
-    assert_eq!(value.tag(), ValueTag::Int, "expected Int value, got {value:?}");
+    assert_eq!(
+        value.tag(),
+        ValueTag::Int,
+        "expected Int value, got {value:?}"
+    );
 }
 
 fn assert_decimal(value: Value) {
@@ -309,32 +313,16 @@ fn min_and_max_reject_mixed_or_incomparable_values() {
     let mut rt = Runtime::new();
 
     let mixed = rt.alloc_string("F");
-    let result = call(
-        &mut rt,
-        "Мин",
-        &[Value::int(1), mixed, Value::undefined()],
-    );
+    let result = call(&mut rt, "Мин", &[Value::int(1), mixed, Value::undefined()]);
     assert_bsl_error_contains(result, "Сравнение на больше/меньше");
 
-    let result = call(
-        &mut rt,
-        "Макс",
-        &[Value::int(1), mixed, Value::undefined()],
-    );
+    let result = call(&mut rt, "Макс", &[Value::int(1), mixed, Value::undefined()]);
     assert_bsl_error_contains(result, "Сравнение на больше/меньше");
 
-    let result = call(
-        &mut rt,
-        "Мин",
-        &[Value::undefined(), Value::int(1)],
-    );
+    let result = call(&mut rt, "Мин", &[Value::undefined(), Value::int(1)]);
     assert_bsl_error_contains(result, "Сравнение на больше/меньше");
 
-    let result = call(
-        &mut rt,
-        "Макс",
-        &[Value::null(), Value::int(1)],
-    );
+    let result = call(&mut rt, "Макс", &[Value::null(), Value::int(1)]);
     assert_bsl_error_contains(result, "Сравнение на больше/меньше");
 
     assert!(call(&mut rt, "Мин", &[]).is_err());

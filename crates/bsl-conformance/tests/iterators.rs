@@ -160,7 +160,11 @@ fn write_iterators_fixture(name: &str) -> (PathBuf, PathBuf) {
     write_script(&dir, "iterator.os", ITERATOR_FIXTURE);
     write_script(&dir, "collection.os", COLLECTION_FIXTURE);
     write_script(&dir, "annotated_iterator.os", ANNOTATED_ITERATOR_FIXTURE);
-    write_script(&dir, "collection_method_style.os", COLLECTION_METHOD_FIXTURE);
+    write_script(
+        &dir,
+        "collection_method_style.os",
+        COLLECTION_METHOD_FIXTURE,
+    );
     write_script(&dir, "main.os", MAIN_FIXTURE);
     let main = dir.join("main.os");
     (main, dir)

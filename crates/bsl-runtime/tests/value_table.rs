@@ -5,12 +5,14 @@ fn s(rt: &mut Runtime, text: &str) -> Value {
 }
 
 fn new_table(rt: &mut Runtime) -> Value {
-    rt.new_object("ТаблицаЗначений", &[]).expect("Новый ТаблицаЗначений")
+    rt.new_object("ТаблицаЗначений", &[])
+        .expect("Новый ТаблицаЗначений")
 }
 
 fn new_desc(rt: &mut Runtime, types: &str) -> Value {
     let arg = s(rt, types);
-    rt.new_object("ОписаниеТипов", &[arg]).expect("ОписаниеТипов")
+    rt.new_object("ОписаниеТипов", &[arg])
+        .expect("ОписаниеТипов")
 }
 
 fn field(rt: &mut Runtime, object: Value, name: &str) -> Value {
@@ -28,7 +30,12 @@ fn call(rt: &mut Runtime, receiver: Value, name: &str, args: &[Value]) -> Value 
         .unwrap_or_else(|error| panic!("method {name}: {error}"))
 }
 
-fn call_result(rt: &mut Runtime, receiver: Value, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+fn call_result(
+    rt: &mut Runtime,
+    receiver: Value,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
     rt.call_method(receiver, name, args)
 }
 
@@ -37,7 +44,12 @@ fn call_s(rt: &mut Runtime, receiver: Value, name: &str, arg: &str) -> Value {
     call(rt, receiver, name, &[arg])
 }
 
-fn call_s_result(rt: &mut Runtime, receiver: Value, name: &str, arg: &str) -> Result<Value, RuntimeError> {
+fn call_s_result(
+    rt: &mut Runtime,
+    receiver: Value,
+    name: &str,
+    arg: &str,
+) -> Result<Value, RuntimeError> {
     let arg = s(rt, arg);
     call_result(rt, receiver, name, &[arg])
 }
@@ -238,13 +250,7 @@ fn column_collection_operations_and_validation_errors() {
     let bad_name = s(&mut rt, "!@#");
     assert!(call_result(&mut rt, cols, "Добавить", &[bad_name]).is_err());
     let bad_name = s(&mut rt, "!@#");
-    assert!(call_result(
-        &mut rt,
-        cols,
-        "Вставить",
-        &[Value::int(0), bad_name]
-    )
-    .is_err());
+    assert!(call_result(&mut rt, cols, "Вставить", &[Value::int(0), bad_name]).is_err());
 
     // Invalid index arguments.
     let msg = bsl_message(call_result(&mut rt, cols, "Индекс", &[Value::int(0)]));
@@ -378,12 +384,24 @@ fn row_add_insert_delete_move_and_errors() {
 
     // Get / index errors.
     let msg = bsl_message(call_result(&mut rt, table, "Получить", &[Value::int(-1)]));
-    assert!(msg.contains("Значение индекса выходит за пределы"), "message: {msg}");
+    assert!(
+        msg.contains("Значение индекса выходит за пределы"),
+        "message: {msg}"
+    );
     let row = add_row(&mut rt, table);
     let msg = bsl_message(call_result(&mut rt, row, "Получить", &[Value::int(-1)]));
-    assert!(msg.contains("Значение индекса выходит за пределы"), "message: {msg}");
-    let msg = bsl_message(rt.index_get(row, Value::int(-1)).map(|_| Value::undefined()));
-    assert!(msg.contains("Значение индекса выходит за пределы"), "message: {msg}");
+    assert!(
+        msg.contains("Значение индекса выходит за пределы"),
+        "message: {msg}"
+    );
+    let msg = bsl_message(
+        rt.index_get(row, Value::int(-1))
+            .map(|_| Value::undefined()),
+    );
+    assert!(
+        msg.contains("Значение индекса выходит за пределы"),
+        "message: {msg}"
+    );
 
     // Table.Индекс rejects non-row arguments.
     let arg = s(&mut rt, "Тест");
@@ -500,14 +518,17 @@ fn copy_variants_and_column_copy() {
     assert_eq!(column_count(&mut rt, subset), 2);
 
     let empty_spec = s(&mut rt, "");
-    let empty_copy = call(&mut rt, table, "Скопировать", &[Value::omitted(), empty_spec]);
+    let empty_copy = call(
+        &mut rt,
+        table,
+        "Скопировать",
+        &[Value::omitted(), empty_spec],
+    );
     assert_eq!(row_count(&mut rt, empty_copy), 5);
     assert_eq!(column_count(&mut rt, empty_copy), 3);
 
     let filter_key = s(&mut rt, "Значение");
-    let filter = rt.alloc_structure_with(vec![
-        ("Значение".to_string(), Value::int(4)),
-    ]);
+    let filter = rt.alloc_structure_with(vec![("Значение".to_string(), Value::int(4))]);
     let _ = filter_key;
     let spec = s(&mut rt, "Ключ");
     let filtered = call(&mut rt, table, "Скопировать", &[filter, spec]);
@@ -545,11 +566,17 @@ fn unload_and_load_column() {
     assert!(values_equal(&rt.heap, first_key, expected_key).unwrap());
 
     let by_index = call(&mut rt, table, "ВыгрузитьКолонку", &[Value::int(1)]);
-    assert_eq!(rt.index_get(by_index, Value::int(4)).unwrap(), Value::int(5));
+    assert_eq!(
+        rt.index_get(by_index, Value::int(4)).unwrap(),
+        Value::int(5)
+    );
     let cols = columns(&mut rt, table);
     let col = field(&mut rt, cols, "Значение");
     let by_column = call(&mut rt, table, "ВыгрузитьКолонку", &[col]);
-    assert_eq!(rt.index_get(by_column, Value::int(2)).unwrap(), Value::int(3));
+    assert_eq!(
+        rt.index_get(by_column, Value::int(2)).unwrap(),
+        Value::int(3)
+    );
 
     let values = rt.new_object("Массив", &[]).unwrap();
     for value in [10, 20, 30, 40, 50] {
@@ -942,10 +969,7 @@ fn fill_values_totals_and_empty_column_specs() {
     }
     let expected_total: i64 = (1..=5).map(|v| v * v).sum();
     let name = s(&mut rt, "Сумма");
-    assert_eq!(
-        int_value(&mut rt, numeric, "Итог", &[name]),
-        expected_total
-    );
+    assert_eq!(int_value(&mut rt, numeric, "Итог", &[name]), expected_total);
     assert_eq!(
         int_value(&mut rt, numeric, "Итог", &[Value::int(2)]),
         expected_total
@@ -1067,9 +1091,7 @@ fn table_helpers_format_trim_symbol_and_dates() {
         .unwrap();
     assert_eq!(text(&rt, formatted), "5000");
     let format = s(&mut rt, "ЧГ=");
-    let formatted_zero = rt
-        .call_builtin("Формат", &[Value::int(0), format])
-        .unwrap();
+    let formatted_zero = rt.call_builtin("Формат", &[Value::int(0), format]).unwrap();
     assert_eq!(text(&rt, formatted_zero), "0");
 
     let padded = s(&mut rt, "  53 ");
@@ -1117,9 +1139,18 @@ fn table_gc_traces_rows_columns_and_cells() {
     let _ = rt.heap.collect(&[table]);
     assert!(rt.heap.get(col_id).is_ok(), "column must stay alive");
     assert!(rt.heap.get(row_id).is_ok(), "row must stay alive");
-    assert!(rt.heap.get(desc_id).is_ok(), "type description must stay alive");
-    assert!(rt.heap.get(payload_id).is_ok(), "cell string must stay alive");
-    assert!(rt.heap.get(cols_id).is_ok(), "columns collection must stay alive");
+    assert!(
+        rt.heap.get(desc_id).is_ok(),
+        "type description must stay alive"
+    );
+    assert!(
+        rt.heap.get(payload_id).is_ok(),
+        "cell string must stay alive"
+    );
+    assert!(
+        rt.heap.get(cols_id).is_ok(),
+        "columns collection must stay alive"
+    );
     assert!(rt.heap.get(col_id).is_ok());
     assert!(rt.heap.get(row_id).is_ok());
     assert!(rt.heap.get(desc_id).is_ok());
@@ -1130,7 +1161,6 @@ fn table_gc_traces_rows_columns_and_cells() {
     assert!(freed > 0);
     assert!(rt.heap.get(table.as_obj().unwrap()).is_err());
 }
-
 
 #[test]
 fn indexed_lookup_handles_key_type_transitions_and_detached_rows() {
@@ -1363,7 +1393,10 @@ fn table_gc_traces_indices_and_index_bucket_handles() {
                 .as_ref()
                 .map(|map| map.values().any(|bucket| bucket.contains(&row)))
                 .unwrap_or(false);
-            assert!(has_bucket_row, "index bucket should contain the indexed row");
+            assert!(
+                has_bucket_row,
+                "index bucket should contain the indexed row"
+            );
         }
         other => panic!("expected TableIndex, got {other:?}"),
     }
@@ -1384,7 +1417,6 @@ fn table_gc_traces_indices_and_index_bucket_handles() {
     assert!(rt.heap.get(table_id).is_ok());
     assert!(rt.heap.get(indices_id).is_ok());
 }
-
 
 #[test]
 fn table_detached_rows_keep_alignment_after_column_mutations() {
@@ -1456,15 +1488,24 @@ fn table_detached_rows_keep_alignment_after_column_mutations() {
     assert_eq!(cell(&mut rt, retained, "B"), Value::int(20));
     assert_eq!(cell(&mut rt, retained, "C"), Value::int(30));
     assert_eq!(cell(&mut rt, retained, "X"), Value::undefined());
-    assert_eq!(rt.index_get(retained, Value::int(1)).unwrap(), Value::int(10));
-    assert_eq!(rt.index_get(retained, Value::int(3)).unwrap(), Value::int(30));
+    assert_eq!(
+        rt.index_get(retained, Value::int(1)).unwrap(),
+        Value::int(10)
+    );
+    assert_eq!(
+        rt.index_get(retained, Value::int(3)).unwrap(),
+        Value::int(30)
+    );
     call_s(&mut rt, cleared_cols, "Удалить", "B");
     let c_name = s(&mut rt, "C");
     call(&mut rt, cleared_cols, "Сдвинуть", &[c_name, Value::int(-1)]);
     assert_eq!(cell(&mut rt, retained, "A"), Value::int(10));
     assert_eq!(cell(&mut rt, retained, "C"), Value::int(30));
     assert_eq!(cell(&mut rt, retained, "X"), Value::undefined());
-    assert_eq!(rt.index_get(retained, Value::int(1)).unwrap(), Value::int(30));
+    assert_eq!(
+        rt.index_get(retained, Value::int(1)).unwrap(),
+        Value::int(30)
+    );
 
     // Collapse reuses retained column handles and first rows; rows detached by
     // collapse still read surviving columns correctly after later mutations.
@@ -1494,7 +1535,12 @@ fn table_detached_rows_keep_alignment_after_column_mutations() {
     assert!(rt.member_get(cr3, "C").is_err());
     let collapsed_cols = columns(&mut rt, collapsed);
     let x_name = s(&mut rt, "X");
-    call(&mut rt, collapsed_cols, "Вставить", &[Value::int(1), x_name]);
+    call(
+        &mut rt,
+        collapsed_cols,
+        "Вставить",
+        &[Value::int(1), x_name],
+    );
     assert_eq!(cell(&mut rt, cr3, "A"), Value::int(2));
     assert_eq!(cell(&mut rt, cr3, "B"), Value::int(30));
     assert_eq!(cell(&mut rt, cr3, "X"), Value::undefined());
@@ -1504,7 +1550,12 @@ fn table_detached_rows_keep_alignment_after_column_mutations() {
     assert_eq!(cell(&mut rt, cr3, "X"), Value::undefined());
     assert!(rt.member_get(cr3, "B").is_err());
     let a_name = s(&mut rt, "A");
-    call(&mut rt, collapsed_cols, "Сдвинуть", &[a_name, Value::int(1)]);
+    call(
+        &mut rt,
+        collapsed_cols,
+        "Сдвинуть",
+        &[a_name, Value::int(1)],
+    );
     assert_eq!(cell(&mut rt, cr3, "A"), Value::int(2));
     assert_eq!(rt.index_get(cr3, Value::int(1)).unwrap(), Value::int(2));
 }
@@ -1556,7 +1607,8 @@ fn date_description(rt: &mut Runtime, mode: Option<i64>) -> Value {
             .expect("КвалификаторыДаты");
         args.push(qualifier);
     }
-    rt.new_object("ОписаниеТипов", &args).expect("ОписаниеТипов")
+    rt.new_object("ОписаниеТипов", &args)
+        .expect("ОписаниеТипов")
 }
 
 #[test]
@@ -1590,7 +1642,11 @@ fn date_type_coercion_and_parts() {
         let row = add_row(&mut rt, table);
         let source = s(&mut rt, "20170106010114");
         set_cell(&mut rt, row, "Д", source);
-        assert_eq!(cell_text(&mut rt, row, "Д"), expected, "string mode {mode:?}");
+        assert_eq!(
+            cell_text(&mut rt, row, "Д"),
+            expected,
+            "string mode {mode:?}"
+        );
         let row = add_row(&mut rt, table);
         set_cell(&mut rt, row, "Д", parsed);
         assert_eq!(cell_text(&mut rt, row, "Д"), expected, "date mode {mode:?}");
@@ -1673,17 +1729,18 @@ fn table_index_lookup_handles_non_integral_decimals() {
     assert!(values_equal(&rt.heap, found, row).unwrap());
     let other = rt.alloc_decimal(Decimal::parse("1.5").unwrap());
     let column = s(&mut rt, "К");
-    assert_eq!(call(&mut rt, table, "Найти", &[other, column]), Value::undefined());
+    assert_eq!(
+        call(&mut rt, table, "Найти", &[other, column]),
+        Value::undefined()
+    );
 }
 
 #[test]
 fn direct_table_builder_creates_columns_rows_and_survives_gc() {
     let mut rt = Runtime::new();
-    let table = bsl_runtime::table::new_table_with_columns(
-        &mut rt,
-        &["Имя", "Аннотации", "Параметры"],
-    )
-    .expect("new_table_with_columns");
+    let table =
+        bsl_runtime::table::new_table_with_columns(&mut rt, &["Имя", "Аннотации", "Параметры"])
+            .expect("new_table_with_columns");
     assert_eq!(type_name(&rt.heap, table), "ТаблицаЗначений");
     let cols = columns(&mut rt, table);
     assert_eq!(column_count(&mut rt, table), 3);
@@ -1693,28 +1750,23 @@ fn direct_table_builder_creates_columns_rows_and_survives_gc() {
     assert_eq!(type_name(&rt.heap, type_desc), "ОписаниеТипов");
     assert_eq!(field(&mut rt, name_col, "Ширина"), Value::int(0));
 
-    let annotations =
-        bsl_runtime::table::new_table_with_columns(&mut rt, &["Имя", "Параметры"])
-            .expect("new annotation table");
+    let annotations = bsl_runtime::table::new_table_with_columns(&mut rt, &["Имя", "Параметры"])
+        .expect("new annotation table");
     let annotation_name = s(&mut rt, "Аннотация");
-    let annotation_row = bsl_runtime::table::append_table_row(
-        &mut rt,
-        annotations,
-        vec![annotation_name],
-    )
-    .expect("append annotation row");
+    let annotation_row =
+        bsl_runtime::table::append_table_row(&mut rt, annotations, vec![annotation_name])
+            .expect("append annotation row");
     assert_eq!(int_value(&mut rt, annotations, "Количество", &[]), 1);
     assert_eq!(cell_text(&mut rt, annotation_row, "Имя"), "Аннотация");
-    assert_eq!(cell(&mut rt, annotation_row, "Параметры"), Value::undefined());
+    assert_eq!(
+        cell(&mut rt, annotation_row, "Параметры"),
+        Value::undefined()
+    );
     assert_eq!(field(&mut rt, annotation_row, "Индекс"), Value::int(0));
 
     let row_name = s(&mut rt, "Метод");
-    let row = bsl_runtime::table::append_table_row(
-        &mut rt,
-        table,
-        vec![row_name, annotations],
-    )
-    .expect("append method row");
+    let row = bsl_runtime::table::append_table_row(&mut rt, table, vec![row_name, annotations])
+        .expect("append method row");
     assert_eq!(row_count(&mut rt, table), 1);
     assert_eq!(cell_text(&mut rt, row, "Имя"), "Метод");
     assert_eq!(cell(&mut rt, row, "Параметры"), Value::undefined());
@@ -1732,7 +1784,10 @@ fn direct_table_builder_creates_columns_rows_and_survives_gc() {
     let name_id = row_name.heap_obj().unwrap();
     let _ = rt.heap.collect(&[table]);
     for id in [table_id, row_id, annotation_id, annotation_row_id, name_id] {
-        assert!(rt.heap.get(id).is_ok(), "direct table value must stay alive");
+        assert!(
+            rt.heap.get(id).is_ok(),
+            "direct table value must stay alive"
+        );
     }
     let _ = rt.heap.collect(&[row]);
     assert!(rt.heap.get(table_id).is_ok(), "row owner keeps table alive");

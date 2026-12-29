@@ -109,7 +109,11 @@ fn last_component(text: &str) -> String {
     if stripped.is_empty() || is_root_path(&stripped) {
         return String::new();
     }
-    match stripped.char_indices().rev().find(|(_, character)| is_separator(*character)) {
+    match stripped
+        .char_indices()
+        .rev()
+        .find(|(_, character)| is_separator(*character))
+    {
         Some((index, character)) => stripped[index + character.len_utf8()..].to_string(),
         None => stripped,
     }
@@ -198,9 +202,7 @@ fn normalize_temp_extension(raw: &str) -> String {
 /// runtime builtin and the test harness.
 pub fn temp_file_name(extension: Option<&str>) -> String {
     static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(1);
-    let extension = extension
-        .map(normalize_temp_extension)
-        .unwrap_or_default();
+    let extension = extension.map(normalize_temp_extension).unwrap_or_default();
     let sequence = NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed);
     let file_name = format!("bslco_{}_{}{}", std::process::id(), sequence, extension);
     let path = Path::new(&temp_directory()).join(file_name);
@@ -231,9 +233,8 @@ pub(crate) fn metadata_kind(raw: &str) -> Result<fs::Metadata, RuntimeError> {
     if source.is_empty() {
         return Err(RuntimeError::Bsl("Файл не найден: пустой путь".to_string()));
     }
-    fs::metadata(os_path(&source)).map_err(|error| {
-        RuntimeError::Bsl(format!("Файл не найден '{source}': {error}"))
-    })
+    fs::metadata(os_path(&source))
+        .map_err(|error| RuntimeError::Bsl(format!("Файл не найден '{source}': {error}")))
 }
 
 fn system_time_to_seconds(time: std::time::SystemTime) -> Option<i64> {
@@ -262,10 +263,7 @@ pub(crate) fn modified_time(raw: &str) -> Option<i64> {
 /// `ТекущаяДата` and `МестноеВремя` conversions.
 pub(crate) fn created_time(raw: &str) -> Option<i64> {
     let metadata = metadata_for(raw)?;
-    let time = metadata
-        .created()
-        .or_else(|_| metadata.modified())
-        .ok()?;
+    let time = metadata.created().or_else(|_| metadata.modified()).ok()?;
     Some(utc_seconds_to_local_ticks(system_time_to_seconds(time)?))
 }
 
@@ -314,9 +312,8 @@ pub(crate) fn write_binary_file(raw: &str, bytes: &[u8]) -> Result<(), RuntimeEr
     if source.is_empty() {
         return Err(RuntimeError::Bsl("Не указан путь файла".to_string()));
     }
-    fs::write(os_path(&source), bytes).map_err(|error| {
-        RuntimeError::Bsl(format!("Ошибка записи в файл '{source}': {error}"))
-    })
+    fs::write(os_path(&source), bytes)
+        .map_err(|error| RuntimeError::Bsl(format!("Ошибка записи в файл '{source}': {error}")))
 }
 
 /// Streams bytes into a staging file next to `raw` and installs it only after
@@ -332,9 +329,8 @@ pub(crate) fn write_binary_file_streaming(
     let destination = os_path(&source);
     let (temp_path, mut file) = create_staging_file(&destination, &source)?;
     let write_result = write(&mut file).and_then(|_| {
-        std::io::Write::flush(&mut file).map_err(|error| {
-            RuntimeError::Bsl(format!("Ошибка записи в файл '{source}': {error}"))
-        })
+        std::io::Write::flush(&mut file)
+            .map_err(|error| RuntimeError::Bsl(format!("Ошибка записи в файл '{source}': {error}")))
     });
     drop(file);
     if let Err(error) = write_result {
@@ -826,9 +822,8 @@ pub(crate) fn create_directory(raw: &str) -> Result<(), RuntimeError> {
             "Не указан путь создаваемого каталога".to_string(),
         ));
     }
-    fs::create_dir_all(os_path(&source)).map_err(|error| {
-        RuntimeError::Bsl(format!("Ошибка создания каталога '{source}': {error}"))
-    })
+    fs::create_dir_all(os_path(&source))
+        .map_err(|error| RuntimeError::Bsl(format!("Ошибка создания каталога '{source}': {error}")))
 }
 
 pub(crate) fn delete_path(raw: &str) -> Result<(), RuntimeError> {
@@ -848,9 +843,7 @@ pub(crate) fn delete_path(raw: &str) -> Result<(), RuntimeError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     };
-    removal.map_err(|error| {
-        RuntimeError::Bsl(format!("Ошибка удаления файла '{source}': {error}"))
-    })
+    removal.map_err(|error| RuntimeError::Bsl(format!("Ошибка удаления файла '{source}': {error}")))
 }
 
 struct WildcardPattern {
@@ -864,12 +857,7 @@ impl WildcardPattern {
             Self { chars: None }
         } else {
             Self {
-                chars: Some(
-                    pattern
-                        .chars()
-                        .flat_map(char::to_lowercase)
-                        .collect(),
-                ),
+                chars: Some(pattern.chars().flat_map(char::to_lowercase).collect()),
             }
         }
     }
@@ -885,8 +873,7 @@ impl WildcardPattern {
         let mut star_match = 0usize;
         while text_index < text.len() {
             if pattern_index < pattern.len()
-                && (pattern[pattern_index] == '?'
-                    || pattern[pattern_index] == text[text_index])
+                && (pattern[pattern_index] == '?' || pattern[pattern_index] == text[text_index])
             {
                 pattern_index += 1;
                 text_index += 1;
@@ -1049,10 +1036,7 @@ pub(crate) fn find_files(
 
 /// Deletes files matching `mask` directly inside an existing directory.
 /// Missing or non-directory paths are silent no-ops.
-pub(crate) fn delete_files_matching(
-    directory: &str,
-    mask: &str,
-) -> Result<(), RuntimeError> {
+pub(crate) fn delete_files_matching(directory: &str, mask: &str) -> Result<(), RuntimeError> {
     let directory = sanitize_path(directory);
     if directory.is_empty() || !is_directory_path(&directory) {
         return Ok(());
@@ -1073,9 +1057,7 @@ pub(crate) fn copy_file(source_raw: &str, destination_raw: &str) -> Result<(), R
         return Err(RuntimeError::Bsl(format!("Файл не найден: '{source}'")));
     }
     if destination.is_empty() {
-        return Err(RuntimeError::Bsl(
-            "Не указан файл-приемник".to_string(),
-        ));
+        return Err(RuntimeError::Bsl("Не указан файл-приемник".to_string()));
     }
     let metadata = fs::metadata(os_path(&source))
         .map_err(|error| RuntimeError::Bsl(format!("Файл не найден '{source}': {error}")))?;
@@ -1090,7 +1072,9 @@ pub(crate) fn copy_file(source_raw: &str, destination_raw: &str) -> Result<(), R
     let source_path = os_path(&source);
     let destination_path = os_path(&destination);
     fs::copy(&source_path, &destination_path).map_err(|error| {
-        RuntimeError::Bsl(format!("Ошибка копирования файла '{source}' в '{destination}': {error}"))
+        RuntimeError::Bsl(format!(
+            "Ошибка копирования файла '{source}' в '{destination}': {error}"
+        ))
     })?;
     Ok(())
 }
@@ -1163,9 +1147,7 @@ fn move_file_with(
         return Err(RuntimeError::Bsl(format!("Файл не найден: '{source}'")));
     }
     if destination.is_empty() {
-        return Err(RuntimeError::Bsl(
-            "Не указан файл-приемник".to_string(),
-        ));
+        return Err(RuntimeError::Bsl("Не указан файл-приемник".to_string()));
     }
     let metadata = fs::metadata(os_path(&source))
         .map_err(|error| RuntimeError::Bsl(format!("Файл не найден '{source}': {error}")))?;
@@ -1302,9 +1284,7 @@ pub(crate) fn join_paths(parts: &[String]) -> String {
 
 pub(crate) fn current_directory() -> Result<String, RuntimeError> {
     let text = std::env::current_dir()
-        .map_err(|error| {
-            RuntimeError::Bsl(format!("Ошибка получения текущего каталога: {error}"))
-        })?
+        .map_err(|error| RuntimeError::Bsl(format!("Ошибка получения текущего каталога: {error}")))?
         .to_string_lossy()
         .to_string();
     Ok(strip_trailing_separators(&sanitize_path(&text)))
@@ -1360,9 +1340,7 @@ pub(crate) fn text_encoding_info(raw: &str) -> Option<(&'static str, TextEncodin
         "utf-8" | "utf8" => Some(("UTF-8", TextEncoding::Utf8)),
         "utf8nobom" | "utf-8nobom" | "utf_8nobom" => Some(("UTF8NoBOM", TextEncoding::Utf8NoBom)),
         "ansi" => Some(("ANSI", TextEncoding::Ansi)),
-        "windows-1251" | "windows1251" | "cp1251" => {
-            Some(("windows-1251", TextEncoding::Ansi))
-        }
+        "windows-1251" | "windows1251" | "cp1251" => Some(("windows-1251", TextEncoding::Ansi)),
         "oem" | "cp866" | "866" => Some(("OEM", TextEncoding::Oem)),
         "utf-16" | "utf16" | "unicode" => Some(("UTF-16", TextEncoding::Utf16)),
         "utf-16be" | "utf16be" | "unicodefffe" => Some(("UTF-16BE", TextEncoding::Utf16Be)),
@@ -1601,7 +1579,14 @@ impl Runtime {
         let path = ops::decode_string(&self.heap, path_arg)?;
         let mask = match args.get(1).copied() {
             None => None,
-            Some(value) if matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null) => None,
+            Some(value)
+                if matches!(
+                    value.tag(),
+                    ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+                ) =>
+            {
+                None
+            }
             Some(value) if value.tag() == ValueTag::Str => {
                 Some(ops::decode_string(&self.heap, value)?)
             }
@@ -1614,13 +1599,22 @@ impl Runtime {
         };
         let recursive = match args.get(2).copied() {
             None => false,
-            Some(value) if matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null) => false,
+            Some(value)
+                if matches!(
+                    value.tag(),
+                    ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+                ) =>
+            {
+                false
+            }
             Some(value) => ops::to_bool(&self.heap, value)?,
         };
         let paths = find_files(&path, mask.as_deref(), recursive)?;
         let mut items = Vec::with_capacity(paths.len());
         for path in paths {
-            let id = self.heap.alloc(HeapObject::File(FileState { source: path }));
+            let id = self
+                .heap
+                .alloc(HeapObject::File(FileState { source: path }));
             items.push(Value::obj(id));
         }
         Ok(self.alloc_array(items))
@@ -1755,10 +1749,8 @@ mod tests {
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let id = NEXT_TEST_DIR.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "bslco_fs_move_{name}_{}_{id}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("bslco_fs_move_{name}_{}_{id}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("create temp dir");
         path
@@ -1780,7 +1772,13 @@ mod tests {
     fn assert_only_source_and_destination(dir: &std::path::Path) {
         let mut names: Vec<String> = fs::read_dir(dir)
             .expect("read temp dir")
-            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
             .collect();
         names.sort();
         assert_eq!(

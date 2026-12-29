@@ -43,7 +43,10 @@ fn assert_type_of(rt: &mut Runtime, value: Value, canonical: &str) {
     assert_eq!(type_name(&rt.heap, actual), "Тип");
     assert_eq!(type_label(rt, actual), canonical);
     let expected = rt.new_type(canonical);
-    assert!(eq(rt, actual, expected), "type_of value mismatch for {canonical}");
+    assert!(
+        eq(rt, actual, expected),
+        "type_of value mismatch for {canonical}"
+    );
 }
 
 #[test]
@@ -52,10 +55,7 @@ fn bsl_error_displays_payload_verbatim() {
         RuntimeError::Bsl("Точное сообщение ошибки".to_string()).to_string(),
         "Точное сообщение ошибки"
     );
-    assert_eq!(
-        RuntimeError::DivisionByZero.to_string(),
-        "Деление на ноль"
-    );
+    assert_eq!(RuntimeError::DivisionByZero.to_string(), "Деление на ноль");
 }
 
 #[test]
@@ -160,7 +160,8 @@ fn array_indexing_methods_are_zero_based_and_strings_stay_one_based() {
     let copy = rt.call_method(list, "Скопировать", &[]).unwrap();
     assert_ne!(copy, list);
     assert_eq!(count(&mut rt, copy), count(&mut rt, list));
-    rt.call_method(copy, "Добавить", &[Value::int(100)]).unwrap();
+    rt.call_method(copy, "Добавить", &[Value::int(100)])
+        .unwrap();
     assert_eq!(count(&mut rt, copy), count(&mut rt, list) + 1);
     rt.index_set(list, Value::int(0), Value::int(50)).unwrap();
     assert_eq!(rt.index_get(copy, Value::int(0)).unwrap(), Value::int(1));
@@ -216,10 +217,7 @@ fn multidimensional_array_constructor_has_distinct_nested_arrays_and_copy() {
     assert_eq!(count(&mut rt, decimal_dimension), 2);
 
     let multidim = rt
-        .new_object(
-            "Массив",
-            &[Value::int(2), Value::int(3), Value::int(4)],
-        )
+        .new_object("Массив", &[Value::int(2), Value::int(3), Value::int(4)])
         .unwrap();
     assert_eq!(count(&mut rt, multidim), 2);
     let first = rt.index_get(multidim, Value::int(0)).unwrap();
@@ -251,14 +249,8 @@ fn multidimensional_array_constructor_has_distinct_nested_arrays_and_copy() {
         rt.index_get(second_zero, Value::int(2)).unwrap(),
         Value::undefined()
     );
-    assert_eq!(
-        rt.index_get(multidim, Value::int(0)).unwrap(),
-        first
-    );
-    assert_eq!(
-        rt.index_get(second, Value::int(0)).unwrap(),
-        second_zero
-    );
+    assert_eq!(rt.index_get(multidim, Value::int(0)).unwrap(), first);
+    assert_eq!(rt.index_get(second, Value::int(0)).unwrap(), second_zero);
 
     // Dimension errors mention the 1-based argument number.
     fn assert_dimension_error(result: Result<Value, RuntimeError>, number: usize) {
@@ -273,42 +265,21 @@ fn multidimensional_array_constructor_has_distinct_nested_arrays_and_copy() {
         }
     }
     assert_dimension_error(
-        rt.new_object(
-            "Массив",
-            &[Value::int(-1), Value::int(-2), Value::int(-3)],
-        ),
+        rt.new_object("Массив", &[Value::int(-1), Value::int(-2), Value::int(-3)]),
         1,
     );
-    assert_dimension_error(
-        rt.new_object("Массив", &[Value::int(2), Value::int(-4)]),
-        2,
-    );
+    assert_dimension_error(rt.new_object("Массив", &[Value::int(2), Value::int(-4)]), 2);
     assert_dimension_error(rt.new_object("Массив", &[Value::int(0)]), 1);
-    assert_dimension_error(
-        rt.new_object("Массив", &[Value::int(2), Value::int(0)]),
-        2,
-    );
-    assert_dimension_error(
-        rt.new_object("Массив", &[Value::int(0), Value::int(0)]),
-        1,
-    );
+    assert_dimension_error(rt.new_object("Массив", &[Value::int(2), Value::int(0)]), 2);
+    assert_dimension_error(rt.new_object("Массив", &[Value::int(0), Value::int(0)]), 1);
     let zero_decimal = dec(&mut rt, "0.0");
     assert_dimension_error(rt.new_object("Массив", &[zero_decimal]), 1);
     let fractional_dimension = dec(&mut rt, "2.5");
-    assert_dimension_error(
-        rt.new_object("Массив", &[fractional_dimension]),
-        1,
-    );
+    assert_dimension_error(rt.new_object("Массив", &[fractional_dimension]), 1);
     let bad_text = rt.alloc_string("x");
-    assert_dimension_error(
-        rt.new_object("Массив", &[Value::int(2), bad_text]),
-        2,
-    );
+    assert_dimension_error(rt.new_object("Массив", &[Value::int(2), bad_text]), 2);
     assert_dimension_error(rt.new_object("Массив", &[Value::null()]), 1);
-    assert_dimension_error(
-        rt.new_object("Массив", &[Value::undefined()]),
-        1,
-    );
+    assert_dimension_error(rt.new_object("Массив", &[Value::undefined()]), 1);
 
     // Новый Массив(Array) makes an independent snapshot copy.
     let source = rt.alloc_array(vec![Value::int(1), Value::int(2)]);
@@ -317,7 +288,8 @@ fn multidimensional_array_constructor_has_distinct_nested_arrays_and_copy() {
     assert_eq!(count(&mut rt, copy), 2);
     assert_eq!(rt.index_get(copy, Value::int(1)).unwrap(), Value::int(2));
     rt.index_set(source, Value::int(0), Value::int(9)).unwrap();
-    rt.call_method(source, "Добавить", &[Value::int(3)]).unwrap();
+    rt.call_method(source, "Добавить", &[Value::int(3)])
+        .unwrap();
     assert_eq!(rt.index_get(copy, Value::int(0)).unwrap(), Value::int(1));
     assert_eq!(count(&mut rt, copy), 2);
     rt.call_method(copy, "Добавить", &[Value::int(4)]).unwrap();
@@ -439,13 +411,8 @@ fn type_values_aliases_script_and_uuid() {
     let second_uuid = rt.new_uuid();
     assert!(!eq(&rt, first_uuid, second_uuid));
     assert!(eq(&rt, first_uuid, first_uuid));
-    let constructed = rt
-        .new_object("УникальныйИдентификатор", &[])
-        .unwrap();
-    assert_eq!(
-        type_name(&rt.heap, constructed),
-        "УникальныйИдентификатор"
-    );
+    let constructed = rt.new_object("УникальныйИдентификатор", &[]).unwrap();
+    assert_eq!(type_name(&rt.heap, constructed), "УникальныйИдентификатор");
     assert_ne!(uuid_bytes(&rt, constructed), uuid_bytes(&rt, first_uuid));
 
     let uuid_map = rt.alloc_map();
@@ -456,7 +423,8 @@ fn type_values_aliases_script_and_uuid() {
         Value::int(10)
     );
     assert_eq!(
-        rt.call_method(uuid_map, "Получить", &[second_uuid]).unwrap(),
+        rt.call_method(uuid_map, "Получить", &[second_uuid])
+            .unwrap(),
         Value::undefined()
     );
 }
@@ -480,10 +448,7 @@ fn named_globals_are_case_insensitive_and_install_standard_globals() {
     assert_eq!(type_name(&rt.heap, direction), "Структура");
     assert_eq!(rt.member_get(direction, "СНачала").unwrap(), Value::int(0));
     assert_eq!(rt.member_get(direction, "СКонца").unwrap(), Value::int(1));
-    assert_eq!(
-        rt.member_get(direction, "сконца").unwrap(),
-        Value::int(1)
-    );
+    assert_eq!(rt.member_get(direction, "сконца").unwrap(), Value::int(1));
     let direction_id = direction.as_obj().unwrap();
     match rt.heap.get(direction_id).unwrap() {
         HeapObject::Structure(fields) => {
@@ -548,7 +513,8 @@ fn collection_methods_and_builtins_dereference_ref_arguments() {
     assert_eq!(rt.index_get(array, Value::int(1)).unwrap(), Value::int(7));
     let remove_index_ref = Value::ref_value(rt.make_ref_cell(Value::int(0)));
     assert_eq!(
-        rt.call_method(array, "Удалить", &[remove_index_ref]).unwrap(),
+        rt.call_method(array, "Удалить", &[remove_index_ref])
+            .unwrap(),
         Value::int(9)
     );
 
@@ -575,7 +541,8 @@ fn collection_methods_and_builtins_dereference_ref_arguments() {
     let field_key = rt.alloc_string("ключ1");
     let field_key_ref = Value::ref_value(rt.make_ref_cell(field_key));
     assert_eq!(
-        rt.call_method(structure, "Свойство", &[field_key_ref]).unwrap(),
+        rt.call_method(structure, "Свойство", &[field_key_ref])
+            .unwrap(),
         Value::bool(true)
     );
     let missing_key = rt.alloc_string("Нет");
@@ -595,12 +562,8 @@ fn collection_methods_and_builtins_dereference_ref_arguments() {
     assert!(eq(&rt, read_out, field_value));
     let missing_out_ref = Value::ref_value(rt.make_ref_cell(Value::int(123)));
     assert_eq!(
-        rt.call_method(
-            structure,
-            "Свойство",
-            &[missing_key_ref, missing_out_ref]
-        )
-        .unwrap(),
+        rt.call_method(structure, "Свойство", &[missing_key_ref, missing_out_ref])
+            .unwrap(),
         Value::bool(false)
     );
     assert_eq!(rt.ref_get(missing_out_ref).unwrap(), Value::undefined());
@@ -611,7 +574,8 @@ fn collection_methods_and_builtins_dereference_ref_arguments() {
     rt.call_method(structure, "Вставить", &[struct_key_ref, struct_val_ref])
         .unwrap();
     assert_eq!(rt.member_get(structure, "Поле2").unwrap(), Value::int(10));
-    rt.call_method(structure, "Удалить", &[struct_key_ref]).unwrap();
+    rt.call_method(structure, "Удалить", &[struct_key_ref])
+        .unwrap();
     assert!(matches!(
         rt.member_get(structure, "Поле2"),
         Err(RuntimeError::UnknownMember(_))
@@ -839,7 +803,8 @@ fn host_objects_deref_args_provide_roots_and_spawn_new_hosts() {
     let two_ref = Value::ref_value(rt.make_ref_cell(Value::int(2)));
     let three_ref = Value::ref_value(rt.make_ref_cell(Value::int(3)));
     assert_eq!(
-        rt.call_method(host, "Сумма", &[two_ref, three_ref]).unwrap(),
+        rt.call_method(host, "Сумма", &[two_ref, three_ref])
+            .unwrap(),
         Value::int(5)
     );
     assert_eq!(

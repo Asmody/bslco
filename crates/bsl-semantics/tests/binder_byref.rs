@@ -36,7 +36,15 @@ fn byref_and_by_value_arg_modes_follow_param_declarations() {
     let body = &result.module.methods[2].body;
     for index in 1..=3 {
         match &body[index] {
-            HirStmt::Expr { expr: HirExpr::Call { target: HirCallTarget::Method { name, .. }, arg_modes, .. }, .. } => {
+            HirStmt::Expr {
+                expr:
+                    HirExpr::Call {
+                        target: HirCallTarget::Method { name, .. },
+                        arg_modes,
+                        ..
+                    },
+                ..
+            } => {
                 assert_eq!(name, "Изменить");
                 assert_eq!(arg_modes, &vec![HirArgMode::ByRef], "stmt {index}");
             }
@@ -45,7 +53,15 @@ fn byref_and_by_value_arg_modes_follow_param_declarations() {
     }
     for index in 4..=5 {
         match &body[index] {
-            HirStmt::Expr { expr: HirExpr::Call { target: HirCallTarget::Method { name, .. }, arg_modes, .. }, .. } => {
+            HirStmt::Expr {
+                expr:
+                    HirExpr::Call {
+                        target: HirCallTarget::Method { name, .. },
+                        arg_modes,
+                        ..
+                    },
+                ..
+            } => {
                 assert_eq!(name, "Значение");
                 assert_eq!(arg_modes, &vec![HirArgMode::Value], "stmt {index}");
             }
@@ -66,7 +82,13 @@ fn omitted_argument_is_passed_by_value_without_diagnostics() {
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     match &result.module.methods[1].body[0] {
         HirStmt::Expr {
-            expr: HirExpr::Call { target: HirCallTarget::Method { name, .. }, args, arg_modes, .. },
+            expr:
+                HirExpr::Call {
+                    target: HirCallTarget::Method { name, .. },
+                    args,
+                    arg_modes,
+                    ..
+                },
             ..
         } => {
             assert_eq!(name, "П");
@@ -98,14 +120,22 @@ fn non_lvalue_and_omitted_args_fall_back_to_value() {
     let body = &result.module.methods[3].body;
     for index in 0..=1 {
         match &body[index] {
-            HirStmt::Expr { expr: HirExpr::Call { arg_modes, .. }, .. } => {
+            HirStmt::Expr {
+                expr: HirExpr::Call { arg_modes, .. },
+                ..
+            } => {
                 assert_eq!(arg_modes, &vec![HirArgMode::Value], "stmt {index}");
             }
             other => panic!("expected call, got {other:?}"),
         }
     }
     match &body[2] {
-        HirStmt::Expr { expr: HirExpr::Call { args, arg_modes, .. }, .. } => {
+        HirStmt::Expr {
+            expr: HirExpr::Call {
+                args, arg_modes, ..
+            },
+            ..
+        } => {
             assert_eq!(arg_modes, &vec![HirArgMode::Value, HirArgMode::Value]);
             assert!(matches!(args[0], HirExpr::Omitted { .. }));
             assert!(matches!(args[1], HirExpr::Number { .. }));
@@ -131,10 +161,19 @@ fn dynamic_call_marks_only_assignable_arguments_by_reference() {
     let body = &result.module.methods[1].body;
     match &body[3] {
         HirStmt::Expr {
-            expr: HirExpr::Call { target, args, arg_modes, .. },
+            expr:
+                HirExpr::Call {
+                    target,
+                    args,
+                    arg_modes,
+                    ..
+                },
             ..
         } => {
-            assert!(matches!(target, HirCallTarget::Dynamic(_)), "target: {target:?}");
+            assert!(
+                matches!(target, HirCallTarget::Dynamic(_)),
+                "target: {target:?}"
+            );
             assert_eq!(args.len(), 7);
             assert_eq!(
                 arg_modes,
@@ -190,11 +229,23 @@ fn dynamic_call_does_not_mark_imported_variable_as_by_reference() {
     let body = &result.module.methods[0].body;
     match &body[1] {
         HirStmt::Expr {
-            expr: HirExpr::Call { target, args, arg_modes, .. },
+            expr:
+                HirExpr::Call {
+                    target,
+                    args,
+                    arg_modes,
+                    ..
+                },
             ..
         } => {
-            assert!(matches!(target, HirCallTarget::Dynamic(_)), "target: {target:?}");
-            assert!(matches!(args[0], HirExpr::ImportedVar { .. }), "args: {args:?}");
+            assert!(
+                matches!(target, HirCallTarget::Dynamic(_)),
+                "target: {target:?}"
+            );
+            assert!(
+                matches!(args[0], HirExpr::ImportedVar { .. }),
+                "args: {args:?}"
+            );
             assert_eq!(arg_modes, &vec![HirArgMode::Value]);
         }
         other => panic!("expected dynamic call, got {other:?}"),
@@ -218,7 +269,10 @@ fn this_and_method_ref_args_fall_back_to_value() {
     let body = &result.module.methods[2].body;
     for (index, stmt) in body.iter().enumerate().take(2) {
         match stmt {
-            HirStmt::Expr { expr: HirExpr::Call { arg_modes, .. }, .. } => {
+            HirStmt::Expr {
+                expr: HirExpr::Call { arg_modes, .. },
+                ..
+            } => {
                 assert_eq!(arg_modes, &vec![HirArgMode::Value], "stmt {index}");
             }
             other => panic!("expected call, got {other:?}"),

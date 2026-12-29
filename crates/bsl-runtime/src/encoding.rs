@@ -12,8 +12,7 @@ pub fn base64_encode(bytes: &[u8]) -> String {
     let mut output = String::with_capacity((bytes.len() + 2) / 3 * 4);
     let mut chunks = bytes.chunks_exact(3);
     for chunk in &mut chunks {
-        let value =
-            (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
+        let value = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
         output.push(BASE64_ALPHABET[((value >> 18) & 63) as usize] as char);
         output.push(BASE64_ALPHABET[((value >> 12) & 63) as usize] as char);
         output.push(BASE64_ALPHABET[((value >> 6) & 63) as usize] as char);
@@ -140,9 +139,7 @@ pub fn base64_decode(text: &str) -> Result<Vec<u8>, RuntimeError> {
 }
 
 fn invalid_uuid(text: &str) -> RuntimeError {
-    RuntimeError::Bsl(format!(
-        "Некорректный уникальный идентификатор: '{text}'"
-    ))
+    RuntimeError::Bsl(format!("Некорректный уникальный идентификатор: '{text}'"))
 }
 
 fn hex_value(byte: u8) -> Option<u8> {
@@ -242,8 +239,7 @@ pub fn url_decode(text: &str) -> String {
     let mut pos = 0usize;
     while pos < bytes.len() {
         if bytes[pos] == b'%' && pos + 2 < bytes.len() {
-            if let (Some(high), Some(low)) =
-                (hex_value(bytes[pos + 1]), hex_value(bytes[pos + 2]))
+            if let (Some(high), Some(low)) = (hex_value(bytes[pos + 1]), hex_value(bytes[pos + 2]))
             {
                 output.push((high << 4) | low);
                 pos += 3;

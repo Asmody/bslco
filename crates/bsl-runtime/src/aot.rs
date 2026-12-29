@@ -49,7 +49,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub use bsl_abi::{
-    FrameDesc, NativeEntry, Rt, Status, STATUS_BSL, STATUS_INTERNAL, STATUS_OK, Value, ValueTag,
+    FrameDesc, NativeEntry, Rt, Status, Value, ValueTag, STATUS_BSL, STATUS_INTERNAL, STATUS_OK,
 };
 
 use crate::error::RuntimeError;
@@ -407,9 +407,9 @@ impl AotRuntime {
             Some(ModuleState::Initialized) => return EnsureAction::Return(STATUS_OK),
             Some(ModuleState::Initializing) => {
                 let name = format!("module_{module_id}");
-                return EnsureAction::Return(self.fail_bsl_message(format!(
-                    "Циклическая инициализация модуля '{name}'"
-                )));
+                return EnsureAction::Return(
+                    self.fail_bsl_message(format!("Циклическая инициализация модуля '{name}'")),
+                );
             }
             Some(ModuleState::Uninitialized) => {}
             None => {
@@ -442,16 +442,14 @@ impl AotRuntime {
             }
             STATUS_BSL => {
                 if self.current_exception.is_none() {
-                    let _ = self.fail_bsl_message(format!(
-                        "Ошибка инициализации модуля {module_id}"
-                    ));
+                    let _ =
+                        self.fail_bsl_message(format!("Ошибка инициализации модуля {module_id}"));
                 }
                 STATUS_BSL
             }
             STATUS_INTERNAL => {
                 if self.internal_error.is_none() {
-                    self.internal_error =
-                        Some(format!("Ошибка инициализации модуля {module_id}"));
+                    self.internal_error = Some(format!("Ошибка инициализации модуля {module_id}"));
                 }
                 STATUS_INTERNAL
             }
@@ -668,7 +666,8 @@ fn dispatch_builtin_normalized(
             }
             Ok(aot.runtime.alloc_current_script(aot.script_path.as_deref()))
         }
-        "подробноепредставлениеошибки" | "краткоепредставлениеошибки" => {
+        "подробноепредставлениеошибки" | "краткоепредставлениеошибки" =>
+        {
             if args.len() != 1 {
                 let message = format!(
                     "Неверное количество аргументов '{name}': передано {}, ожидается 1",
@@ -859,7 +858,11 @@ pub extern "C-unwind" fn bsl_rt_print_exception(rt: *mut Rt) {
 /// [`STATUS_INTERNAL`]. Used by emitted code for unreachable branches and
 /// other non-BSL failures so process exit status 2 has a non-empty diagnostic.
 #[no_mangle]
-pub extern "C-unwind" fn bsl_fail_internal(rt: *mut Rt, msg_ptr: *const u8, msg_len: u32) -> Status {
+pub extern "C-unwind" fn bsl_fail_internal(
+    rt: *mut Rt,
+    msg_ptr: *const u8,
+    msg_len: u32,
+) -> Status {
     with_rt_status(rt, |aot| match read_utf8(msg_ptr, msg_len) {
         Ok(message) => aot.fail_internal(message),
         Err(error) => aot.fail_internal(error),
@@ -1219,14 +1222,13 @@ pub extern "C-unwind" fn bsl_const_string(
         }
         let raw = match std::str::from_utf8(bytes) {
             Ok(raw) => raw,
-            Err(error) => {
-                return aot.fail_internal(format!("Некорректная UTF-8 строка: {error}"))
-            }
+            Err(error) => return aot.fail_internal(format!("Некорректная UTF-8 строка: {error}")),
         };
         match crate::decode_string_literal(raw) {
             Ok(text) => {
                 let value = aot.runtime.alloc_string(&text);
-                aot.const_strings.insert(key, ConstCacheEntry { hash, value });
+                aot.const_strings
+                    .insert(key, ConstCacheEntry { hash, value });
                 write_value(out, value);
                 STATUS_OK
             }
@@ -1261,20 +1263,20 @@ pub extern "C-unwind" fn bsl_const_number(
         }
         let raw = match std::str::from_utf8(bytes) {
             Ok(raw) => raw,
-            Err(error) => {
-                return aot.fail_internal(format!("Некорректная UTF-8 строка: {error}"))
-            }
+            Err(error) => return aot.fail_internal(format!("Некорректная UTF-8 строка: {error}")),
         };
         match parse_number_literal(raw) {
             Ok(NumberLiteral::Int(value)) => {
                 let value = Value::int(value);
-                aot.const_decimals.insert(key, ConstCacheEntry { hash, value });
+                aot.const_decimals
+                    .insert(key, ConstCacheEntry { hash, value });
                 write_value(out, value);
                 STATUS_OK
             }
             Ok(NumberLiteral::Decimal(decimal)) => {
                 let value = aot.runtime.alloc_decimal(decimal);
-                aot.const_decimals.insert(key, ConstCacheEntry { hash, value });
+                aot.const_decimals
+                    .insert(key, ConstCacheEntry { hash, value });
                 write_value(out, value);
                 STATUS_OK
             }
@@ -1309,9 +1311,7 @@ pub extern "C-unwind" fn bsl_const_date(
         }
         let raw = match std::str::from_utf8(bytes) {
             Ok(raw) => raw,
-            Err(error) => {
-                return aot.fail_internal(format!("Некорректная UTF-8 строка: {error}"))
-            }
+            Err(error) => return aot.fail_internal(format!("Некорректная UTF-8 строка: {error}")),
         };
         match parse_date_literal(raw) {
             Ok(DateLiteral::Empty) => {
@@ -1459,10 +1459,12 @@ pub extern "C-unwind" fn bsl_new(
             Ok(name) => name,
             Err(message) => return aot.fail_internal(message),
         };
-        if matches!(crate::ops::lower_name(type_name).as_str(), "рефлектор" | "reflector") {
-            return aot.fail_internal(
-                "Создание объекта типа 'Рефлектор' не поддерживается в AOT-режиме",
-            );
+        if matches!(
+            crate::ops::lower_name(type_name).as_str(),
+            "рефлектор" | "reflector"
+        ) {
+            return aot
+                .fail_internal("Создание объекта типа 'Рефлектор' не поддерживается в AOT-режиме");
         }
         let args = match borrow_values(args_ptr, argc) {
             Ok(args) => args,
@@ -1782,8 +1784,7 @@ pub extern "C-unwind" fn bsl_call_dynamic(
                 "Динамический вызов методов модулей не поддерживается в AOT-режиме".to_string(),
             ),
             Ok(HeapObject::ScriptInstance { .. }) => DynamicTarget::Unsupported(
-                "Динамический вызов экземпляра сценария не поддерживается в AOT-режиме"
-                    .to_string(),
+                "Динамический вызов экземпляра сценария не поддерживается в AOT-режиме".to_string(),
             ),
             Ok(HeapObject::ModuleRef(_)) => DynamicTarget::Unsupported(
                 "Динамический вызов ссылки на модуль не поддерживается в AOT-режиме".to_string(),
@@ -1872,7 +1873,11 @@ pub extern "C-unwind" fn bsl_raise_value_at(
 
 /// Raises a string exception from UTF-8 text and returns `STATUS_BSL`.
 #[no_mangle]
-pub extern "C-unwind" fn bsl_raise_message(rt: *mut Rt, msg_ptr: *const u8, msg_len: u32) -> Status {
+pub extern "C-unwind" fn bsl_raise_message(
+    rt: *mut Rt,
+    msg_ptr: *const u8,
+    msg_len: u32,
+) -> Status {
     with_rt_status(rt, |aot| {
         let message = match read_utf8(msg_ptr, msg_len) {
             Ok(message) => message,
@@ -1911,10 +1916,7 @@ pub extern "C-unwind" fn bsl_catch_exception(rt: *mut Rt, out: *mut Value) -> St
         }
         let mut value = aot.current_exception.take();
         if value.is_none() {
-            value = aot
-                .frames
-                .last_mut()
-                .and_then(|frame| frame.caught.pop());
+            value = aot.frames.last_mut().and_then(|frame| frame.caught.pop());
         }
         let value = value.unwrap_or(Value::undefined());
         if let Some(frame) = aot.frames.last_mut() {
@@ -1942,9 +1944,7 @@ pub extern "C-unwind" fn bsl_current_exception_value(rt: *mut Rt, out: *mut Valu
         if out.is_null() {
             return;
         }
-        let value = aot
-            .current_exception_value()
-            .unwrap_or(Value::undefined());
+        let value = aot.current_exception_value().unwrap_or(Value::undefined());
         write_value(out, value);
     });
 }

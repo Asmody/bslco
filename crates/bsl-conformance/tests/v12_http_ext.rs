@@ -18,8 +18,7 @@ fn temp_dir(name: &str) -> PathBuf {
     path
 }
 
-const GZIP_JSON: &str =
-    "1f8b08000000000002ffab564aafca2c28484d51b22a292a4dad05005392988b10000000";
+const GZIP_JSON: &str = "1f8b08000000000002ffab564aafca2c28484d51b22a292a4dad05005392988b10000000";
 
 fn decode_hex(text: &str) -> Vec<u8> {
     (0..text.len())

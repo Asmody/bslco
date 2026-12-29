@@ -84,14 +84,26 @@ fn array_and_fixed_array_find_use_strict_typed_equality() {
 
     assert_none_found(call(&mut rt, array, "Найти", &[Value::bool(true)]));
     assert_none_found(call(&mut rt, array, "Найти", &[Value::bool(false)]));
-    assert_eq!(call(&mut rt, array, "Найти", &[Value::int(1)]), Value::int(1));
-    assert_eq!(call(&mut rt, array, "Найти", &[Value::int(0)]), Value::int(0));
+    assert_eq!(
+        call(&mut rt, array, "Найти", &[Value::int(1)]),
+        Value::int(1)
+    );
+    assert_eq!(
+        call(&mut rt, array, "Найти", &[Value::int(0)]),
+        Value::int(0)
+    );
 
     let fixed = new_fixed_array(&mut rt, array);
     assert_none_found(call(&mut rt, fixed, "Найти", &[Value::bool(true)]));
     assert_none_found(call(&mut rt, fixed, "Найти", &[Value::bool(false)]));
-    assert_eq!(call(&mut rt, fixed, "Найти", &[Value::int(1)]), Value::int(1));
-    assert_eq!(call(&mut rt, fixed, "Найти", &[Value::int(0)]), Value::int(0));
+    assert_eq!(
+        call(&mut rt, fixed, "Найти", &[Value::int(1)]),
+        Value::int(1)
+    );
+    assert_eq!(
+        call(&mut rt, fixed, "Найти", &[Value::int(0)]),
+        Value::int(0)
+    );
 
     let booleans = new_array(&mut rt);
     call(&mut rt, booleans, "Добавить", &[Value::bool(false)]);
@@ -151,17 +163,11 @@ fn value_table_find_and_find_rows_are_strictly_typed() {
 
     assert_none_found(call(&mut rt, numeric, "Найти", &[Value::bool(true)]));
     assert_none_found(call(&mut rt, numeric, "Найти", &[Value::bool(false)]));
-    assert_eq!(
-        call(&mut rt, numeric, "Найти", &[Value::int(1)]),
-        row1
-    );
+    assert_eq!(call(&mut rt, numeric, "Найти", &[Value::int(1)]), row1);
 
     let filter = new_structure(&mut rt, &[("Кол1", Value::bool(true))]);
     let found = call(&mut rt, numeric, "НайтиСтроки", &[filter]);
-    assert_eq!(
-        call(&mut rt, found, "Количество", &[]),
-        Value::int(0)
-    );
+    assert_eq!(call(&mut rt, found, "Количество", &[]), Value::int(0));
     let filter = new_structure(&mut rt, &[("Кол1", Value::bool(false))]);
     let found = call(&mut rt, numeric, "НайтиСтроки", &[filter]);
     assert_eq!(call(&mut rt, found, "Количество", &[]), Value::int(0));

@@ -49,11 +49,15 @@ fn expect_string(rt: &Runtime, value: Value) -> String {
 }
 
 fn expect_int(value: Value) -> i64 {
-    value.as_int().unwrap_or_else(|| panic!("expected Int, got {value:?}"))
+    value
+        .as_int()
+        .unwrap_or_else(|| panic!("expected Int, got {value:?}"))
 }
 
 fn expect_bool(value: Value) -> bool {
-    value.as_bool().unwrap_or_else(|| panic!("expected Bool, got {value:?}"))
+    value
+        .as_bool()
+        .unwrap_or_else(|| panic!("expected Bool, got {value:?}"))
 }
 
 fn type_label(rt: &Runtime, value: Value) -> String {
@@ -688,7 +692,8 @@ fn continues_reading_comma_separated_top_level_values() {
     let second = rt
         .call_builtin("ПрочитатьJSON", &[objects_reader, Value::bool(true)])
         .expect("second object as map");
-    rt.call_method(objects_reader, "Закрыть", &[]).expect("Закрыть");
+    rt.call_method(objects_reader, "Закрыть", &[])
+        .expect("Закрыть");
 
     assert_eq!(type_label(&rt, first), "Структура");
     assert_eq!(collection_count(&mut rt, first), 1);
@@ -754,10 +759,7 @@ fn rejects_excessively_deep_json_without_stack_overflow() {
     for _ in 0..depth {
         array_source.push(']');
     }
-    expect_bsl_error(
-        parse_result(&mut rt, &array_source),
-        "deeply nested array",
-    );
+    expect_bsl_error(parse_result(&mut rt, &array_source), "deeply nested array");
 
     let object_source = format!("{}1{}", r#"{"a":"#.repeat(1000), "}".repeat(1000));
     expect_bsl_error(
@@ -783,12 +785,9 @@ fn handles_malformed_truncated_and_lone_surrogate_escapes_without_panicking() {
         expect_bsl_error(parse_result(&mut rt, case), case);
     }
 
-    for (literal, expected_unit) in [
-        (r#""\uD800""#, 0xD800u16),
-        (r#""\uDC00""#, 0xDC00u16),
-    ] {
-        let value = parse_result(&mut rt, literal)
-            .unwrap_or_else(|error| panic!("{literal}: {error}"));
+    for (literal, expected_unit) in [(r#""\uD800""#, 0xD800u16), (r#""\uDC00""#, 0xDC00u16)] {
+        let value =
+            parse_result(&mut rt, literal).unwrap_or_else(|error| panic!("{literal}: {error}"));
         assert_eq!(value.tag(), ValueTag::Str, "{literal}");
         let id = value.heap_obj().expect("string heap handle");
         match rt.heap.get(id).expect("string heap object") {

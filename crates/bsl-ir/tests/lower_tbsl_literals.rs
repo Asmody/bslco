@@ -10,15 +10,32 @@ fn lowers_tbsl_array_and_struct_literals_and_spread() {
         "Перем А, Б, В, Г;\nА = [1, ...Б];\nВ = {X: 1, ...Г};",
     );
     let parsed = parse_module(&text);
-    assert!(parsed.diagnostics.is_empty(), "parse: {:?}", parsed.diagnostics);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "parse: {:?}",
+        parsed.diagnostics
+    );
     let mut registry = ContextRegistry::new();
     registry.register_type("Массив", &["Array"], true);
     registry.register_type("Структура", &["Structure"], true);
     let bound = bind_module(&parsed.module, &registry);
-    assert!(bound.diagnostics.is_empty(), "bind: {:?}", bound.diagnostics);
+    assert!(
+        bound.diagnostics.is_empty(),
+        "bind: {:?}",
+        bound.diagnostics
+    );
     let lowered = lower_module(&bound.module, "test");
-    assert!(lowered.diagnostics.is_empty(), "lower: {:?}", lowered.diagnostics);
-    assert_eq!(lowered.module.validate(), Ok(()), "{:?}", lowered.module.validate());
+    assert!(
+        lowered.diagnostics.is_empty(),
+        "lower: {:?}",
+        lowered.diagnostics
+    );
+    assert_eq!(
+        lowered.module.validate(),
+        Ok(()),
+        "{:?}",
+        lowered.module.validate()
+    );
 
     let ops: Vec<_> = lowered
         .module
@@ -47,9 +64,15 @@ fn lowers_tbsl_array_and_struct_literals_and_spread() {
         )),
         "missing struct New"
     );
-    assert!(ops.iter().any(|instr| matches!(instr, AirInstr::IteratorCreate { .. })));
-    assert!(ops.iter().any(|instr| matches!(instr, AirInstr::IteratorNext { .. })));
-    assert!(ops.iter().any(|instr| matches!(instr, AirInstr::IteratorClose { .. })));
+    assert!(ops
+        .iter()
+        .any(|instr| matches!(instr, AirInstr::IteratorCreate { .. })));
+    assert!(ops
+        .iter()
+        .any(|instr| matches!(instr, AirInstr::IteratorNext { .. })));
+    assert!(ops
+        .iter()
+        .any(|instr| matches!(instr, AirInstr::IteratorClose { .. })));
     let dynamic_calls: Vec<_> = ops
         .iter()
         .filter_map(|instr| match instr {

@@ -721,9 +721,7 @@ fn script_path_main_preserves_module_ir_and_symbols() {
     assert_eq!(baseline.modules, with_path.modules);
     assert_eq!(baseline.symbols, with_path.symbols);
     assert_ne!(baseline.main_ir, with_path.main_ir);
-    assert!(with_path
-        .main_ir
-        .contains("@bsl_rt_set_script_path"));
+    assert!(with_path.main_ir.contains("@bsl_rt_set_script_path"));
     assert!(!baseline.main_ir.contains("@bsl_rt_set_script_path"));
 
     let second = emit_program_core_with_script_path(

@@ -29,7 +29,10 @@ fn assert_bsl(result: Result<Value, RuntimeError>, expected: &str) {
 fn assert_read_only(result: Result<(), RuntimeError>) {
     match result {
         Err(RuntimeError::Bsl(message)) => {
-            assert_eq!(message, "Индексированное значение доступно только для чтения")
+            assert_eq!(
+                message,
+                "Индексированное значение доступно только для чтения"
+            )
         }
         other => panic!("expected read-only Bsl error, got {other:?}"),
     }
@@ -37,10 +40,9 @@ fn assert_read_only(result: Result<(), RuntimeError>) {
 
 fn assert_constructor_not_found(result: Result<Value, RuntimeError>, type_name: &str) {
     match result {
-        Err(RuntimeError::Bsl(message)) => assert_eq!(
-            message,
-            format!("Конструктор не найден ({type_name})")
-        ),
+        Err(RuntimeError::Bsl(message)) => {
+            assert_eq!(message, format!("Конструктор не найден ({type_name})"))
+        }
         other => panic!("expected missing constructor error for {type_name}, got {other:?}"),
     }
 }
@@ -132,8 +134,7 @@ fn fixed_collection_heap_variants_type_names_and_gc() {
 
     let key_text = s(&mut rt, "Ключ1");
     let value_text = s(&mut rt, "Значение1");
-    let fixed_structure =
-        new_obj!(rt, "ФиксированнаяСтруктура", key_text, value_text).unwrap();
+    let fixed_structure = new_obj!(rt, "ФиксированнаяСтруктура", key_text, value_text).unwrap();
     assert_eq!(
         type_name(&rt.heap, fixed_structure),
         "ФиксированнаяСтруктура"
@@ -158,15 +159,12 @@ fn fixed_collection_heap_variants_type_names_and_gc() {
         "ФиксированнаяСтруктура"
     );
 
-    let map = new_obj!(rt, "Соответствие", ).unwrap();
+    let map = new_obj!(rt, "Соответствие",).unwrap();
     let map_key = s(&mut rt, "Ключ");
     let map_value = s(&mut rt, "Значение");
     call!(rt, map, "Вставить", map_key, map_value).unwrap();
     let fixed_map = new_obj!(rt, "ФиксированноеСоответствие", map).unwrap();
-    assert_eq!(
-        type_name(&rt.heap, fixed_map),
-        "ФиксированноеСоответствие"
-    );
+    assert_eq!(type_name(&rt.heap, fixed_map), "ФиксированноеСоответствие");
     assert_eq!(txt!(rt, fixed_map), "ФиксированноеСоответствие");
     match rt.heap.get(fixed_map.as_obj().unwrap()).unwrap() {
         HeapObject::FixedMap(entries) => {
@@ -206,23 +204,20 @@ fn fixed_collection_heap_variants_type_names_and_gc() {
     let mut gc_structure_rt = Runtime::new();
     let key = s(&mut gc_structure_rt, "Поле");
     let value = s(&mut gc_structure_rt, "Значение");
-    let fixed_structure =
-        new_obj!(gc_structure_rt, "ФиксированнаяСтруктура", key, value).unwrap();
+    let fixed_structure = new_obj!(gc_structure_rt, "ФиксированнаяСтруктура", key, value).unwrap();
     assert_eq!(gc_structure_rt.heap.live_count(), 3);
     // The key string is decoded into a Rust key and is not retained; the value is.
     assert_eq!(gc_structure_rt.heap.collect(&[fixed_structure]), 1);
     assert_eq!(
         txt!(
             gc_structure_rt,
-            gc_structure_rt
-                .member_get(fixed_structure, "Поле")
-                .unwrap()
+            gc_structure_rt.member_get(fixed_structure, "Поле").unwrap()
         ),
         "Значение"
     );
 
     let mut gc_map_rt = Runtime::new();
-    let map = new_obj!(gc_map_rt, "Соответствие", ).unwrap();
+    let map = new_obj!(gc_map_rt, "Соответствие",).unwrap();
     let key = s(&mut gc_map_rt, "Ключ");
     let value = s(&mut gc_map_rt, "Значение");
     call!(gc_map_rt, map, "Вставить", key, value).unwrap();
@@ -352,10 +347,7 @@ fn structure_constructor_keys_values_validation_and_fixed_copy() {
     )
     .unwrap();
     assert_eq!(count(&mut rt, sparse2), 2);
-    assert_eq!(
-        rt.member_get(sparse2, "Ключ1").unwrap(),
-        Value::undefined()
-    );
+    assert_eq!(rt.member_get(sparse2, "Ключ1").unwrap(), Value::undefined());
     assert_eq!(
         txt!(rt, rt.member_get(sparse2, "Ключ2").unwrap()),
         "Значение2"
@@ -371,14 +363,8 @@ fn structure_constructor_keys_values_validation_and_fixed_copy() {
     )
     .unwrap();
     assert_eq!(count(&mut rt, unicode), 2);
-    assert_eq!(
-        txt!(rt, rt.member_get(unicode, "ψ").unwrap()),
-        "Значение1"
-    );
-    assert_eq!(
-        txt!(rt, rt.member_get(unicode, "ξ").unwrap()),
-        "Значение2"
-    );
+    assert_eq!(txt!(rt, rt.member_get(unicode, "ψ").unwrap()), "Значение1");
+    assert_eq!(txt!(rt, rt.member_get(unicode, "ξ").unwrap()), "Значение2");
 
     // Invalid keys fail the constructor.
     for invalid in ["1йКлюч, 2йКлюч", "Ключ-1", "Ключ 1", "Ключ.1"] {
@@ -391,9 +377,9 @@ fn structure_constructor_keys_values_validation_and_fixed_copy() {
     }
 
     // Mutable Structure / non-string first arguments are rejected.
-    let existing = new_obj!(rt, "Структура", ).unwrap();
+    let existing = new_obj!(rt, "Структура",).unwrap();
     let array = rt.alloc_array(vec![]);
-    let map = new_obj!(rt, "Соответствие", ).unwrap();
+    let map = new_obj!(rt, "Соответствие",).unwrap();
     let int_key = Value::int(1000);
     let cases = [
         vec![existing, s(&mut rt, "Значение1")],
@@ -424,14 +410,8 @@ fn structure_constructor_keys_values_validation_and_fixed_copy() {
     let copy = new_obj!(rt, "Структура", fixed).unwrap();
     assert_eq!(type_name(&rt.heap, copy), "Структура");
     assert_eq!(count(&mut rt, copy), 2);
-    assert_eq!(
-        txt!(rt, rt.member_get(copy, "Ключ1").unwrap()),
-        "Значение1"
-    );
-    assert_eq!(
-        txt!(rt, rt.member_get(copy, "Ключ2").unwrap()),
-        "Значение2"
-    );
+    assert_eq!(txt!(rt, rt.member_get(copy, "Ключ1").unwrap()), "Значение1");
+    assert_eq!(txt!(rt, rt.member_get(copy, "Ключ2").unwrap()), "Значение2");
     member_set!(rt, copy, "Ключ1", s(&mut rt, "Новое")).unwrap();
     call!(rt, copy, "Вставить", s(&mut rt, "Ключ3"), Value::int(3)).unwrap();
     assert_eq!(count(&mut rt, copy), 3);
@@ -442,7 +422,7 @@ fn structure_constructor_keys_values_validation_and_fixed_copy() {
     assert_eq!(count(&mut rt, fixed), 2);
 
     // Keyword names can be inserted and read as fields.
-    let keywords = new_obj!(rt, "Структура", ).unwrap();
+    let keywords = new_obj!(rt, "Структура",).unwrap();
     let entries = [
         ("Null", Value::null()),
         ("Неопределено", Value::undefined()),
@@ -465,10 +445,7 @@ fn structure_constructor_keys_values_validation_and_fixed_copy() {
         rt.member_get(keywords, "истина").unwrap(),
         Value::bool(true)
     );
-    assert_eq!(
-        rt.member_get(keywords, "ЛОЖЬ").unwrap(),
-        Value::bool(false)
-    );
+    assert_eq!(rt.member_get(keywords, "ЛОЖЬ").unwrap(), Value::bool(false));
     assert_eq!(rt.member_get(keywords, "И").unwrap(), Value::int(1));
     assert_eq!(rt.member_get(keywords, "ИЛИ").unwrap(), Value::int(2));
     assert_eq!(rt.member_get(keywords, "НЕ").unwrap(), Value::int(3));
@@ -500,7 +477,14 @@ fn structure_methods_members_out_params_and_refs() {
         txt!(rt, rt.member_get(structure, "Ключ1").unwrap()),
         "Заменено"
     );
-    call!(rt, structure, "Вставить", s(&mut rt, "Ключ3"), Value::int(3)).unwrap();
+    call!(
+        rt,
+        structure,
+        "Вставить",
+        s(&mut rt, "Ключ3"),
+        Value::int(3)
+    )
+    .unwrap();
     assert_eq!(count(&mut rt, structure), 3);
 
     // Fields take priority over method names in member_get.
@@ -513,10 +497,7 @@ fn structure_methods_members_out_params_and_refs() {
         rt.member_get(structure, "количество").unwrap(),
         Value::int(42)
     );
-    assert_eq!(
-        call!(rt, structure, "Количество").unwrap(),
-        Value::int(4)
-    );
+    assert_eq!(call!(rt, structure, "Количество").unwrap(), Value::int(4));
     assert!(matches!(
         rt.member_get(structure, "НетТакогоПоля"),
         Err(RuntimeError::UnknownMember(_))
@@ -549,33 +530,16 @@ fn structure_methods_members_out_params_and_refs() {
     assert_eq!(rt.ref_get(out_ref).unwrap(), Value::int(3));
     let missing_out_ref = Value::ref_value(rt.make_ref_cell(Value::int(99)));
     assert_eq!(
-        call!(
-            rt,
-            structure,
-            "Свойство",
-            missing_key,
-            missing_out_ref
-        )
-        .unwrap(),
+        call!(rt, structure, "Свойство", missing_key, missing_out_ref).unwrap(),
         Value::bool(false)
     );
-    assert_eq!(
-        rt.ref_get(missing_out_ref).unwrap(),
-        Value::undefined()
-    );
+    assert_eq!(rt.ref_get(missing_out_ref).unwrap(), Value::undefined());
     assert!(matches!(
         call!(rt, structure, "Свойство"),
         Err(RuntimeError::InsufficientArguments(_))
     ));
     assert!(matches!(
-        call!(
-            rt,
-            structure,
-            "Свойство",
-            found_key,
-            out_ref,
-            Value::int(1)
-        ),
+        call!(rt, structure, "Свойство", found_key, out_ref, Value::int(1)),
         Err(RuntimeError::TypeMismatch { .. })
     ));
     assert!(matches!(
@@ -712,25 +676,23 @@ fn fixed_structure_constructor_validation_immutability_and_methods() {
     member_set!(rt, source, "Ключ1", s(&mut rt, "Изменено")).unwrap();
     call!(rt, source, "Вставить", s(&mut rt, "Ключ3"), Value::int(3)).unwrap();
     assert_eq!(count(&mut rt, copied), 2);
-    assert_eq!(
-        txt!(rt, rt.member_get(copied, "Ключ1").unwrap()),
-        "З1"
-    );
-    assert_eq!(
-        txt!(rt, rt.member_get(copied, "Ключ2").unwrap()),
-        "З2"
-    );
+    assert_eq!(txt!(rt, rt.member_get(copied, "Ключ1").unwrap()), "З1");
+    assert_eq!(txt!(rt, rt.member_get(copied, "Ключ2").unwrap()), "З2");
     assert!(matches!(
         rt.member_get(copied, "Ключ3"),
         Err(RuntimeError::UnknownMember(_))
     ));
 
     // Constructor type validation.
-    let another_fixed =
-        new_obj!(rt, "ФиксированнаяСтруктура", s(&mut rt, "Ключ1"), s(&mut rt, "З1"))
-            .unwrap();
+    let another_fixed = new_obj!(
+        rt,
+        "ФиксированнаяСтруктура",
+        s(&mut rt, "Ключ1"),
+        s(&mut rt, "З1")
+    )
+    .unwrap();
     let array = rt.alloc_array(vec![]);
-    let map = new_obj!(rt, "Соответствие", ).unwrap();
+    let map = new_obj!(rt, "Соответствие",).unwrap();
     let bad_args_list = [
         vec![another_fixed, s(&mut rt, "З1"), s(&mut rt, "З2")],
         vec![Value::int(1000), s(&mut rt, "З1")],
@@ -763,10 +725,7 @@ fn fixed_structure_constructor_validation_immutability_and_methods() {
         Value::undefined()
     );
     let member_ref = Value::ref_value(rt.make_ref_member(fixed, "Ключ1"));
-    assert_eq!(
-        txt!(rt, rt.ref_get(member_ref).unwrap()),
-        "Значение1"
-    );
+    assert_eq!(txt!(rt, rt.ref_get(member_ref).unwrap()), "Значение1");
     let missing_member_ref = Value::ref_value(rt.make_ref_member(fixed, "Нет"));
     assert!(matches!(
         rt.ref_get(missing_member_ref),
@@ -774,10 +733,7 @@ fn fixed_structure_constructor_validation_immutability_and_methods() {
     ));
     let fixed_key2 = s(&mut rt, "Ключ2");
     let index_ref = Value::ref_value(rt.make_ref_index(fixed, fixed_key2));
-    assert_eq!(
-        txt!(rt, rt.ref_get(index_ref).unwrap()),
-        "Значение2"
-    );
+    assert_eq!(txt!(rt, rt.ref_get(index_ref).unwrap()), "Значение2");
     let fixed_missing_key = s(&mut rt, "Нет");
     let missing_index_ref = Value::ref_value(rt.make_ref_index(fixed, fixed_missing_key));
     assert_eq!(rt.ref_get(missing_index_ref).unwrap(), Value::undefined());
@@ -826,10 +782,7 @@ fn fixed_structure_constructor_validation_immutability_and_methods() {
         call!(rt, fixed, "Свойство", missing, missing_out_ref).unwrap(),
         Value::bool(false)
     );
-    assert_eq!(
-        rt.ref_get(missing_out_ref).unwrap(),
-        Value::undefined()
-    );
+    assert_eq!(rt.ref_get(missing_out_ref).unwrap(), Value::undefined());
     assert!(matches!(
         call!(rt, fixed, "Свойство"),
         Err(RuntimeError::InsufficientArguments(_))
@@ -864,10 +817,7 @@ fn fixed_array_snapshot_reads_immutability_and_absent_methods() {
     let fixed = new_obj!(rt, "ФиксированныйМассив", source).unwrap();
     assert_eq!(type_name(&rt.heap, fixed), "ФиксированныйМассив");
     assert_eq!(count(&mut rt, fixed), 3);
-    assert_eq!(
-        call!(rt, fixed, "ВГраница").unwrap(),
-        Value::int(2)
-    );
+    assert_eq!(call!(rt, fixed, "ВГраница").unwrap(), Value::int(2));
     assert_eq!(rt.index_get(fixed, Value::int(0)).unwrap(), Value::int(10));
     assert_eq!(rt.index_get(fixed, Value::int(1)).unwrap(), Value::int(20));
     let one_decimal = rt.alloc_decimal(Decimal::parse("1.0").unwrap());
@@ -883,8 +833,7 @@ fn fixed_array_snapshot_reads_immutability_and_absent_methods() {
     ));
 
     // Snapshot is independent from later source mutation/clear.
-    rt.index_set(source, Value::int(0), Value::int(99))
-        .unwrap();
+    rt.index_set(source, Value::int(0), Value::int(99)).unwrap();
     call!(rt, source, "Добавить", Value::int(40)).unwrap();
     assert_eq!(count(&mut rt, fixed), 3);
     assert_eq!(rt.index_get(fixed, Value::int(0)).unwrap(), Value::int(10));
@@ -921,14 +870,11 @@ fn fixed_array_snapshot_reads_immutability_and_absent_methods() {
     let empty_source = rt.alloc_array(Vec::new());
     let empty = new_obj!(rt, "ФиксированныйМассив", empty_source).unwrap();
     assert_eq!(count(&mut rt, empty), 0);
-    assert_eq!(
-        call!(rt, empty, "ВГраница").unwrap(),
-        Value::int(-1)
-    );
+    assert_eq!(call!(rt, empty, "ВГраница").unwrap(), Value::int(-1));
 
     // Invalid constructor arguments.
-    let structure = new_obj!(rt, "Структура", ).unwrap();
-    let map = new_obj!(rt, "Соответствие", ).unwrap();
+    let structure = new_obj!(rt, "Структура",).unwrap();
+    let map = new_obj!(rt, "Соответствие",).unwrap();
     let text_value = s(&mut rt, "1");
     for args in [
         vec![Value::int(2)],
@@ -985,16 +931,13 @@ fn fixed_array_snapshot_reads_immutability_and_absent_methods() {
 #[test]
 fn fixed_map_snapshot_reads_missing_errors_and_immutability() {
     let mut rt = Runtime::new();
-    let map = new_obj!(rt, "Соответствие", ).unwrap();
+    let map = new_obj!(rt, "Соответствие",).unwrap();
     let key = s(&mut rt, "Ключ1");
     let value = s(&mut rt, "Значение1");
     call!(rt, map, "Вставить", key, value).unwrap();
     call!(rt, map, "Вставить", Value::int(7), s(&mut rt, "семь")).unwrap();
     let fixed = new_obj!(rt, "ФиксированноеСоответствие", map).unwrap();
-    assert_eq!(
-        type_name(&rt.heap, fixed),
-        "ФиксированноеСоответствие"
-    );
+    assert_eq!(type_name(&rt.heap, fixed), "ФиксированноеСоответствие");
     assert_eq!(count(&mut rt, fixed), 2);
     assert_eq!(
         txt!(
@@ -1004,17 +947,11 @@ fn fixed_map_snapshot_reads_missing_errors_and_immutability() {
         "Значение1"
     );
     assert_eq!(
-        txt!(
-            rt,
-            call!(rt, fixed, "Получить", Value::int(7)).unwrap()
-        ),
+        txt!(rt, call!(rt, fixed, "Получить", Value::int(7)).unwrap()),
         "семь"
     );
     assert_eq!(
-        txt!(
-            rt,
-            index_get!(rt, fixed, s(&mut rt, "Ключ1")).unwrap()
-        ),
+        txt!(rt, index_get!(rt, fixed, s(&mut rt, "Ключ1")).unwrap()),
         "Значение1"
     );
     let missing_key = s(&mut rt, "Нет");
@@ -1072,7 +1009,7 @@ fn fixed_map_snapshot_reads_missing_errors_and_immutability() {
         rt.new_object("ФиксированноеСоответствие", &[]),
         "ФиксированноеСоответствие",
     );
-    let empty_source_map = new_obj!(rt, "Соответствие", ).unwrap();
+    let empty_source_map = new_obj!(rt, "Соответствие",).unwrap();
     let empty = new_obj!(rt, "ФиксированноеСоответствие", empty_source_map).unwrap();
     assert_eq!(count(&mut rt, empty), 0);
     assert_eq!(
@@ -1085,7 +1022,7 @@ fn fixed_map_snapshot_reads_missing_errors_and_immutability() {
     );
 
     // Constructor validation.
-    let structure = new_obj!(rt, "Структура", ).unwrap();
+    let structure = new_obj!(rt, "Структура",).unwrap();
     let array = rt.alloc_array(vec![]);
     let string_value = s(&mut rt, "Ключ");
     for args in [
@@ -1118,10 +1055,7 @@ fn fixed_map_snapshot_reads_missing_errors_and_immutability() {
     assert_eq!(count(&mut rt, fixed), 2);
     let fixed_key1 = s(&mut rt, "Ключ1");
     let index_ref = Value::ref_value(rt.make_ref_index(fixed, fixed_key1));
-    assert_eq!(
-        txt!(rt, rt.ref_get(index_ref).unwrap()),
-        "Значение1"
-    );
+    assert_eq!(txt!(rt, rt.ref_get(index_ref).unwrap()), "Значение1");
     assert_read_only(rt.ref_set(index_ref, Value::int(5)));
     assert_eq!(txt!(rt, rt.ref_get(index_ref).unwrap()), "Значение1");
     let fixed_missing_map_key = s(&mut rt, "Нет");
@@ -1164,10 +1098,10 @@ fn fixed_map_snapshot_reads_missing_errors_and_immutability() {
 #[test]
 fn map_constructor_copy_methods_and_semantic_keys() {
     let mut rt = Runtime::new();
-    let empty = new_obj!(rt, "Соответствие", ).unwrap();
+    let empty = new_obj!(rt, "Соответствие",).unwrap();
     assert_eq!(count(&mut rt, empty), 0);
 
-    let source = new_obj!(rt, "Соответствие", ).unwrap();
+    let source = new_obj!(rt, "Соответствие",).unwrap();
     let key1 = s(&mut rt, "Ключ1");
     call!(rt, source, "Вставить", key1, s(&mut rt, "Значение1")).unwrap();
     let copy = new_obj!(rt, "Соответствие", source).unwrap();
@@ -1191,7 +1125,7 @@ fn map_constructor_copy_methods_and_semantic_keys() {
     assert_eq!(count(&mut rt, fixed), 2);
 
     // Constructor validation.
-    let structure = new_obj!(rt, "Структура", ).unwrap();
+    let structure = new_obj!(rt, "Структура",).unwrap();
     let array = rt.alloc_array(vec![]);
     let text_value = s(&mut rt, "Ключ");
     for args in [
@@ -1212,7 +1146,7 @@ fn map_constructor_copy_methods_and_semantic_keys() {
     }
 
     // Mutable Map methods.
-    let map = new_obj!(rt, "Соответствие", ).unwrap();
+    let map = new_obj!(rt, "Соответствие",).unwrap();
     let text_key = s(&mut rt, "Текст");
     call!(rt, map, "Вставить", text_key, Value::int(1)).unwrap();
     assert_eq!(
@@ -1245,7 +1179,7 @@ fn map_constructor_copy_methods_and_semantic_keys() {
     assert_eq!(count(&mut rt, map), 0);
 
     // Semantic keys of every value kind.
-    let keys = new_obj!(rt, "Соответствие", ).unwrap();
+    let keys = new_obj!(rt, "Соответствие",).unwrap();
     let date1 = Value::date(100);
     let date2 = Value::date(200);
     let uuid = rt.new_uuid();
@@ -1280,26 +1214,14 @@ fn map_constructor_copy_methods_and_semantic_keys() {
         "Текст"
     );
     let fresh_decimal = rt.alloc_decimal(Decimal::parse("3.14").unwrap());
-    assert_eq!(
-        txt!(rt, rt.index_get(keys, fresh_decimal).unwrap()),
-        "3.14"
-    );
+    assert_eq!(txt!(rt, rt.index_get(keys, fresh_decimal).unwrap()), "3.14");
     let fresh_type = rt.new_type("String");
-    assert_eq!(
-        txt!(rt, rt.index_get(keys, fresh_type).unwrap()),
-        "Тип"
-    );
-    assert_eq!(
-        txt!(rt, rt.index_get(keys, uuid).unwrap()),
-        "УИД"
-    );
+    assert_eq!(txt!(rt, rt.index_get(keys, fresh_type).unwrap()), "Тип");
+    assert_eq!(txt!(rt, rt.index_get(keys, uuid).unwrap()), "УИД");
     // Numeric cross-type lookup hits the same semantic key.
     call!(rt, keys, "Вставить", Value::int(7), s(&mut rt, "семь")).unwrap();
     let seven_decimal = rt.alloc_decimal(Decimal::parse("7.0").unwrap());
-    assert_eq!(
-        txt!(rt, rt.index_get(keys, seven_decimal).unwrap()),
-        "семь"
-    );
+    assert_eq!(txt!(rt, rt.index_get(keys, seven_decimal).unwrap()), "семь");
     assert_eq!(count(&mut rt, keys), 15);
     call!(rt, keys, "Удалить", s(&mut rt, "Текст")).unwrap();
     assert_eq!(count(&mut rt, keys), 14);
@@ -1309,7 +1231,7 @@ fn map_constructor_copy_methods_and_semantic_keys() {
     );
 
     // Ref access on Map keys.
-    let ref_map = new_obj!(rt, "Соответствие", ).unwrap();
+    let ref_map = new_obj!(rt, "Соответствие",).unwrap();
     let map_key = s(&mut rt, "К");
     call!(rt, ref_map, "Вставить", map_key, Value::int(1)).unwrap();
     let index_ref = Value::ref_value(rt.make_ref_index(ref_map, map_key));
@@ -1394,22 +1316,10 @@ fn fill_properties_copies_structure_and_fixed_structure_fields() {
     ));
 
     // Builtin dereferences refs; case-insensitive builtin name.
-    let receiver2 = new_obj!(
-        rt,
-        "Структура",
-        s(&mut rt, "Тест1"),
-        Value::int(0)
-    )
-    .unwrap();
+    let receiver2 = new_obj!(rt, "Структура", s(&mut rt, "Тест1"), Value::int(0)).unwrap();
     let receiver_ref = Value::ref_value(rt.make_ref_cell(receiver2));
     let source_ref = Value::ref_value(rt.make_ref_cell(source));
-    builtin!(
-        rt,
-        "заполнитьзначениясвойств",
-        receiver_ref,
-        source_ref
-    )
-    .unwrap();
+    builtin!(rt, "заполнитьзначениясвойств", receiver_ref, source_ref).unwrap();
     assert_eq!(count(&mut rt, receiver2), 1);
     assert_eq!(rt.member_get(receiver2, "Тест1").unwrap(), Value::int(2));
     assert!(matches!(
@@ -1418,16 +1328,10 @@ fn fill_properties_copies_structure_and_fixed_structure_fields() {
     ));
 
     // A receiver without matching properties still gains no source fields.
-    let empty_receiver = new_obj!(rt, "Структура", ).unwrap();
+    let empty_receiver = new_obj!(rt, "Структура",).unwrap();
     let empty_ref = Value::ref_value(rt.make_ref_cell(empty_receiver));
     let source_ref = Value::ref_value(rt.make_ref_cell(source));
-    builtin!(
-        rt,
-        "заполнитьзначениясвойств",
-        empty_ref,
-        source_ref
-    )
-    .unwrap();
+    builtin!(rt, "заполнитьзначениясвойств", empty_ref, source_ref).unwrap();
     assert_eq!(count(&mut rt, empty_receiver), 0);
     assert!(matches!(
         rt.member_get(empty_receiver, "Тест1"),
@@ -1436,10 +1340,14 @@ fn fill_properties_copies_structure_and_fixed_structure_fields() {
 
     // Non-structure receiver/source are rejected.
     let array = rt.alloc_array(vec![]);
-    let map = new_obj!(rt, "Соответствие", ).unwrap();
-    let fixed_receiver =
-        new_obj!(rt, "ФиксированнаяСтруктура", s(&mut rt, "Поле"), Value::int(1))
-            .unwrap();
+    let map = new_obj!(rt, "Соответствие",).unwrap();
+    let fixed_receiver = new_obj!(
+        rt,
+        "ФиксированнаяСтруктура",
+        s(&mut rt, "Поле"),
+        Value::int(1)
+    )
+    .unwrap();
     for bad_receiver in [
         array,
         map,
@@ -1451,13 +1359,7 @@ fn fill_properties_copies_structure_and_fixed_structure_fields() {
         let result = builtin!(rt, "ЗаполнитьЗначенияСвойств", bad_receiver, source);
         assert!(result.is_err(), "receiver {bad_receiver:?}");
     }
-    for bad_source in [
-        array,
-        map,
-        Value::int(1),
-        Value::undefined(),
-        Value::null(),
-    ] {
+    for bad_source in [array, map, Value::int(1), Value::undefined(), Value::null()] {
         let receiver_before = count(&mut rt, receiver2);
         let result = builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver2, bad_source);
         assert!(result.is_err(), "source {bad_source:?}");
@@ -1465,9 +1367,7 @@ fn fill_properties_copies_structure_and_fixed_structure_fields() {
     }
     let empty_array = rt.alloc_array(Vec::new());
     let fixed_array = new_obj!(rt, "ФиксированныйМассив", empty_array).unwrap();
-    assert!(
-        builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver2, fixed_array).is_err()
-    );
+    assert!(builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver2, fixed_array).is_err());
 
     assert!(matches!(
         builtin!(rt, "ЗаполнитьЗначенияСвойств"),
@@ -1492,12 +1392,9 @@ fn fill_properties_copies_structure_and_fixed_structure_fields() {
 #[test]
 fn array_constructors_multidim_search_and_fixed_snapshot() {
     let mut rt = Runtime::new();
-    let empty = new_obj!(rt, "Массив", ).unwrap();
+    let empty = new_obj!(rt, "Массив",).unwrap();
     assert_eq!(count(&mut rt, empty), 0);
-    assert_eq!(
-        call!(rt, empty, "ВГраница").unwrap(),
-        Value::int(-1)
-    );
+    assert_eq!(call!(rt, empty, "ВГраница").unwrap(), Value::int(-1));
 
     let multidim = new_obj!(
         rt,
@@ -1556,7 +1453,7 @@ fn array_constructors_multidim_search_and_fixed_snapshot() {
     }
 
     // Search is 0-based; fixed snapshots round-trip.
-    let list = new_obj!(rt, "Массив", ).unwrap();
+    let list = new_obj!(rt, "Массив",).unwrap();
     call!(rt, list, "Добавить", s(&mut rt, "1")).unwrap();
     call!(rt, list, "Добавить", s(&mut rt, "2")).unwrap();
     call!(rt, list, "Добавить", s(&mut rt, "3")).unwrap();
@@ -1575,10 +1472,7 @@ fn array_constructors_multidim_search_and_fixed_snapshot() {
     let fixed = new_obj!(rt, "ФиксированныйМассив", list).unwrap();
     let back = new_obj!(rt, "Массив", fixed).unwrap();
     assert_eq!(count(&mut rt, back), 3);
-    assert_eq!(
-        call!(rt, back, "ВГраница").unwrap(),
-        Value::int(2)
-    );
+    assert_eq!(call!(rt, back, "ВГраница").unwrap(), Value::int(2));
     for index in 0..3 {
         let expected = rt.index_get(list, Value::int(index)).unwrap();
         let actual = rt.index_get(back, Value::int(index)).unwrap();
@@ -1601,13 +1495,7 @@ fn structure_constructor_duplicate_keys_use_last_value() {
     assert_eq!(count(&mut rt, both_values), 1);
     assert_eq!(rt.member_get(both_values, "А").unwrap(), Value::int(2));
 
-    let missing_value = new_obj!(
-        rt,
-        "Структура",
-        s(&mut rt, "А,А"),
-        Value::int(1)
-    )
-    .unwrap();
+    let missing_value = new_obj!(rt, "Структура", s(&mut rt, "А,А"), Value::int(1)).unwrap();
     assert_eq!(count(&mut rt, missing_value), 1);
     assert_eq!(
         rt.member_get(missing_value, "А").unwrap(),
@@ -1670,7 +1558,7 @@ fn structure_constructor_duplicate_keys_use_last_value() {
 #[test]
 fn structure_mutations_validate_keys_and_allow_keywords_and_unicode() {
     let mut rt = Runtime::new();
-    let structure = new_obj!(rt, "Структура", ).unwrap();
+    let structure = new_obj!(rt, "Структура",).unwrap();
 
     for invalid in ["1йКлюч", "Ключ-1", "Ключ 1", "Ключ.1"] {
         let key = s(&mut rt, invalid);
@@ -1704,15 +1592,14 @@ fn structure_mutations_validate_keys_and_allow_keywords_and_unicode() {
     assert_eq!(rt.member_get(structure, "не").unwrap(), Value::int(3));
     assert_eq!(rt.member_get(structure, "имя").unwrap(), Value::int(4));
 
-    let invalid_source_id = rt
-        .heap
-        .alloc(HeapObject::Structure(vec![(
-            "1йКлюч".to_string(),
-            Value::int(7),
-        )]));
+    let invalid_source_id = rt.heap.alloc(HeapObject::Structure(vec![(
+        "1йКлюч".to_string(),
+        Value::int(7),
+    )]));
     let invalid_source = Value::obj(invalid_source_id);
-    let receiver = new_obj!(rt, "Структура", ).unwrap();
-    match builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, invalid_source) {
+    let receiver = new_obj!(rt, "Структура",).unwrap();
+    match builtin!(rt, "ЗаполнитьЗначенияСвойств", receiver, invalid_source)
+    {
         Err(RuntimeError::Bsl(message)) => assert!(message.contains("1йКлюч"), "{message}"),
         other => panic!("expected BSL error from fill properties, got {other:?}"),
     }
@@ -1785,14 +1672,7 @@ fn structure_keys_are_identifier_validated_and_case_insensitive() {
         other => panic!("expected Structure, got {other:?}"),
     }
 
-    call!(
-        rt,
-        structure,
-        "Вставить",
-        s(&mut rt, "А"),
-        Value::int(456)
-    )
-    .unwrap();
+    call!(rt, structure, "Вставить", s(&mut rt, "А"), Value::int(456)).unwrap();
     assert_eq!(count(&mut rt, structure), 1);
     assert_eq!(rt.member_get(structure, "а").unwrap().as_int(), Some(456));
     let uppercase_key = s(&mut rt, "А");
@@ -1866,9 +1746,15 @@ fn map_removals_compaction_reinsertions_and_snapshot_are_consistent() {
     assert_eq!(count(&mut rt, map), 199);
     assert_eq!(count(&mut rt, fixed_map), 200);
     let key = s(&mut rt, "k1");
-    assert_eq!(call!(rt, fixed_map, "Получить", key).unwrap().as_int(), Some(1));
+    assert_eq!(
+        call!(rt, fixed_map, "Получить", key).unwrap().as_int(),
+        Some(1)
+    );
     let key = s(&mut rt, "k1");
-    assert_eq!(call!(rt, map, "Получить", key).unwrap().tag(), ValueTag::Undefined);
+    assert_eq!(
+        call!(rt, map, "Получить", key).unwrap().tag(),
+        ValueTag::Undefined
+    );
 
     // Object keys are compared by identity, object values stay aliased.
     let object_key = new_obj!(rt, "Массив").unwrap();

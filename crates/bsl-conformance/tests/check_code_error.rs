@@ -192,7 +192,9 @@ fn check_code_missing_and_non_string_code_arguments_do_not_count_checks() {
     assert!(!report.ok());
     assert_eq!(report.failures.len(), 2, "failures: {:?}", report.failures);
     assert!(
-        report.failures[0].message.contains("Недостаточно аргументов"),
+        report.failures[0]
+            .message
+            .contains("Недостаточно аргументов"),
         "message: {}",
         report.failures[0].message
     );

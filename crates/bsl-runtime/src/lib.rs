@@ -1,34 +1,34 @@
-mod args;
 pub mod aot;
 pub mod aot_test;
-pub mod builtins;
+mod args;
 pub mod binary_buffer;
 pub mod bitwise;
+pub mod builtins;
 pub mod collections;
+pub mod console;
 pub mod datetime;
 pub mod decimal;
+pub mod drive_info;
 pub mod encoding;
 pub mod error;
 pub mod error_info;
+pub mod events;
 pub mod filesystem;
 pub mod format;
+pub mod gzip;
 pub mod hashing;
 pub mod heap;
 pub mod http;
 pub mod json;
-pub mod gzip;
-pub mod events;
-pub mod drive_info;
-pub mod system_info;
-pub mod process;
-pub mod console;
 pub mod json_state;
 pub mod math;
 pub mod ops;
+pub mod process;
 pub mod regex;
 pub mod runtime;
 pub mod streams;
 pub mod strings;
+pub mod system_info;
 pub mod table;
 mod tabular;
 pub mod test_host;
@@ -38,17 +38,13 @@ pub mod value;
 pub mod xml;
 pub mod xml_stream;
 
-pub use aot::{
-    bsl_rt_internal_error, bsl_rt_output_capture, AotFrame, AotRuntime, ModuleState,
-};
+pub use aot::{bsl_rt_internal_error, bsl_rt_output_capture, AotFrame, AotRuntime, ModuleState};
 pub use aot_test::bsl_run_test_module;
 pub use decimal::Decimal;
 pub use encoding::{base64_decode, base64_encode, format_uuid, parse_uuid};
 pub use error::RuntimeError;
 pub use error_info::{ErrorInfoState, ErrorLocation};
-pub use heap::{
-    CallableValue, Heap, HeapObject, HostId, IteratorState, MapState, RefTarget,
-};
+pub use heap::{CallableValue, Heap, HeapObject, HostId, IteratorState, MapState, RefTarget};
 pub use ops::{
     parse_date_literal, parse_number_literal, to_bool, type_name, value_to_string, values_equal,
     BinOp, DateLiteral, NumberLiteral, UnOp,

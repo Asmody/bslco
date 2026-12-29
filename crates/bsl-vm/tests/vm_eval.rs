@@ -295,10 +295,7 @@ fn eval_gc_stress_roots_intermediate_values() {
     );
 
     let byref = vm.call_export("main", "ТестСсылка", vec![]).unwrap();
-    assert_eq!(
-        value_to_string(&vm.runtime().heap, byref).unwrap(),
-        "а!!"
-    );
+    assert_eq!(value_to_string(&vm.runtime().heap, byref).unwrap(), "а!!");
     assert!(vm.runtime().heap.collections() > 0);
 }
 

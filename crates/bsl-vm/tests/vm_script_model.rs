@@ -373,7 +373,9 @@ fn script_class_fields_constructors_and_this_work() {
     let parts: Vec<&str> = hidden.split('|').collect();
     assert_eq!(parts.len(), 2, "hidden messages: {hidden}");
     assert!(
-        parts.iter().all(|part| part.contains("Метод объекта не обнаружен")),
+        parts
+            .iter()
+            .all(|part| part.contains("Метод объекта не обнаружен")),
         "unexpected messages: {hidden}"
     );
 
@@ -442,8 +444,7 @@ fn dynamic_imports_remap_module_ids_and_wire_paths() {
         .expect("dynamic imports");
     let text = value_to_string(&vm.runtime().heap, text).unwrap();
     assert_eq!(
-        text,
-        "нет значения|6|41|10|10|41|129|значение|7",
+        text, "нет значения|6|41|10|10|41|129|значение|7",
         "unexpected dynamic import result"
     );
 
@@ -461,11 +462,17 @@ fn dynamic_imports_remap_module_ids_and_wire_paths() {
         assert_eq!(module.id, id);
         assert_eq!(module.name, name);
         assert!(
-            vm.program().module_path(id).expect("module path").ends_with(file),
+            vm.program()
+                .module_path(id)
+                .expect("module path")
+                .ends_with(file),
             "module {id} path should end with {file}"
         );
     }
-    assert!(vm.program().module(6).is_none(), "only six modules expected");
+    assert!(
+        vm.program().module(6).is_none(),
+        "only six modules expected"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -73,7 +73,12 @@ fn column_info(
 ) -> Result<(String, Value, i64, Option<ObjId>), RuntimeError> {
     let id = column.as_obj().ok_or(RuntimeError::InvalidHandle)?;
     let state = column_state(heap, id)?;
-    Ok((state.name.clone(), state.type_desc, state.width, state.owner))
+    Ok((
+        state.name.clone(),
+        state.type_desc,
+        state.width,
+        state.owner,
+    ))
 }
 
 fn find_tree_column_index(
@@ -121,12 +126,14 @@ fn alloc_tree_column(
     type_desc: Value,
     width: i64,
 ) -> Value {
-    let id = runtime.heap.alloc(HeapObject::TreeColumn(Box::new(TableColumnState {
-        name: name.to_string(),
-        type_desc,
-        width,
-        owner: Some(owner),
-    })));
+    let id = runtime
+        .heap
+        .alloc(HeapObject::TreeColumn(Box::new(TableColumnState {
+            name: name.to_string(),
+            type_desc,
+            width,
+            owner: Some(owner),
+        })));
     Value::obj(id)
 }
 
@@ -137,14 +144,16 @@ fn alloc_tree_row(
     index: usize,
     values: Vec<Value>,
 ) -> Result<Value, RuntimeError> {
-    let id = runtime.heap.alloc(HeapObject::TreeRow(Box::new(TreeRowState {
-        tree: tree_id,
-        parent,
-        index,
-        values,
-        children: Vec::new(),
-        rows_collection: None,
-    })));
+    let id = runtime
+        .heap
+        .alloc(HeapObject::TreeRow(Box::new(TreeRowState {
+            tree: tree_id,
+            parent,
+            index,
+            values,
+            children: Vec::new(),
+            rows_collection: None,
+        })));
     let value = Value::obj(id);
     tree_state_mut(&mut runtime.heap, tree_id)?
         .all_rows
@@ -153,14 +162,16 @@ fn alloc_tree_row(
 }
 
 pub(crate) fn new_value_tree(runtime: &mut Runtime) -> Value {
-    let id = runtime.heap.alloc(HeapObject::ValueTree(Box::new(ValueTreeState {
-        columns: Vec::new(),
-        rows: Vec::new(),
-        all_rows: Vec::new(),
-        columns_collection: None,
-        rows_collection: None,
-        column_name_cache: std::cell::RefCell::new(None),
-    })));
+    let id = runtime
+        .heap
+        .alloc(HeapObject::ValueTree(Box::new(ValueTreeState {
+            columns: Vec::new(),
+            rows: Vec::new(),
+            all_rows: Vec::new(),
+            columns_collection: None,
+            rows_collection: None,
+            column_name_cache: std::cell::RefCell::new(None),
+        })));
     Value::obj(id)
 }
 
@@ -168,9 +179,9 @@ fn ensure_columns_collection(runtime: &mut Runtime, tree_id: ObjId) -> Result<Va
     if let Some(value) = tree_state(&runtime.heap, tree_id)?.columns_collection {
         return Ok(value);
     }
-    let id = runtime.heap.alloc(HeapObject::TreeColumns(TreeColumnsState {
-        tree: tree_id,
-    }));
+    let id = runtime
+        .heap
+        .alloc(HeapObject::TreeColumns(TreeColumnsState { tree: tree_id }));
     let value = Value::obj(id);
     tree_state_mut(&mut runtime.heap, tree_id)?.columns_collection = Some(value);
     Ok(value)
@@ -255,9 +266,7 @@ impl RowCollection {
                 )),
             },
             None => {
-                tree_state_mut(&mut runtime.heap, self.tree)?
-                    .rows
-                    .push(row);
+                tree_state_mut(&mut runtime.heap, self.tree)?.rows.push(row);
                 Ok(())
             }
         }
@@ -510,7 +519,12 @@ pub(crate) fn tree_column_get_property(
 ) -> Result<Option<Value>, RuntimeError> {
     let (column_name, type_desc, width, owner) = {
         let state = column_state(&runtime.heap, id)?;
-        (state.name.clone(), state.type_desc, state.width, state.owner)
+        (
+            state.name.clone(),
+            state.type_desc,
+            state.width,
+            state.owner,
+        )
     };
     match crate::ops::lower_name(name).as_str() {
         "имя" => Ok(Some(runtime.alloc_string(&column_name))),
@@ -537,17 +551,11 @@ pub(crate) fn tree_row_get_property(
 ) -> Result<Option<Value>, RuntimeError> {
     if names_equal(name, "строки") {
         let tree_id = row_state(&runtime.heap, id)?.tree;
-        return Ok(Some(ensure_rows_collection(
-            runtime,
-            tree_id,
-            Some(id),
-        )?));
+        return Ok(Some(ensure_rows_collection(runtime, tree_id, Some(id))?));
     }
     if names_equal(name, "родитель") {
         let parent = row_state(&runtime.heap, id)?.parent;
-        return Ok(Some(
-            parent.map(Value::obj).unwrap_or(Value::undefined()),
-        ));
+        return Ok(Some(parent.map(Value::obj).unwrap_or(Value::undefined())));
     }
     let state = row_state(&runtime.heap, id)?;
     if let Some(column_index) = find_tree_column_index(&runtime.heap, state.tree, name)? {
@@ -866,7 +874,11 @@ fn resolve_rows_position(
                 }
                 _ => return Err(invalid_argument_type_error()),
             };
-            let rows = RowCollection { tree: tree_id, parent }.rows(&runtime.heap)?;
+            let rows = RowCollection {
+                tree: tree_id,
+                parent,
+            }
+            .rows(&runtime.heap)?;
             if rows.get(index).copied() == Some(arg) {
                 Ok(index)
             } else {
@@ -875,7 +887,11 @@ fn resolve_rows_position(
         }
         ValueTag::Int | ValueTag::Decimal | ValueTag::Str => {
             let position = parse_index_arg(&runtime.heap, arg)?;
-            let len = RowCollection { tree: tree_id, parent }.len(&runtime.heap)?;
+            let len = RowCollection {
+                tree: tree_id,
+                parent,
+            }
+            .len(&runtime.heap)?;
             if position < 0 || position as u128 >= len as u128 {
                 return Err(index_range_error());
             }
@@ -908,7 +924,11 @@ fn find_row_recursive(
     column_filter: Option<usize>,
     recursive: bool,
 ) -> Result<Option<Value>, RuntimeError> {
-    let rows = RowCollection { tree: tree_id, parent }.rows(&runtime.heap)?;
+    let rows = RowCollection {
+        tree: tree_id,
+        parent,
+    }
+    .rows(&runtime.heap)?;
     for &handle in rows {
         let Some(row_id) = handle.as_obj() else {
             continue;
@@ -958,7 +978,11 @@ fn collect_matching_rows(
     recursive: bool,
     out: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
-    let rows = RowCollection { tree: tree_id, parent }.rows(&runtime.heap)?;
+    let rows = RowCollection {
+        tree: tree_id,
+        parent,
+    }
+    .rows(&runtime.heap)?;
     for &handle in rows {
         let Some(row_id) = handle.as_obj() else {
             continue;
@@ -996,7 +1020,10 @@ fn sort_rows_recursive(
     keys: &[(usize, bool)],
     recursive: bool,
 ) -> Result<(), RuntimeError> {
-    let collection = RowCollection { tree: tree_id, parent };
+    let collection = RowCollection {
+        tree: tree_id,
+        parent,
+    };
     let rows = collection.rows(&runtime.heap)?.to_vec();
     if rows.len() > 1 {
         let mut keyed: Vec<(Value, Vec<SortKey>)> = Vec::with_capacity(rows.len());
@@ -1017,9 +1044,7 @@ fn sort_rows_recursive(
             };
             keyed.push((handle, sort_values));
         }
-        keyed.sort_by(|left, right| {
-            tabular::compare_sort_key_lists(&left.1, &right.1, keys)
-        });
+        keyed.sort_by(|left, right| tabular::compare_sort_key_lists(&left.1, &right.1, keys));
         let sorted: Vec<Value> = keyed.into_iter().map(|(handle, _)| handle).collect();
         collection.replace(runtime, sorted)?;
         collection.reindex(runtime)?;
@@ -1045,7 +1070,11 @@ fn collect_column_values(
     recursive: bool,
     out: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
-    let rows = RowCollection { tree: tree_id, parent }.rows(heap)?;
+    let rows = RowCollection {
+        tree: tree_id,
+        parent,
+    }
+    .rows(heap)?;
     for &handle in rows {
         let Some(row_id) = handle.as_obj() else {
             continue;
@@ -1077,9 +1106,7 @@ fn copy_rows_recursive(
 ) -> Result<Vec<Value>, RuntimeError> {
     let mut result = Vec::with_capacity(source_rows.len());
     for (index, source_handle) in source_rows.iter().copied().enumerate() {
-        let source_id = source_handle
-            .as_obj()
-            .ok_or(RuntimeError::InvalidHandle)?;
+        let source_id = source_handle.as_obj().ok_or(RuntimeError::InvalidHandle)?;
         let (values, children) = {
             let state = row_state(&runtime.heap, source_id)?;
             (state.values.clone(), state.children.clone())
@@ -1476,8 +1503,12 @@ pub(crate) fn call_tree_rows_method(
         "получить" => tree_rows_cmd_get(runtime, rows_id, name, args),
         "количество" => tree_rows_cmd_count(runtime, collection, args),
         "очистить" => tree_rows_cmd_clear(runtime, collection, args),
-        "выгрузитьколонку" => tree_rows_cmd_unload_column(runtime, collection, name, args),
-        "загрузитьколонку" => tree_rows_cmd_load_column(runtime, collection, name, args),
+        "выгрузитьколонку" => {
+            tree_rows_cmd_unload_column(runtime, collection, name, args)
+        }
+        "загрузитьколонку" => {
+            tree_rows_cmd_load_column(runtime, collection, name, args)
+        }
         "найти" => tree_rows_cmd_find(runtime, collection, name, args),
         "найтистроки" => tree_rows_cmd_find_rows(runtime, collection, name, args),
         "сортировать" => tree_rows_cmd_sort(runtime, collection, name, args),
@@ -1548,12 +1579,7 @@ fn tree_rows_cmd_delete(
     if args.len() != 1 {
         return Err(tabular::insufficient_arguments_error(name));
     }
-    let position = resolve_rows_position(
-        runtime,
-        collection.tree,
-        collection.parent,
-        args[0],
-    )?;
+    let position = resolve_rows_position(runtime, collection.tree, collection.parent, args[0])?;
     collection.remove(runtime, position)?;
     collection.reindex(runtime)?;
     Ok(Value::undefined())
@@ -1568,12 +1594,8 @@ fn tree_rows_cmd_shift(
     if args.len() != 2 {
         return Err(tabular::insufficient_arguments_error(name));
     }
-    let source = resolve_rows_position(
-        runtime,
-        collection.tree,
-        collection.parent,
-        args[0],
-    )? as i64;
+    let source =
+        resolve_rows_position(runtime, collection.tree, collection.parent, args[0])? as i64;
     let offset = parse_index_arg(&runtime.heap, args[1])?;
     let len = collection.len(&runtime.heap)? as i64;
     if len == 0 {
@@ -1868,7 +1890,11 @@ fn collect_rows_for_presentation(
     recursive: bool,
     out: &mut Vec<Value>,
 ) -> Result<(), RuntimeError> {
-    let rows = RowCollection { tree: tree_id, parent }.rows(heap)?;
+    let rows = RowCollection {
+        tree: tree_id,
+        parent,
+    }
+    .rows(heap)?;
     for &handle in rows {
         out.push(handle);
         if recursive {

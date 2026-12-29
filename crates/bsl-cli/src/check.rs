@@ -40,7 +40,12 @@ pub fn run_check(paths: &[String]) -> io::Result<bool> {
             }
         }
     }
-    writeln!(out, "{} files checked, {} errors", files.len(), total_errors)?;
+    writeln!(
+        out,
+        "{} files checked, {} errors",
+        files.len(),
+        total_errors
+    )?;
     out.flush()?;
     Ok(total_errors == 0)
 }

@@ -18,13 +18,20 @@ fn compile_file_program_sets_paths_sources_and_start_script() {
     let dir = temp_dir("program");
     let main = dir.join("main.os");
     fs::write(&main, "#Использовать lib\nПерем А;\nА = lib.Значение;\n").unwrap();
-    fs::write(dir.join("lib.os"), "Перем Значение Экспорт;\nЗначение = 1;\n").unwrap();
+    fs::write(
+        dir.join("lib.os"),
+        "Перем Значение Экспорт;\nЗначение = 1;\n",
+    )
+    .unwrap();
     let canonical_main = fs::canonicalize(&main).unwrap();
 
     let program = compile_file_program(&main).expect("compile_file_program");
     assert_eq!(program.modules.len(), 2);
     assert_eq!(program.modules[1].name, "main");
-    assert!(program.modules.iter().all(|module| module.source_text.is_some()));
+    assert!(program
+        .modules
+        .iter()
+        .all(|module| module.source_text.is_some()));
     assert_eq!(
         program.start_script_path.as_deref(),
         Some(canonical_main.as_path())
