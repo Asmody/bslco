@@ -1,7 +1,5 @@
 use std::path::Path;
 
-use bsl_frontend::{compile_to_air_standard, encode_bytecodes};
-use bsl_semantics::ModuleId;
 use bsl_vm::{compile_source_module, validate_source_module, SourceCompileError, VmProgram};
 
 use crate::registry::standard_registry;
@@ -12,24 +10,7 @@ pub use bsl_frontend::{
 };
 
 pub fn compile_file(path: &Path) -> Result<VmProgram, CompileError> {
-    let compiled = compile_to_air_standard(path)?;
-    let start_script_path = compiled
-        .module_paths
-        .get(compiled.entry_module as usize)
-        .cloned();
-    let bytecodes = encode_bytecodes(&compiled)?;
-    let mut program = VmProgram::from_linked(&compiled.linked, bytecodes)
-        .map_err(|error| CompileError::Build(error.message))?;
-    program.start_script_path = start_script_path;
-    for (module_id, module_path) in compiled.module_paths.into_iter().enumerate() {
-        program.set_module_path(module_id as ModuleId, module_path);
-    }
-    for (module_id, source) in compiled.module_sources.into_iter().enumerate() {
-        if let Some(source) = source {
-            program.set_module_source(module_id as ModuleId, source);
-        }
-    }
-    Ok(program)
+    bsl_vm::compile_file_program(path)
 }
 
 fn map_source_error(error: SourceCompileError) -> CompileError {

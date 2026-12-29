@@ -1,3 +1,4 @@
+mod compile;
 mod dynamic;
 mod eval;
 pub mod error;
@@ -6,6 +7,7 @@ mod reflector;
 mod source;
 pub mod vm;
 
+pub use compile::compile_file_program;
 pub use error::{TraceFrame, VmBuildError, VmError};
 pub use program::{VmExport, VmExportKind, VmModule, VmProgram};
 pub use source::{

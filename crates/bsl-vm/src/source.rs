@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use bsl_ir::{AirValidationError, BytecodeModule, BytecodeValidationError};
+use bsl_ir::BytecodeModule;
 use bsl_semantics::{ContextRegistry, ExportId, HirModule, ModuleId};
 
 use crate::program::{VmExport, VmExportKind, VmModule, VmProgram};
@@ -117,22 +117,6 @@ fn assemble_module(
         module_objects: HashMap::new(),
         source_text,
     })
-}
-
-pub(crate) fn format_air_errors(errors: &[AirValidationError]) -> String {
-    errors
-        .iter()
-        .map(|error| format!("{}: {}", error.code, error.message))
-        .collect::<Vec<_>>()
-        .join("; ")
-}
-
-pub(crate) fn format_bytecode_errors(errors: &[BytecodeValidationError]) -> String {
-    errors
-        .iter()
-        .map(|error| format!("{}: {}", error.code, error.message))
-        .collect::<Vec<_>>()
-        .join("; ")
 }
 
 pub fn validate_source_module(
