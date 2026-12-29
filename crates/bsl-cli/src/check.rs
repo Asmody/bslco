@@ -2,6 +2,7 @@ use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+use bsl_conformance::{compile_file, CompileError};
 use bsl_syntax::{parse_module, Severity, SourceId, SourceText};
 
 pub fn run_check(paths: &[String]) -> io::Result<bool> {
@@ -36,6 +37,39 @@ pub fn run_check(paths: &[String]) -> io::Result<bool> {
                 diagnostic.message
             )?;
             if diagnostic.severity == Severity::Error {
+                total_errors += 1;
+            }
+        }
+        if output
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error)
+        {
+            continue;
+        }
+        // Syntax is clean: run the rest of the frontend pipeline (binding,
+        // lowering, bytecode validation) without executing the script, so
+        // `check` catches the same errors `run` would fail on.
+        match compile_file(file) {
+            Ok(_) => {}
+            Err(CompileError::Diagnostics { stage, diagnostics }) => {
+                for diagnostic in &diagnostics {
+                    let (line, column) = source.line_col(diagnostic.span.start);
+                    writeln!(
+                        out,
+                        "{}:{}:{}: error[{}]: {} (этап {})",
+                        file.display(),
+                        line,
+                        column,
+                        diagnostic.code,
+                        diagnostic.message,
+                        stage
+                    )?;
+                    total_errors += 1;
+                }
+            }
+            Err(other) => {
+                writeln!(out, "{}: error: {other}", file.display())?;
                 total_errors += 1;
             }
         }

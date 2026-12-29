@@ -88,11 +88,11 @@ fn run_tbsl_script_with_literals_and_spreads() {
 #[test]
 fn check_scans_os_and_tbsl_extensions() {
     let dir = TempDir::new("check");
-    write_script(dir.path(), "ok.os", "А = 1;\n");
+    write_script(dir.path(), "ok.os", "Перем А;\nА = 1;\n");
     write_script(
         dir.path(),
         "ok.tbsl",
-        "А = [1, 2];\n/* block comment */\nБ = {X: А};\n",
+        "Перем А, Б;\nА = [1, 2];\n/* block comment */\nБ = {X: А};\n",
     );
     let output = bslco()
         .args(["check", dir.path().to_str().unwrap()])

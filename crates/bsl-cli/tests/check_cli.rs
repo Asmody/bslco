@@ -67,3 +67,29 @@ fn version_and_unknown_command() {
     let unknown = bslco().arg("bogus").output().unwrap();
     assert_eq!(unknown.status.code(), Some(2));
 }
+
+#[test]
+fn check_reports_semantic_errors_like_run() {
+    let dir = std::env::temp_dir().join(format!("bslco_check_sem_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("implicit.os");
+    std::fs::write(&script, "X = 1;\nСообщить(X);\n").unwrap();
+    let output = bslco()
+        .args(["check", script.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains("error[sem.unknown_identifier]"),
+        "check must report the same bind error run fails on: {stdout}"
+    );
+    assert!(stdout.contains("1 files checked, 2 errors"), "stdout: {stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
