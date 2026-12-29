@@ -262,7 +262,7 @@ fn read_json(rt: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
         depth: 0,
     };
     parser.skip_trivia()?;
-    if parser.pos > 0 && parser.peek() == Some(COMMA) {
+    if state.started && parser.peek() == Some(COMMA) {
         parser.pos += 1;
     }
     let value = parser.parse_value(rt, &options)?;
@@ -271,6 +271,7 @@ fn read_json(rt: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
         slot.token_valid = false;
         slot.current_type = 7;
         slot.current_value = Value::undefined();
+        slot.started = true;
     }
     Ok(value)
 }

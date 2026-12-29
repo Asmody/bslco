@@ -2364,52 +2364,44 @@ pub(crate) fn new_type_description(
     }
 
     sort_type_names(&mut types);
-    let default_number = alloc_number_qualifiers(
-        runtime,
-        NumberQualifiersState {
-            digits: 0,
-            fraction: 0,
-            sign: 0,
-        },
-    );
-    let default_string = alloc_string_qualifiers(
-        runtime,
-        StringQualifiersState {
-            length: 0,
-            length_mode: 0,
-        },
-    );
-    let default_date = alloc_date_qualifiers(
-        runtime,
-        DateQualifiersState {
-            mode: DATE_PART_DATETIME,
-        },
-    );
-    let default_binary = Value::obj(runtime.heap.alloc(HeapObject::BinaryQualifiers(
-        crate::heap::BinaryQualifiersState {
-            length: 0,
-            length_mode: 0,
-        },
-    )));
-    let number_qualifiers = if has_type(&types, "число") {
-        number_qualifiers.unwrap_or(default_number)
-    } else {
-        default_number
+    let number_qualifiers = match (has_type(&types, "число"), number_qualifiers) {
+        (true, Some(value)) => value,
+        _ => alloc_number_qualifiers(
+            runtime,
+            NumberQualifiersState {
+                digits: 0,
+                fraction: 0,
+                sign: 0,
+            },
+        ),
     };
-    let string_qualifiers = if has_type(&types, "строка") {
-        string_qualifiers.unwrap_or(default_string)
-    } else {
-        default_string
+    let string_qualifiers = match (has_type(&types, "строка"), string_qualifiers) {
+        (true, Some(value)) => value,
+        _ => alloc_string_qualifiers(
+            runtime,
+            StringQualifiersState {
+                length: 0,
+                length_mode: 0,
+            },
+        ),
     };
-    let date_qualifiers = if has_type(&types, "дата") {
-        date_qualifiers.unwrap_or(default_date)
-    } else {
-        default_date
+    let date_qualifiers = match (has_type(&types, "дата"), date_qualifiers) {
+        (true, Some(value)) => value,
+        _ => alloc_date_qualifiers(
+            runtime,
+            DateQualifiersState {
+                mode: DATE_PART_DATETIME,
+            },
+        ),
     };
-    let binary_qualifiers = if has_type(&types, "двоичныеданные") {
-        binary_qualifiers.unwrap_or(default_binary)
-    } else {
-        default_binary
+    let binary_qualifiers = match (has_type(&types, "двоичныеданные"), binary_qualifiers) {
+        (true, Some(value)) => value,
+        _ => Value::obj(runtime.heap.alloc(HeapObject::BinaryQualifiers(
+            crate::heap::BinaryQualifiersState {
+                length: 0,
+                length_mode: 0,
+            },
+        ))),
     };
     let id = runtime.heap.alloc(HeapObject::TypeDescription(Box::new(TypeDescriptionState {
         types: std::rc::Rc::new(types),

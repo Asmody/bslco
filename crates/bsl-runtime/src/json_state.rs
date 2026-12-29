@@ -1024,6 +1024,7 @@ pub(crate) fn new_reader(rt: &mut Runtime) -> Value {
         current_value: Value::undefined(),
         frames: Vec::new(),
         token_valid: false,
+        started: false,
     };
     let id = rt.heap.alloc(HeapObject::JsonReader(Box::new(state)));
     Value::obj(id)
@@ -1465,10 +1466,7 @@ pub(crate) fn call_reader_method(
                 ValueTag::Str => ops::string_units(&rt.heap, args[0])?.to_vec(),
                 ValueTag::Undefined | ValueTag::Omitted => Vec::new(),
                 _ => {
-                    return Err(RuntimeError::TypeMismatch {
-                        expected: "Строка",
-                        actual: ops::type_name(&rt.heap, args[0]),
-                    })
+                    return Err(bsl_error("Метод УстановитьСтроку ожидает строку"));
                 }
             };
             state.source = units;
@@ -1478,6 +1476,7 @@ pub(crate) fn call_reader_method(
             state.current_value = Value::undefined();
             state.frames.clear();
             state.token_valid = false;
+            state.started = false;
             store_reader_state(rt, id, state)?;
             Ok(Value::undefined())
         }
@@ -1495,6 +1494,7 @@ pub(crate) fn call_reader_method(
             state.current_value = Value::undefined();
             state.frames.clear();
             state.token_valid = false;
+            state.started = false;
             store_reader_state(rt, id, state)?;
             Ok(Value::undefined())
         }
@@ -1528,6 +1528,7 @@ pub(crate) fn call_reader_method(
             state.current_value = Value::undefined();
             state.frames.clear();
             state.token_valid = false;
+            state.started = false;
             store_reader_state(rt, id, state)?;
             Ok(Value::undefined())
         }
@@ -1542,6 +1543,7 @@ pub(crate) fn call_reader_method(
             state.current_value = Value::undefined();
             state.frames.clear();
             state.token_valid = false;
+            state.started = false;
             store_reader_state(rt, id, state)?;
             Ok(Value::undefined())
         }

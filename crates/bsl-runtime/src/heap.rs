@@ -247,6 +247,7 @@ pub struct JsonReaderState {
     pub current_value: Value,
     pub frames: Vec<JsonReaderFrameState>,
     pub token_valid: bool,
+    pub started: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

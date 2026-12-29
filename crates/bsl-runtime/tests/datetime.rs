@@ -724,11 +724,14 @@ fn json_writer_serializes_dates_primitives_and_collections() {
         ("ФиксСтруктура".to_string(), fixed_structure),
         ("Строка".to_string(), string_value),
     ]);
-    let output = write_json(&mut rt, data);
+    let output = write_json(&mut rt, data).replace("\r\n", "\n");
     assert!(output.contains("\"Число\": 42"), "{output}");
     assert!(output.contains("\"Дробное\": 1.5"), "{output}");
     assert!(output.contains("\"Ключ\": 7"), "{output}");
-    assert!(output.contains("\"Массив\": [1, \"строка\", false, null]"), "{output}");
+    assert!(
+        output.contains("\"Массив\": [\n1,\n\"строка\",\nfalse,\nnull\n]"),
+        "{output}"
+    );
     assert!(output.contains("\"Поле\": \"Значение\""), "{output}");
 
     // Serialized output parses back through the shared reader.

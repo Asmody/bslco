@@ -448,7 +448,7 @@ fn e2e_arithmetic_int_decimal_string_logic() {
         name: "arithmetic",
         files: &[("main.os", source)],
         main: "main.os",
-        expected_stdout: "14\n2.5\nабвг\nИстина\nИстина\nИстина\n-3\nИстина\n",
+        expected_stdout: "14\n2.5\nабвг\nДа\nДа\nДа\n-3\nДа\n",
         expected_exit: 0,
         expected_error: None,
     });
@@ -548,7 +548,7 @@ fn e2e_arrays_structures_iterators_format_strings() {
         name: "strings",
         files: &[("main.os", source)],
         main: "main.os",
-        expected_stdout: "15\nбета\nгамма\n6\nпробелы\nИстина\nabc\nef\nbcd\nв-б-в\n3\n123.00\n12,345.678\nшаблон А и 42\nа|б|в\nа;б;в;\n",
+        expected_stdout: "15\nбета\nгамма\n6\nпробелы\nДа\nabc\nef\nbcd\nв-б-в\n3\n123.00\n12,345.678\nшаблон А и 42\nа|б|в\nа;б;в;\n",
         expected_exit: 0,
         expected_error: None,
     });

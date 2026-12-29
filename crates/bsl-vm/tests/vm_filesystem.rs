@@ -80,7 +80,7 @@ fn vm_bsl_filesystem_text_and_temp_builtins_work_end_to_end() {
         Vec::new(),
     )
     .expect("BSL filesystem script should run");
-    assert_eq!(result, "привет\n|Истина|Истина|1|def|0|Истина");
+    assert_eq!(result, "привет\n|Да|Да|1|def|0|Да");
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn vm_file_object_reference_contract_date_and_directory_globals_work() {
     );
     let _ = std::env::set_current_dir(&original);
     let result = result.expect("BSL file-object contract script should run");
-    assert_eq!(result, "Истина|Истина|Истина|Истина|Истина|Истина|Истина|Истина|Истина|Истина|Истина|Истина|Истина|Истина");
+    assert_eq!(result, "Да|Да|Да|Да|Да|Да|Да|Да|Да|Да|Да|Да|Да|Да");
 }
 
 #[test]
@@ -295,6 +295,6 @@ fn vm_text_writer_full_encoding_stream_reopen_and_error_semantics_work_end_to_en
     .expect("BSL text writer script should run");
     assert_eq!(
         result,
-        "6|6|Привет|12|15|Привет|Привет1|Привет2|Файл не открыт|Ошибка обращения к закрытому потоку|Попытка записи в поток не поддерживающий запись|Истина"
+        "6|6|Привет|12|15|Привет|Привет1|Привет2|Файл не открыт|Ошибка обращения к закрытому потоку|Попытка записи в поток не поддерживающий запись|Да"
     );
 }

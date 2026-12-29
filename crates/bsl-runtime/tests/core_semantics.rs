@@ -878,7 +878,7 @@ fn mixed_string_number_add_concatenates_utf16() {
     let with_decimal = rt.binary(BinOp::Add, left_text, half).unwrap();
     assert_eq!(text(&rt, with_decimal), "Значение1.5");
     let with_bool = rt.binary(BinOp::Add, left_text, Value::bool(true)).unwrap();
-    assert_eq!(text(&rt, with_bool), "ЗначениеИстина");
+    assert_eq!(text(&rt, with_bool), "ЗначениеДа");
     let with_undefined = rt
         .binary(BinOp::Add, left_text, Value::undefined())
         .unwrap();

@@ -203,7 +203,7 @@ fn base64_globals_convert_binary_data_both_ways() {
     let dir = temp_dir("base64_globals");
     let data = new_binary_file(&mut rt, &dir, "payload.bin", b"123");
     assert_eq!(type_name(&rt.heap, data), "ДвоичныеДанные");
-    assert_eq!(text_of(&rt, data), "ДвоичныеДанные");
+    assert_eq!(text_of(&rt, data), "31 32 33");
 
     let encoded = rt
         .call_builtin("Base64Строка", &[data])
