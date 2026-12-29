@@ -965,6 +965,14 @@ impl<'a> FunctionLowerer<'a> {
                     dest
                 }
             },
+            HirExpr::ArrayLiteral { span, .. } | HirExpr::StructLiteral { span, .. } => {
+                self.diag(
+                    *span,
+                    "air.unsupported_tbsl_literal",
+                    "Литералы TypedBSL требуют реализации lowering",
+                );
+                self.emit_const(AirConst::Undefined)
+            }
         }
     }
 
