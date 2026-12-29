@@ -1,7 +1,17 @@
+fn runtime_sources() -> String {
+    [
+        include_str!("../src/runtime/mod.rs"),
+        include_str!("../src/runtime/members.rs"),
+        include_str!("../src/runtime/objects.rs"),
+        include_str!("../src/runtime/builtin_dispatch.rs"),
+    ]
+    .concat()
+}
+
 #[test]
 fn streams_owns_text_io_protocol() {
     let streams = include_str!("../src/streams.rs");
-    let runtime = include_str!("../src/runtime.rs");
+    let runtime = runtime_sources();
     for symbol in [
         "call_text_writer_method",
         "call_text_reader_method",
@@ -16,7 +26,7 @@ fn streams_owns_text_io_protocol() {
         assert!(
             !runtime.contains(&format!("fn {symbol}"))
                 && !runtime.contains(&format!("struct {symbol}")),
-            "runtime.rs must not define {symbol}"
+            "runtime modules must not define {symbol}"
         );
     }
 }
@@ -24,7 +34,7 @@ fn streams_owns_text_io_protocol() {
 #[test]
 fn process_owns_process_env_and_exit_builtins() {
     let process = include_str!("../src/process.rs");
-    let runtime = include_str!("../src/runtime.rs");
+    let runtime = runtime_sources();
     for symbol in [
         "builtin_pause",
         "builtin_environment_variables",
@@ -34,7 +44,7 @@ fn process_owns_process_env_and_exit_builtins() {
         assert!(process.contains(symbol), "process.rs must own {symbol}");
         assert!(
             !runtime.contains(&format!("fn {symbol}")),
-            "runtime.rs must not define {symbol}"
+            "runtime modules must not define {symbol}"
         );
     }
 }
@@ -42,7 +52,7 @@ fn process_owns_process_env_and_exit_builtins() {
 #[test]
 fn filesystem_owns_file_protocol_and_builtins() {
     let filesystem = include_str!("../src/filesystem.rs");
-    let runtime = include_str!("../src/runtime.rs");
+    let runtime = runtime_sources();
     for symbol in [
         "is_file_method",
         "file_source",
@@ -60,7 +70,7 @@ fn filesystem_owns_file_protocol_and_builtins() {
         assert!(filesystem.contains(symbol), "filesystem.rs must own {symbol}");
         assert!(
             !runtime.contains(&format!("fn {symbol}")),
-            "runtime.rs must not define {symbol}"
+            "runtime modules must not define {symbol}"
         );
     }
 }
@@ -69,7 +79,7 @@ fn filesystem_owns_file_protocol_and_builtins() {
 fn datetime_and_math_own_time_and_math_builtins() {
     let datetime = include_str!("../src/datetime.rs");
     let math = include_str!("../src/math.rs");
-    let runtime = include_str!("../src/runtime.rs");
+    let runtime = runtime_sources();
     for symbol in [
         "builtin_date",
         "date_from_single_value",
@@ -89,9 +99,9 @@ fn datetime_and_math_own_time_and_math_builtins() {
         assert!(datetime.contains(symbol), "datetime.rs must own {symbol}");
         assert!(
             !runtime.contains(&format!("fn {symbol}")),
-            "runtime.rs must not define {symbol}"
+            "runtime modules must not define {symbol}"
         );
     }
     assert!(math.contains("builtin_ceil"), "math.rs must own builtin_ceil");
-    assert!(!runtime.contains("fn builtin_ceil"), "runtime.rs must not define builtin_ceil");
+    assert!(!runtime.contains("fn builtin_ceil"), "runtime modules must not define builtin_ceil");
 }
