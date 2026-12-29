@@ -65,8 +65,8 @@ pub struct Runtime {
     type_cache: HashMap<String, ObjId>,
     output: String,
     command_line_args: Vec<String>,
-    exit_code: Option<i32>,
-    test_mode: bool,
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) test_mode: bool,
 }
 
 impl Default for Runtime {
@@ -2277,117 +2277,12 @@ impl Runtime {
                 self.builtin_environment_variable(name, &args)
             }
             "переменныесреды" | "environmentvariables" => {
-                if !args.is_empty() {
-                    return Err(RuntimeError::TypeMismatch {
-                        expected: "0 аргументов",
-                        actual: args.len().to_string(),
-                    });
-                }
-                let pairs: Vec<(String, String)> = std::env::vars().collect();
-                let map = self.alloc_map();
-                let map_id = map.as_obj().ok_or(RuntimeError::InvalidHandle)?;
-                for (key, value) in pairs {
-                    let key_value = self.alloc_string(&key);
-                    let value_value = self.alloc_string(&value);
-                    crate::collections::map_set(&mut self.heap, map_id, key_value, value_value)?;
-                }
-                Ok(map)
+                self.builtin_environment_variables(name, &args)
             }
             "установитьпеременнуюсреды" | "setenvironmentvariable" => {
-                if args.len() < 2 || args.len() > 3 {
-                    return Err(RuntimeError::TypeMismatch {
-                        expected: "от 2 до 3 аргументов",
-                        actual: args.len().to_string(),
-                    });
-                }
-                let variable = if args[0].tag() == ValueTag::Str {
-                    ops::decode_string(&self.heap, args[0])?
-                } else {
-                    return Err(RuntimeError::TypeMismatch {
-                        expected: "Строка",
-                        actual: ops::type_name(&self.heap, args[0]),
-                    });
-                };
-                let mut location = "Процесс".to_string();
-                if let Some(location_arg) = args.get(2).copied() {
-                    if !matches!(
-                        location_arg.tag(),
-                        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
-                    ) {
-                        let Some(id) = location_arg.as_obj() else {
-                            return Err(RuntimeError::TypeMismatch {
-                                expected: "РасположениеПеременнойСреды",
-                                actual: ops::type_name(&self.heap, location_arg),
-                            });
-                        };
-                        match self.heap.get(id)? {
-                            HeapObject::EnumValue {
-                                enum_name,
-                                value_name,
-                            } if ops::names_equal_ci(enum_name, "РасположениеПеременнойСреды") => {
-                                location = value_name.clone();
-                            }
-                            _ => {
-                                return Err(RuntimeError::TypeMismatch {
-                                    expected: "РасположениеПеременнойСреды",
-                                    actual: ops::type_name(&self.heap, location_arg),
-                                })
-                            }
-                        }
-                    }
-                }
-                if !ops::names_equal_ci(&location, "Процесс") {
-                    return Err(RuntimeError::Bsl(format!(
-                        "Установка переменной среды на уровне '{location}' не поддерживается"
-                    )));
-                }
-                let value_arg = args[1];
-                let value = if matches!(
-                    value_arg.tag(),
-                    ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
-                ) {
-                    None
-                } else if value_arg.tag() == ValueTag::Str {
-                    Some(ops::decode_string(&self.heap, value_arg)?)
-                } else {
-                    return Err(RuntimeError::TypeMismatch {
-                        expected: "Строка",
-                        actual: ops::type_name(&self.heap, value_arg),
-                    });
-                };
-                match value {
-                    Some(value) => std::env::set_var(&variable, value),
-                    None => std::env::remove_var(&variable),
-                }
-                Ok(Value::undefined())
+                self.builtin_set_environment_variable(name, &args)
             }
-            "завершитьработу" | "exit" => {
-                if args.len() > 1 {
-                    return Err(RuntimeError::TypeMismatch {
-                        expected: "от 0 до 1 аргументов",
-                        actual: args.len().to_string(),
-                    });
-                }
-                if self.test_mode {
-                    return Err(RuntimeError::Bsl(
-                        "Завершение работы не поддерживается в тестовом режиме".to_string(),
-                    ));
-                }
-                let code = match args.first().copied() {
-                    None => 0,
-                    Some(value)
-                        if matches!(
-                            value.tag(),
-                            ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
-                        ) =>
-                    {
-                        0
-                    }
-                    Some(value) => ops::index_to_i64(&self.heap, value)? as i32,
-                };
-                self.exit_code = Some(code);
-                Err(RuntimeError::Bsl("Завершение работы".to_string()))
-            }
+            "завершитьработу" | "exit" => self.builtin_exit(name, &args),
             "значениезаполнено" => {
                 let arg = single_builtin_arg(name, &args)?;
                 Ok(Value::bool(self.value_is_filled(arg)?))
@@ -2407,23 +2302,6 @@ impl Runtime {
             }
             _ => Err(RuntimeError::UnknownMethod(name.to_string())),
         }
-    }
-
-    fn builtin_pause(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
-        if args.is_empty() {
-            return Err(RuntimeError::InsufficientArguments(name.to_string()));
-        }
-        if args.len() > 1 {
-            return Err(RuntimeError::TypeMismatch {
-                expected: "1 аргумент",
-                actual: args.len().to_string(),
-            });
-        }
-        let milliseconds = ops::index_to_i64(&self.heap, args[0])?;
-        if milliseconds > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(milliseconds as u64));
-        }
-        Ok(Value::undefined())
     }
 
     fn builtin_date(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {

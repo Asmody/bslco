@@ -22,6 +22,24 @@ fn streams_owns_text_io_protocol() {
 }
 
 #[test]
+fn process_owns_process_env_and_exit_builtins() {
+    let process = include_str!("../src/process.rs");
+    let runtime = include_str!("../src/runtime.rs");
+    for symbol in [
+        "builtin_pause",
+        "builtin_environment_variables",
+        "builtin_set_environment_variable",
+        "builtin_exit",
+    ] {
+        assert!(process.contains(symbol), "process.rs must own {symbol}");
+        assert!(
+            !runtime.contains(&format!("fn {symbol}")),
+            "runtime.rs must not define {symbol}"
+        );
+    }
+}
+
+#[test]
 fn filesystem_owns_file_protocol_and_builtins() {
     let filesystem = include_str!("../src/filesystem.rs");
     let runtime = include_str!("../src/runtime.rs");
