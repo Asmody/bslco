@@ -121,10 +121,12 @@ fn build_standard_registry() -> ContextRegistry {
         "ТипУзлаXML",
         "ПробельныеСимволыXML",
         "ТипПроверкиXML",
+        "РасположениеПеременнойСреды",
     ] {
         registry.register_global_property(name, &[]);
     }
     registry.register_global_property("Символы", &["Chars"]);
+    registry.register_global_property("АргументыКоманднойСтроки", &[]);
     registry.register_global_property("ФоновыеЗадания", &["BackgroundJobs"]);
 
     registry.register_global_function(
@@ -259,6 +261,9 @@ fn build_standard_registry() -> ContextRegistry {
     register("КопироватьФайл", &["CopyFile"], 2, 0);
     register("ПереместитьФайл", &["MoveFile"], 2, 0);
     register("ПолучитьПеременнуюСреды", &["GetEnvironmentVariable"], 1, 0);
+    register("ПеременныеСреды", &["EnvironmentVariables"], 0, 0);
+    register("УстановитьПеременнуюСреды", &["SetEnvironmentVariable"], 2, 1);
+    register("ЗавершитьРаботу", &["Exit"], 0, 1);
     register(
         "ПолучитьДвоичныеДанныеИзСтроки",
         &["GetBinaryDataFromString"],

@@ -145,6 +145,9 @@ pub enum BuiltinId {
     Soedinitdvoichnyedannye,
     Razdelitdvoichnyedannye,
     Sokrp,
+    Peremennyesredy,
+    Ustanovitperemennuyusredy,
+    Zavershitrabotu,
 }
 
 impl BuiltinId {
@@ -275,6 +278,9 @@ impl BuiltinId {
         BuiltinId::Soedinitdvoichnyedannye,
         BuiltinId::Razdelitdvoichnyedannye,
         BuiltinId::Sokrp,
+        BuiltinId::Peremennyesredy,
+        BuiltinId::Ustanovitperemennuyusredy,
+        BuiltinId::Zavershitrabotu,
     ];
 
     pub const fn kind(self) -> BuiltinKind {
@@ -405,6 +411,9 @@ impl BuiltinId {
             BuiltinId::Soedinitdvoichnyedannye => BuiltinKind::Streams,
             BuiltinId::Razdelitdvoichnyedannye => BuiltinKind::Streams,
             BuiltinId::Sokrp => BuiltinKind::Core,
+            BuiltinId::Peremennyesredy => BuiltinKind::Core,
+            BuiltinId::Ustanovitperemennuyusredy => BuiltinKind::Core,
+            BuiltinId::Zavershitrabotu => BuiltinKind::Core,
         }
     }
 
@@ -544,6 +553,9 @@ impl BuiltinId {
             BuiltinId::Soedinitdvoichnyedannye => "соединитьдвоичныеданные",
             BuiltinId::Razdelitdvoichnyedannye => "разделитьдвоичныеданные",
             BuiltinId::Sokrp => "сокрп",
+            BuiltinId::Peremennyesredy => "переменныесреды",
+            BuiltinId::Ustanovitperemennuyusredy => "установитьпеременнуюсреды",
+            BuiltinId::Zavershitrabotu => "завершитьработу",
         }
     }
 }
@@ -684,6 +696,11 @@ pub fn lookup_builtin(name: &str) -> Option<BuiltinId> {
         "соединитьдвоичныеданные" => Some(BuiltinId::Soedinitdvoichnyedannye),
         "разделитьдвоичныеданные" => Some(BuiltinId::Razdelitdvoichnyedannye),
         "сокрп" => Some(BuiltinId::Sokrp),
+        "переменныесреды" | "environmentvariables" => Some(BuiltinId::Peremennyesredy),
+        "установитьпеременнуюсреды" | "setenvironmentvariable" => {
+            Some(BuiltinId::Ustanovitperemennuyusredy)
+        }
+        "завершитьработу" | "exit" => Some(BuiltinId::Zavershitrabotu),
         _ => None,
     }
 }

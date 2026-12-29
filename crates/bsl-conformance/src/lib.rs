@@ -10,7 +10,7 @@ pub use compile::{
 pub use harness::{UnitTestHost, UnitTestState};
 pub use registry::standard_registry;
 pub use report::{
-    run_script_file, run_test_file, run_test_file_from, run_test_file_with_gc_stress,
-    run_test_file_with_gc_stress_from, run_test_files, RunError, ScriptOutcome, ScriptRun,
-    TestFailure, TestReport,
+    run_script_file, run_script_file_with_args, run_test_file, run_test_file_from,
+    run_test_file_with_gc_stress, run_test_file_with_gc_stress_from, run_test_files, RunError,
+    ScriptOutcome, ScriptRun, TestFailure, TestReport,
 };

@@ -123,12 +123,12 @@ fn run_usage_errors_exit_two() {
     let stderr = String::from_utf8_lossy(&no_args.stderr);
     assert!(stderr.contains("usage: bslco run"), "stderr: {stderr}");
 
-    let extra = bslco().args(["run", "a.os", "b.os"]).output().unwrap();
-    assert_eq!(extra.status.code(), Some(2));
-    let stderr = String::from_utf8_lossy(&extra.stderr);
-    assert!(stderr.contains("usage: bslco run"), "stderr: {stderr}");
-
-    let unknown = bslco().args(["run", "a.os", "--bogus"]).output().unwrap();
+    // Arguments after the script path are passed to the script, so an
+    // unknown option is only a CLI usage error before the script.
+    let unknown = bslco()
+        .args(["run", "--bogus", "a.os"])
+        .output()
+        .unwrap();
     assert_eq!(unknown.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&unknown.stderr);
     assert!(stderr.contains("usage: bslco run"), "stderr: {stderr}");

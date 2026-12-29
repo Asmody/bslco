@@ -64,6 +64,7 @@ impl std::error::Error for RunError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScriptOutcome {
     Success,
+    Exit(i32),
     BslException {
         message: String,
         trace: Vec<TraceFrame>,
@@ -81,6 +82,12 @@ pub struct ScriptRun {
 /// Executes the module body of a script file without a test host and captures
 /// its output.
 pub fn run_script_file(path: &Path) -> Result<ScriptRun, RunError> {
+    run_script_file_with_args(path, &[])
+}
+
+/// Executes a standalone script with command-line arguments exposed as
+/// `АргументыКоманднойСтроки`.
+pub fn run_script_file_with_args(path: &Path, args: &[String]) -> Result<ScriptRun, RunError> {
     let _cwd_guard_lock = RUN_TEST_CWD_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -107,6 +114,7 @@ pub fn run_script_file(path: &Path) -> Result<ScriptRun, RunError> {
     let program = compile_file(&canonical_path).map_err(RunError::Compile)?;
     let mut runtime = Runtime::new();
     runtime.install_standard_globals();
+    runtime.set_command_line_args(args.to_vec());
     let mut vm = Vm::new(program, runtime);
     vm.set_registry(crate::registry::standard_registry());
     vm.set_search_paths(vec![crate::compile::stdlib_path()]);
@@ -114,12 +122,15 @@ pub fn run_script_file(path: &Path) -> Result<ScriptRun, RunError> {
 
     let result = vm.run_module_body();
     let output = vm.runtime().output().to_string();
-    let outcome = match result {
-        Ok(_) => ScriptOutcome::Success,
-        Err(VmError::BslException { message, trace }) => {
-            ScriptOutcome::BslException { message, trace }
-        }
-        Err(error) => ScriptOutcome::Internal(error.to_string()),
+    let outcome = match vm.runtime().exit_code() {
+        Some(code) => ScriptOutcome::Exit(code),
+        None => match result {
+            Ok(_) => ScriptOutcome::Success,
+            Err(VmError::BslException { message, trace }) => {
+                ScriptOutcome::BslException { message, trace }
+            }
+            Err(error) => ScriptOutcome::Internal(error.to_string()),
+        },
     };
     Ok(ScriptRun { output, outcome })
 }
@@ -202,6 +213,7 @@ fn run_test_file_inner(path: &Path, gc_stress: bool, cwd: Option<&Path>) -> Resu
         runtime.heap.set_gc_stress(true);
     }
     runtime.install_standard_globals();
+    runtime.set_test_mode(true);
     let state = Rc::new(RefCell::new(UnitTestState::with_code_checker(Rc::new(
         check_code_error,
     ))));
