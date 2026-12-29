@@ -1,13 +1,12 @@
 use std::collections::HashSet;
 
-use bsl_ir::{
-    encode_module, lower_module, optimize_module, AirValidationError, BytecodeModule,
-    BytecodeValidationError,
-};
+use bsl_ir::{encode_module, lower_module, optimize_module, BytecodeModule};
 use bsl_semantics::{bind_module, ContextRegistry, HirModule};
 use bsl_syntax::{
     parse_module, Diagnostic, Expr, Ident, Module, Severity, SourceId, SourceText, Stmt, VarDecl,
 };
+
+use crate::format::{format_air_errors, format_bytecode_errors};
 
 #[derive(Debug)]
 pub enum SourceCompileError {
@@ -147,22 +146,6 @@ fn lower_source_module(
         });
     }
     Ok(lowered.module)
-}
-
-fn format_air_errors(errors: &[AirValidationError]) -> String {
-    errors
-        .iter()
-        .map(|error| format!("{}: {}", error.code, error.message))
-        .collect::<Vec<_>>()
-        .join("; ")
-}
-
-fn format_bytecode_errors(errors: &[BytecodeValidationError]) -> String {
-    errors
-        .iter()
-        .map(|error| format!("{}: {}", error.code, error.message))
-        .collect::<Vec<_>>()
-        .join("; ")
 }
 
 /// Validates standalone module source through parsing, implicit top-level

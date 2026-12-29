@@ -9,6 +9,9 @@ pub use bsl_frontend::{
     compile_file_air, compile_file_air_with_paths, compile_file_air_with_sources,
 };
 
+/// Compiles a BSL source file into a `VmProgram` by delegating to the VM's
+/// file compiler, which shares the `bsl_frontend` pipeline (module loading,
+/// binding, AIR lowering/optimization and bytecode encoding).
 pub fn compile_file(path: &Path) -> Result<VmProgram, CompileError> {
     bsl_vm::compile_file_program(path)
 }

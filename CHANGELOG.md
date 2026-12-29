@@ -8,7 +8,7 @@
 
 ### Изменено
 
-- Внутренняя перестройка архитектуры: общий компиляторный конвейер и загрузчик модулей вынесены в `bsl-frontend`, каталог StdLib и VM-only политика — в zero-dependency `bsl-stdlib`; `bsl-llvm` больше не зависит в production от `bsl-conformance`/`bsl-vm`/`bsl-runtime`. Поведение CLI, языка и ABI не изменилось.
+- Внутренняя перестройка архитектуры: общий компиляторный конвейер и загрузчик модулей вынесены в `bsl-frontend`, каталог StdLib и VM-only политика — в zero-dependency `bsl-stdlib`; `bsl-llvm` больше не зависит в production от `bsl-conformance`/`bsl-vm`/`bsl-runtime`. Поведение CLI, языка и ABI не изменилось (кроме детализации позиций в сообщениях динамической компиляции).
 
 ## [1.2.0] - 2026-12-29
 

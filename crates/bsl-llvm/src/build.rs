@@ -1,8 +1,8 @@
 //! Standalone AOT build pipeline: BSL source -> optimized AIR -> LLVM IR ->
 //! object files -> linked native executable.
 //!
-//! [`build_executable`] compiles the source through the shared conformance
-//! frontend ([`bsl_frontend::compile_file_air`]), emits deterministic LLVM
+//! [`build_executable`] compiles the source through the shared frontend
+//! ([`bsl_frontend::compile_file_air`]), emits deterministic LLVM
 //! IR for every module plus the generated `main.ll`, compiles each unit to an
 //! object with `clang -c`, and links the objects with the `bsl-runtime` static
 //! library and platform system libraries. Temporary build files are removed

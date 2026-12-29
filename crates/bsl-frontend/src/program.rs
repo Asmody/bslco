@@ -1,13 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use bsl_ir::{
-    encode_module, lower_program, optimize_module_in_place, AirModule, AirValidationError,
-    BytecodeModule, BytecodeValidationError,
-};
+use bsl_ir::{encode_module, lower_program, optimize_module_in_place, AirModule, BytecodeModule};
 use bsl_semantics::{bind_graph, standard_registry, ContextRegistry, LinkedProgram, ModuleId};
 
 use crate::error::CompileError;
+use crate::format::{format_air_errors, format_bytecode_errors};
 use crate::loader::ModuleLoader;
 
 /// Optimized AIR and linked metadata for one compiled entry file.
@@ -121,11 +119,20 @@ pub fn encode_bytecodes(program: &CompiledProgram) -> Result<Vec<BytecodeModule>
     Ok(bytecodes)
 }
 
+/// Compiles a BSL source file into the linked program and optimized AIR
+/// modules for the LLVM AOT backend.
 pub fn compile_file_air(path: &Path) -> Result<(LinkedProgram, Vec<AirModule>), CompileError> {
     let compiled = compile_to_air_standard(path)?;
     Ok((compiled.linked, compiled.modules))
 }
 
+/// Compiles a BSL source file into linked optimized AIR, module path metadata
+/// and the actual entry module id.
+///
+/// The loader recursively loads imports before pushing the entry module, so
+/// the entry module is not necessarily module 0. The entry id is resolved by
+/// matching the canonical entry path against the loaded graph paths; module
+/// paths are aligned by module id.
 pub fn compile_file_air_with_paths(
     path: &Path,
 ) -> Result<(LinkedProgram, Vec<AirModule>, Vec<PathBuf>, ModuleId), CompileError> {
@@ -138,6 +145,11 @@ pub fn compile_file_air_with_paths(
     ))
 }
 
+/// Compiles a BSL source file into linked optimized AIR, module path metadata,
+/// the actual entry module id, and retained per-module source texts aligned by
+/// module id for source-aware AOT error descriptions.
+///
+/// Entry module resolution follows [`compile_file_air_with_paths`].
 pub fn compile_file_air_with_sources(
     path: &Path,
 ) -> Result<
@@ -158,20 +170,4 @@ pub fn compile_file_air_with_sources(
         compiled.entry_module,
         compiled.module_sources,
     ))
-}
-
-fn format_air_errors(errors: &[AirValidationError]) -> String {
-    errors
-        .iter()
-        .map(|error| format!("{}: {}", error.code, error.message))
-        .collect::<Vec<_>>()
-        .join("; ")
-}
-
-fn format_bytecode_errors(errors: &[BytecodeValidationError]) -> String {
-    errors
-        .iter()
-        .map(|error| format!("{}: {}", error.code, error.message))
-        .collect::<Vec<_>>()
-        .join("; ")
 }

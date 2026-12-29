@@ -1,4 +1,5 @@
 pub mod error;
+mod format;
 pub mod loader;
 pub mod program;
 pub mod source;

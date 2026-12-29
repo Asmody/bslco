@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn repo_path(relative: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -90,11 +90,19 @@ fn dependency_rule_is_enforced() {
         );
     }
     assert!(section_deps("bsl-llvm", "dev-dependencies").contains("bsl-conformance"));
+    for forbidden in ["bsl-llvm", "bsl-cli"] {
+        assert!(
+            !section_deps("bsl-conformance", "dependencies").contains(forbidden),
+            "bsl-conformance [dependencies] must not include {forbidden}"
+        );
+    }
+    assert_only_deps("bsl-cli", &["bsl-syntax", "bsl-conformance", "bsl-llvm"]);
 }
 
 fn source_files(crate_name: &str) -> Vec<PathBuf> {
-    fn walk(dir: &PathBuf, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = fs::read_dir(dir) else { return };
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let entries = fs::read_dir(dir)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", dir.display()));
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
@@ -105,8 +113,18 @@ fn source_files(crate_name: &str) -> Vec<PathBuf> {
         }
     }
     let root = repo_path(&format!("crates/{crate_name}/src"));
+    assert!(
+        root.is_dir(),
+        "missing source directory for {crate_name}: {}",
+        root.display()
+    );
     let mut files = Vec::new();
     walk(&root, &mut files);
+    assert!(
+        !files.is_empty(),
+        "no Rust source files found for {crate_name} under {}",
+        root.display()
+    );
     files
 }
 

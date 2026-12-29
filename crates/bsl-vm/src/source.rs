@@ -119,6 +119,10 @@ fn assemble_module(
     })
 }
 
+/// Validates a standalone source snippet through parsing, implicit top-level
+/// variable normalization, binding and lowering without executing it.
+/// Shares the pipeline used by `ЗагрузитьСценарийИзСтроки` and
+/// `ПроверитьКодСОшибкой`.
 pub fn validate_source_module(
     source_text: &str,
     module_name: &str,
@@ -127,6 +131,9 @@ pub fn validate_source_module(
     bsl_frontend::validate_source_module(source_text, module_name, registry)
 }
 
+/// Compiles a standalone source snippet into a single-module unit. Shares the
+/// pipeline used by `ЗагрузитьСценарийИзСтроки` and `ПроверитьКодСОшибкой` so
+/// identical source behaves consistently across entry points.
 pub fn compile_source_module(
     source_text: &str,
     module_name: &str,
