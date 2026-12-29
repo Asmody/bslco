@@ -1,8 +1,10 @@
+use std::io::{Read, Seek, SeekFrom, Write};
+
 use crate::error::RuntimeError;
 use crate::filesystem;
 use crate::heap::{
-    BinaryDataState, DataWriterState, HeapObject, MemoryStreamInner, MemoryStreamState,
-    TextEncoding,
+    BinaryDataState, DataReaderState, DataWriterState, FileStreamState, HeapObject,
+    MemoryStreamInner, MemoryStreamState, TextEncoding,
 };
 use crate::ops;
 use crate::runtime::Runtime;
@@ -31,6 +33,58 @@ pub(crate) fn is_memory_stream_method(name: &str) -> bool {
             | "close"
             | "получитьпотоктолькодлячтения"
             | "getreadonlystream"
+            | "записать"
+            | "write"
+            | "прочитать"
+            | "read"
+            | "закрытьиполучитьдвоичныеданные"
+            | "установитьразмер"
+            | "скопироватьв"
+            | "копироватьв"
+            | "текущаяпозиция"
+            | "currentposition"
+    )
+}
+
+pub(crate) fn is_file_stream_method(name: &str) -> bool {
+    matches!(
+        crate::ops::lower_name(name).as_str(),
+        "перейти"
+            | "seek"
+            | "размер"
+            | "size"
+            | "закрыть"
+            | "close"
+            | "записать"
+            | "write"
+            | "прочитать"
+            | "read"
+            | "закрытьиполучитьдвоичныеданные"
+            | "текущаяпозиция"
+            | "currentposition"
+    )
+}
+
+pub(crate) fn is_data_reader_method(name: &str) -> bool {
+    matches!(
+        crate::ops::lower_name(name).as_str(),
+        "прочитатьбайт"
+            | "readbyte"
+            | "прочитатьстроку"
+            | "readline"
+            | "прочитатьсимволы"
+            | "readchars"
+            | "пропустить"
+            | "skip"
+            | "закрыть"
+            | "close"
+    )
+}
+
+pub(crate) fn is_file_streams_method(name: &str) -> bool {
+    matches!(
+        crate::ops::lower_name(name).as_str(),
+        "открыть" | "open" | "создать" | "create"
     )
 }
 
@@ -51,7 +105,7 @@ pub(crate) fn is_data_writer_method(name: &str) -> bool {
 pub(crate) fn is_binary_data_method(name: &str) -> bool {
     matches!(
         crate::ops::lower_name(name).as_str(),
-        "размер" | "size" | "записать" | "write"
+        "размер" | "size" | "записать" | "write" | "открытьпотокдлячтения" | "openreadstream"
     )
 }
 
@@ -88,10 +142,45 @@ fn base64_value_builtin(runtime: &mut Runtime, args: &[Value]) -> Result<Value, 
 }
 
 pub(crate) fn new_memory_stream(runtime: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
-    expect_arg_range("ПотокВПамяти", args, 0, 0)?;
+    expect_arg_range("ПотокВПамяти", args, 0, 1)?;
+    let mut data = Vec::new();
+    if let Some(arg) = args.first().copied() {
+        match arg.tag() {
+            ValueTag::Int | ValueTag::Decimal => {
+                let capacity = ops::index_to_i64(&runtime.heap, arg)?;
+                if capacity < 0 {
+                    return Err(RuntimeError::Bsl("Недопустимый размер потока".into()));
+                }
+                data.reserve(capacity as usize);
+            }
+            ValueTag::Obj => {
+                if let Some(id) = arg.as_obj() {
+                    match runtime.heap.get(id)? {
+                        HeapObject::BinaryBuffer(_) => {
+                            data = crate::binary_buffer::value_bytes(runtime, arg)?;
+                        }
+                        HeapObject::BinaryData(state) => data = state.data.clone(),
+                        _ => {
+                            return Err(RuntimeError::TypeMismatch {
+                                expected: "БуферДвоичныхДанных",
+                                actual: ops::type_name(&runtime.heap, arg),
+                            })
+                        }
+                    }
+                }
+            }
+            ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted => {}
+            _ => {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "БуферДвоичныхДанных",
+                    actual: ops::type_name(&runtime.heap, arg),
+                })
+            }
+        }
+    }
     let state = MemoryStreamState {
         inner: std::rc::Rc::new(std::cell::RefCell::new(MemoryStreamInner {
-            data: Vec::new(),
+            data,
             pos: 0,
             closed: false,
         })),
@@ -192,6 +281,20 @@ pub(crate) fn call_binary_data_method(
             let data = binary_data_slice_by_id(runtime, id)?;
             filesystem::write_binary_file(&path, data)?;
             Ok(Value::undefined())
+        }
+        "открытьпотокдлячтения" | "openreadstream" => {
+            expect_exact_arg_count(name, &args, 0)?;
+            let data = binary_data_slice_by_id(runtime, id)?.to_vec();
+            let state = MemoryStreamState {
+                inner: std::rc::Rc::new(std::cell::RefCell::new(MemoryStreamInner {
+                    data,
+                    pos: 0,
+                    closed: false,
+                })),
+                writable: false,
+            };
+            let stream_id = runtime.heap.alloc(HeapObject::MemoryStream(state));
+            Ok(Value::obj(stream_id))
         }
         _ => Err(RuntimeError::UnknownMethod(name.to_string())),
     }
@@ -462,6 +565,96 @@ fn stream_position_from_value(
     })
 }
 
+pub(crate) fn memory_stream_get_property(
+    runtime: &Runtime,
+    id: ObjId,
+    name: &str,
+) -> Result<Option<Value>, RuntimeError> {
+    let state = match runtime.heap.get(id)? {
+        HeapObject::MemoryStream(state) => state,
+        _ => return Ok(None),
+    };
+    let inner = state.inner.borrow();
+    match ops::lower_name(name).as_str() {
+        "доступназапись" | "canwrite" => Ok(Some(Value::bool(state.writable && !inner.closed))),
+        "доступноизменениепозиции" | "canseek" => Ok(Some(Value::bool(!inner.closed))),
+        "доступночтение" | "canread" => Ok(Some(Value::bool(!inner.closed))),
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn file_stream_get_property(
+    runtime: &Runtime,
+    id: ObjId,
+    name: &str,
+) -> Result<Option<Value>, RuntimeError> {
+    let state = match runtime.heap.get(id)? {
+        HeapObject::FileStream(state) => state,
+        _ => return Ok(None),
+    };
+    match ops::lower_name(name).as_str() {
+        "доступназапись" | "canwrite" => Ok(Some(Value::bool(state.writable && !state.closed))),
+        "доступноизменениепозиции" | "canseek" => Ok(Some(Value::bool(!state.closed))),
+        "доступночтение" | "canread" => Ok(Some(Value::bool(state.readable && !state.closed))),
+        _ => Ok(None),
+    }
+}
+
+fn stream_value_bytes(runtime: &mut Runtime, value: Value, limit: Option<usize>) -> Result<Vec<u8>, RuntimeError> {
+    if let Some(id) = value.as_obj() {
+        match runtime.heap.get(id)? {
+            HeapObject::MemoryStream(state) => return read_bytes(&state, limit),
+            HeapObject::FileStream(state) => {
+                if state.closed {
+                    return Err(closed_stream_error());
+                }
+                if !state.readable {
+                    return Err(RuntimeError::Bsl("Поток не поддерживает чтение".into()));
+                }
+                let mut file = state
+                    .file
+                    .as_ref()
+                    .ok_or_else(closed_stream_error)?
+                    .try_clone()
+                    .map_err(|error| {
+                        RuntimeError::Bsl(format!("Ошибка чтения файлового потока: {error}"))
+                    })?;
+                let mut buffer = Vec::new();
+                match limit {
+                    Some(limit) => {
+                        let mut bytes = vec![0u8; limit];
+                        let read = file.read(&mut bytes).map_err(|error| {
+                            RuntimeError::Bsl(format!("Ошибка чтения файлового потока: {error}"))
+                        })?;
+                        buffer.extend_from_slice(&bytes[..read]);
+                    }
+                    None => {
+                        file.read_to_end(&mut buffer).map_err(|error| {
+                            RuntimeError::Bsl(format!("Ошибка чтения файлового потока: {error}"))
+                        })?;
+                    }
+                }
+                if let HeapObject::FileStream(state) = runtime.heap.get_mut(id)? {
+                    if let Some(file) = state.file.as_mut() {
+                        let _ = file.seek(SeekFrom::Current(buffer.len() as i64));
+                    }
+                }
+                return Ok(buffer);
+            }
+            HeapObject::BinaryData(state) => {
+                let bytes = state.data.clone();
+                let count = limit.unwrap_or(bytes.len()).min(bytes.len());
+                return Ok(bytes[..count].to_vec());
+            }
+            _ => {}
+        }
+    }
+    Err(RuntimeError::TypeMismatch {
+        expected: "Поток",
+        actual: ops::type_name(&runtime.heap, value),
+    })
+}
+
 pub(crate) fn call_memory_stream_method(
     runtime: &mut Runtime,
     id: ObjId,
@@ -497,6 +690,14 @@ pub(crate) fn call_memory_stream_method(
             expect_exact_arg_count(name, &args, 0)?;
             Ok(Value::int(size(&state)? as i64))
         }
+        "текущаяпозиция" | "currentposition" => {
+            expect_exact_arg_count(name, &args, 0)?;
+            let inner = state.inner.borrow();
+            if inner.closed {
+                return Err(closed_stream_error());
+            }
+            Ok(Value::int(inner.pos as i64))
+        }
         "закрыть" | "close" => {
             expect_exact_arg_count(name, &args, 0)?;
             state.inner.borrow_mut().closed = true;
@@ -513,6 +714,122 @@ pub(crate) fn call_memory_stream_method(
             };
             let view_id = runtime.heap.alloc(HeapObject::MemoryStream(view));
             Ok(Value::obj(view_id))
+        }
+        "записать" | "write" => {
+            expect_exact_arg_count(name, &args, 3)?;
+            let bytes = crate::binary_buffer::read_buffer_slice(
+                runtime,
+                args[0],
+                ops::index_to_i64(&runtime.heap, args[1])? as usize,
+                ops::index_to_i64(&runtime.heap, args[2])? as usize,
+            )?;
+            write_bytes(&state, &bytes)?;
+            Ok(Value::undefined())
+        }
+        "прочитать" | "read" => {
+            expect_exact_arg_count(name, &args, 3)?;
+            let offset = ops::index_to_i64(&runtime.heap, args[1])?;
+            let length = ops::index_to_i64(&runtime.heap, args[2])?;
+            if offset < 0 || length < 0 {
+                return Err(RuntimeError::Bsl("Недопустимый диапазон чтения".into()));
+            }
+            let bytes = {
+                let mut inner = state.inner.borrow_mut();
+                if inner.closed {
+                    return Err(closed_stream_error());
+                }
+                let start = inner.pos.min(inner.data.len());
+                let end = start
+                    .saturating_add(length as usize)
+                    .min(inner.data.len());
+                let bytes = inner.data[start..end].to_vec();
+                inner.pos = end;
+                bytes
+            };
+            crate::binary_buffer::write_buffer_slice(runtime, args[0], offset as usize, &bytes)?;
+            Ok(Value::int(bytes.len() as i64))
+        }
+        "закрытьиполучитьдвоичныеданные" => {
+            expect_exact_arg_count(name, &args, 0)?;
+            let mut inner = state.inner.borrow_mut();
+            if inner.closed {
+                return Err(closed_stream_error());
+            }
+            inner.closed = true;
+            let data = inner.data.clone();
+            Ok(Value::obj(
+                runtime.heap.alloc(HeapObject::BinaryData(BinaryDataState { data })),
+            ))
+        }
+        "установитьразмер" => {
+            expect_exact_arg_count(name, &args, 1)?;
+            if !state.writable {
+                return Err(read_only_stream_error());
+            }
+            let size = ops::index_to_i64(&runtime.heap, args[0])?;
+            if size < 0 {
+                return Err(RuntimeError::Bsl("Недопустимый размер потока".into()));
+            }
+            let mut inner = state.inner.borrow_mut();
+            if inner.closed {
+                return Err(closed_stream_error());
+            }
+            inner.data.resize(size as usize, 0);
+            if inner.pos > inner.data.len() {
+                inner.pos = inner.data.len();
+            }
+            Ok(Value::undefined())
+        }
+        "скопироватьв" | "копироватьв" => {
+            expect_exact_arg_count(name, &args, 1)?;
+            let target = args[0];
+            let bytes = read_bytes(&state, None)?;
+            if let Some(target_id) = target.as_obj() {
+                match runtime.heap.get(target_id)? {
+                    HeapObject::MemoryStream(target_state) => {
+                        write_bytes(&target_state, &bytes)?;
+                        return Ok(Value::undefined());
+                    }
+                    HeapObject::FileStream(_) => {
+                        if bytes.is_empty() {
+                            return Ok(Value::undefined());
+                        }
+                        let mut file = match runtime.heap.get_mut(target_id)? {
+                            HeapObject::FileStream(state) => {
+                                if state.closed {
+                                    return Err(closed_stream_error());
+                                }
+                                if !state.writable {
+                                    return Err(RuntimeError::Bsl("Поток не поддерживает запись".into()));
+                                }
+                                state
+                                    .file
+                                    .as_ref()
+                                    .ok_or_else(closed_stream_error)?
+                                    .try_clone()
+                                    .map_err(|error| {
+                                        RuntimeError::Bsl(format!("Ошибка записи файлового потока: {error}"))
+                                    })?
+                            }
+                            _ => unreachable!(),
+                        };
+                        file.write_all(&bytes).map_err(|error| {
+                            RuntimeError::Bsl(format!("Ошибка записи файлового потока: {error}"))
+                        })?;
+                        if let HeapObject::FileStream(state) = runtime.heap.get_mut(target_id)? {
+                            if let Some(file) = state.file.as_mut() {
+                                let _ = file.seek(SeekFrom::Current(bytes.len() as i64));
+                            }
+                        }
+                        return Ok(Value::undefined());
+                    }
+                    _ => {}
+                }
+            }
+            Err(RuntimeError::TypeMismatch {
+                expected: "Поток",
+                actual: ops::type_name(&runtime.heap, target),
+            })
         }
         _ => Err(RuntimeError::UnknownMethod(name.to_string())),
     }
@@ -666,4 +983,449 @@ pub fn size(state: &MemoryStreamState) -> Result<usize, RuntimeError> {
         return Err(closed_stream_error());
     }
     Ok(inner.data.len())
+}
+
+
+fn enum_value_of(runtime: &Runtime, value: Value, expected: &str) -> Option<String> {
+    if let Some(id) = value.as_obj() {
+        if let Ok(HeapObject::EnumValue { enum_name, value_name }) = runtime.heap.get(id) {
+            if enum_name.eq_ignore_ascii_case(expected) {
+                return Some(ops::lower_name(value_name).into_owned());
+            }
+        }
+    }
+    None
+}
+
+fn path_value(runtime: &Runtime, value: Value) -> Result<String, RuntimeError> {
+    match value.tag() {
+        ValueTag::Str => ops::decode_string(&runtime.heap, value),
+        ValueTag::Obj => {
+            if let Some(id) = value.as_obj() {
+                if let Ok(HeapObject::File(state)) = runtime.heap.get(id) {
+                    return Ok(state.source.clone());
+                }
+            }
+            Err(RuntimeError::TypeMismatch {
+                expected: "Строка или Файл",
+                actual: ops::type_name(&runtime.heap, value),
+            })
+        }
+        _ => Err(RuntimeError::TypeMismatch {
+            expected: "Строка или Файл",
+            actual: ops::type_name(&runtime.heap, value),
+        }),
+    }
+}
+
+fn open_file_stream_value(
+    runtime: &mut Runtime,
+    path: String,
+    mode: &str,
+    access: &str,
+    _buffer_size: Option<usize>,
+) -> Result<Value, RuntimeError> {
+    let want_read = access != "запись";
+    let want_write = access != "чтение";
+    let mut options = std::fs::OpenOptions::new();
+    match mode {
+        "создать" => {
+            options.create(true).truncate(true).write(true);
+            if want_read {
+                options.read(true);
+            }
+        }
+        "открытьилисоздать" => {
+            options.create(true).write(want_write);
+            if want_read {
+                options.read(true);
+            }
+        }
+        "обрезать" => {
+            options.truncate(true).write(true);
+            if want_read {
+                options.read(true);
+            }
+        }
+        _ => {
+            if want_write {
+                options.read(true).write(true);
+            } else {
+                options.read(true);
+            }
+        }
+    }
+    let file = options
+        .open(filesystem::os_path(&path))
+        .or_else(|_| {
+            if access == "чтениеизапись" || mode == "открыть" {
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .open(filesystem::os_path(&path))
+            } else {
+                Err(std::io::Error::new(std::io::ErrorKind::Other, "open failed"))
+            }
+        })
+        .map_err(|error| RuntimeError::Bsl(format!("Ошибка открытия файла '{path}': {error}")))?;
+    let writable = want_write;
+    let state = FileStreamState {
+        path,
+        file: Some(file),
+        readable: want_read,
+        writable,
+        closed: false,
+    };
+    let id = runtime.heap.alloc(HeapObject::FileStream(state));
+    Ok(Value::obj(id))
+}
+
+pub(crate) fn new_file_stream(runtime: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
+    expect_arg_range("ФайловыйПоток", args, 1, 4)?;
+    let path = path_value(runtime, args[0])?;
+    let mut mode = "открыть".to_string();
+    let mut access = "чтениеизапись".to_string();
+    let mut buffer_size = None;
+    for arg in args.iter().skip(1).copied() {
+        if let Some(value) = enum_value_of(runtime, arg, "РежимОткрытияФайла") {
+            mode = value;
+        } else if let Some(value) = enum_value_of(runtime, arg, "ДоступКФайлу") {
+            access = value;
+        } else if matches!(arg.tag(), ValueTag::Int | ValueTag::Decimal) {
+            buffer_size = Some(ops::index_to_i64(&runtime.heap, arg)?.max(0) as usize);
+        }
+    }
+    open_file_stream_value(runtime, path, &mode, &access, buffer_size)
+}
+
+pub(crate) fn new_file_streams_object(runtime: &mut Runtime) -> Value {
+    let id = runtime.heap.alloc(HeapObject::FileStreams);
+    Value::obj(id)
+}
+
+pub(crate) fn call_file_streams_method(
+    runtime: &mut Runtime,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let args = runtime.deref_args(args)?;
+    match ops::lower_name(name).as_str() {
+        "создать" | "create" => {
+            expect_arg_range(name, &args, 1, 2)?;
+            let path = path_value(runtime, args[0])?;
+            open_file_stream_value(runtime, path, "создать", "чтениеизапись", None)
+        }
+        "открыть" | "open" => {
+            expect_arg_range(name, &args, 2, 4)?;
+            let mut mode = "открыть".to_string();
+            let mut access = "чтениеизапись".to_string();
+            let mut path = None;
+            let mut buffer_size = None;
+            for arg in args.iter().copied() {
+                if let Some(value) = enum_value_of(runtime, arg, "РежимОткрытияФайла") {
+                    mode = value;
+                } else if let Some(value) = enum_value_of(runtime, arg, "ДоступКФайлу") {
+                    access = value;
+                } else if arg.tag() == ValueTag::Str || arg.tag() == ValueTag::Obj {
+                    if path.is_none() {
+                        path = path_value(runtime, arg).ok();
+                    }
+                } else if matches!(arg.tag(), ValueTag::Int | ValueTag::Decimal) {
+                    buffer_size = Some(ops::index_to_i64(&runtime.heap, arg)?.max(0) as usize);
+                }
+            }
+            let path = path.ok_or_else(|| RuntimeError::Bsl("Не указан путь файла".into()))?;
+            open_file_stream_value(runtime, path, &mode, &access, buffer_size)
+        }
+        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
+    }
+}
+
+pub(crate) fn call_file_stream_method(
+    runtime: &mut Runtime,
+    id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let args = runtime.deref_args(args)?;
+    let lower = ops::lower_name(name);
+    match lower.as_str() {
+        "текущаяпозиция" | "currentposition" => {
+            expect_exact_arg_count(name, &args, 0)?;
+            if let HeapObject::FileStream(state) = runtime.heap.get_mut(id)? {
+                if state.closed {
+                    return Err(closed_stream_error());
+                }
+                let pos = state
+                    .file
+                    .as_mut()
+                    .ok_or_else(closed_stream_error)?
+                    .stream_position()
+                    .map_err(|error| RuntimeError::Bsl(format!("Ошибка позиционирования потока: {error}")))?;
+                return Ok(Value::int(pos as i64));
+            }
+            return Err(RuntimeError::InvalidOperand("Ожидался файловый поток".into()));
+        }
+        "закрыть" | "close" => {
+            expect_exact_arg_count(name, &args, 0)?;
+            if let HeapObject::FileStream(state) = runtime.heap.get_mut(id)? {
+                state.closed = true;
+                state.file.take();
+            }
+            Ok(Value::undefined())
+        }
+        "размер" | "size" => {
+            expect_exact_arg_count(name, &args, 0)?;
+            let len = match runtime.heap.get(id)? {
+                HeapObject::FileStream(state) => {
+                    if state.closed {
+                        return Err(closed_stream_error());
+                    }
+                    state
+                        .file
+                        .as_ref()
+                        .and_then(|file| file.metadata().ok())
+                        .map(|meta| meta.len() as i64)
+                        .unwrap_or(0)
+                }
+                _ => return Err(RuntimeError::InvalidOperand("Ожидался файловый поток".into())),
+            };
+            Ok(Value::int(len))
+        }
+        "перейти" | "seek" => {
+            expect_exact_arg_count(name, &args, 2)?;
+            let offset = ops::index_to_i64(&runtime.heap, args[0])?;
+            let kind = stream_position_from_value(runtime, args[1])?;
+            let state = match runtime.heap.get_mut(id)? {
+                HeapObject::FileStream(state) => state,
+                _ => return Err(RuntimeError::InvalidOperand("Ожидался файловый поток".into())),
+            };
+            if state.closed {
+                return Err(closed_stream_error());
+            }
+            let file = state.file.as_mut().ok_or_else(closed_stream_error)?;
+            let from = match kind {
+                StreamPosition::Beginning => SeekFrom::Start(offset.max(0) as u64),
+                StreamPosition::End => SeekFrom::End(offset),
+                StreamPosition::Current => SeekFrom::Current(offset),
+            };
+            file.seek(from)
+                .map_err(|error| RuntimeError::Bsl(format!("Ошибка позиционирования потока: {error}")))?;
+            Ok(Value::undefined())
+        }
+        "записать" | "write" => {
+            expect_exact_arg_count(name, &args, 3)?;
+            let bytes = crate::binary_buffer::read_buffer_slice(
+                runtime,
+                args[0],
+                ops::index_to_i64(&runtime.heap, args[1])? as usize,
+                ops::index_to_i64(&runtime.heap, args[2])? as usize,
+            )?;
+            let state = match runtime.heap.get_mut(id)? {
+                HeapObject::FileStream(state) => state,
+                _ => return Err(RuntimeError::InvalidOperand("Ожидался файловый поток".into())),
+            };
+            if state.closed {
+                return Err(closed_stream_error());
+            }
+            if !state.writable {
+                return Err(read_only_stream_error());
+            }
+            state
+                .file
+                .as_mut()
+                .ok_or_else(closed_stream_error)?
+                .write_all(&bytes)
+                .map_err(|error| RuntimeError::Bsl(format!("Ошибка записи в файловый поток: {error}")))?;
+            Ok(Value::undefined())
+        }
+        "прочитать" | "read" => {
+            expect_exact_arg_count(name, &args, 3)?;
+            let offset = ops::index_to_i64(&runtime.heap, args[1])?;
+            let length = ops::index_to_i64(&runtime.heap, args[2])?;
+            if offset < 0 || length < 0 {
+                return Err(RuntimeError::Bsl("Недопустимый диапазон чтения".into()));
+            }
+            let mut bytes = vec![0u8; length as usize];
+            let count = {
+                let state = match runtime.heap.get_mut(id)? {
+                    HeapObject::FileStream(state) => state,
+                    _ => return Err(RuntimeError::InvalidOperand("Ожидался файловый поток".into())),
+                };
+                if state.closed {
+                    return Err(closed_stream_error());
+                }
+                if !state.readable {
+                    return Err(RuntimeError::Bsl("Поток не поддерживает чтение".into()));
+                }
+                state
+                    .file
+                    .as_mut()
+                    .ok_or_else(closed_stream_error)?
+                    .read(&mut bytes)
+                    .map_err(|error| RuntimeError::Bsl(format!("Ошибка чтения файлового потока: {error}")))?
+            };
+            bytes.truncate(count);
+            crate::binary_buffer::write_buffer_slice(runtime, args[0], offset as usize, &bytes)?;
+            Ok(Value::int(count as i64))
+        }
+        "закрытьиполучитьдвоичныеданные" => {
+            expect_exact_arg_count(name, &args, 0)?;
+            let bytes = {
+                let state = match runtime.heap.get_mut(id)? {
+                    HeapObject::FileStream(state) => state,
+                    _ => return Err(RuntimeError::InvalidOperand("Ожидался файловый поток".into())),
+                };
+                if state.closed {
+                    return Err(closed_stream_error());
+                }
+                let mut data = Vec::new();
+                let file = state.file.as_mut().ok_or_else(closed_stream_error)?;
+                let previous = file.stream_position().unwrap_or(0);
+                file.seek(SeekFrom::Start(0))
+                    .map_err(|error| RuntimeError::Bsl(format!("Ошибка чтения файла: {error}")))?;
+                file.read_to_end(&mut data)
+                    .map_err(|error| RuntimeError::Bsl(format!("Ошибка чтения файла: {error}")))?;
+                let _ = file.seek(SeekFrom::Start(previous));
+                state.closed = true;
+                state.file.take();
+                data
+            };
+            Ok(Value::obj(runtime.heap.alloc(HeapObject::BinaryData(BinaryDataState { data: bytes }))))
+        }
+        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
+    }
+}
+
+pub(crate) fn new_data_reader(runtime: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
+    expect_arg_range("ЧтениеДанных", args, 1, 1)?;
+    let value = args[0];
+    let data = if let Some(id) = value.as_obj() {
+        match runtime.heap.get(id)? {
+            HeapObject::BinaryData(state) => state.data.clone(),
+            HeapObject::MemoryStream(_) | HeapObject::FileStream(_) | HeapObject::BinaryBuffer(_) => {
+                stream_value_bytes(runtime, value, None)?
+            }
+            _ => {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "ДвоичныеДанные или Поток",
+                    actual: ops::type_name(&runtime.heap, value),
+                })
+            }
+        }
+    } else {
+        return Err(RuntimeError::TypeMismatch {
+            expected: "ДвоичныеДанные или Поток",
+            actual: ops::type_name(&runtime.heap, value),
+        });
+    };
+    let id = runtime.heap.alloc(HeapObject::DataReader(DataReaderState {
+        data,
+        pos: 0,
+        closed: false,
+    }));
+    Ok(Value::obj(id))
+}
+
+pub(crate) fn call_data_reader_method(
+    runtime: &mut Runtime,
+    id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let args = runtime.deref_args(args)?;
+    let lower = ops::lower_name(name);
+    match lower.as_str() {
+        "закрыть" | "close" => {
+            expect_exact_arg_count(name, &args, 0)?;
+            if let HeapObject::DataReader(state) = runtime.heap.get_mut(id)? {
+                state.closed = true;
+            }
+            Ok(Value::undefined())
+        }
+        "пропустить" | "skip" => {
+            expect_exact_arg_count(name, &args, 1)?;
+            let count = ops::index_to_i64(&runtime.heap, args[0])?;
+            if count < 0 {
+                return Err(RuntimeError::Bsl("Недопустимое количество байт".into()));
+            }
+            let state = match runtime.heap.get_mut(id)? {
+                HeapObject::DataReader(state) => state,
+                _ => return Err(RuntimeError::InvalidOperand("Ожидался объект ЧтениеДанных".into())),
+            };
+            if state.closed {
+                return Err(closed_stream_error());
+            }
+            state.pos = (state.pos + count as usize).min(state.data.len());
+            Ok(Value::undefined())
+        }
+        "прочитатьбайт" | "readbyte" => {
+            expect_exact_arg_count(name, &args, 0)?;
+            let state = match runtime.heap.get_mut(id)? {
+                HeapObject::DataReader(state) => state,
+                _ => return Err(RuntimeError::InvalidOperand("Ожидался объект ЧтениеДанных".into())),
+            };
+            if state.closed {
+                return Err(closed_stream_error());
+            }
+            if state.pos >= state.data.len() {
+                return Ok(Value::undefined());
+            }
+            let byte = state.data[state.pos];
+            state.pos += 1;
+            Ok(Value::int(byte as i64))
+        }
+        "прочитатьстроку" | "readline" => {
+            expect_exact_arg_count(name, &args, 0)?;
+            let state = match runtime.heap.get_mut(id)? {
+                HeapObject::DataReader(state) => state,
+                _ => return Err(RuntimeError::InvalidOperand("Ожидался объект ЧтениеДанных".into())),
+            };
+            if state.closed {
+                return Err(closed_stream_error());
+            }
+            if state.pos >= state.data.len() {
+                return Ok(Value::undefined());
+            }
+            let start = state.pos;
+            while state.pos < state.data.len() && state.data[state.pos] != b'\n' && state.data[state.pos] != b'\r' {
+                state.pos += 1;
+            }
+            let end = state.pos;
+            if state.pos < state.data.len() {
+                if state.data[state.pos] == b'\r' && state.data.get(state.pos + 1) == Some(&b'\n') {
+                    state.pos += 2;
+                } else {
+                    state.pos += 1;
+                }
+            }
+            let text = filesystem::decode_binary_text(&state.data[start..end], None);
+            Ok(runtime.alloc_string(&text))
+        }
+        "прочитатьсимволы" | "readchars" => {
+            expect_arg_range(name, &args, 0, 1)?;
+            let limit = match args.first().copied() {
+                None => 0usize,
+                Some(value) if matches!(value.tag(), ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted) => 0,
+                Some(value) => ops::index_to_i64(&runtime.heap, value)?.max(0) as usize,
+            };
+            let state = match runtime.heap.get_mut(id)? {
+                HeapObject::DataReader(state) => state,
+                _ => return Err(RuntimeError::InvalidOperand("Ожидался объект ЧтениеДанных".into())),
+            };
+            if state.closed {
+                return Err(closed_stream_error());
+            }
+            let remaining = &state.data[state.pos..];
+            let text = filesystem::decode_binary_text(remaining, None);
+            if limit == 0 {
+                state.pos = state.data.len();
+                return Ok(runtime.alloc_string(&text));
+            }
+            let taken: String = text.chars().take(limit).collect();
+            let consumed = taken.len();
+            state.pos = (state.pos + consumed).min(state.data.len());
+            Ok(runtime.alloc_string(&taken))
+        }
+        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
+    }
 }

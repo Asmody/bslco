@@ -408,6 +408,18 @@ impl Runtime {
         self.set_named_global("ПозицияВПотоке", stream_position);
         let date_format = self.alloc_enum_type("ФорматДатыJSON", &["ISO"]);
         self.set_named_global("ФорматДатыJSON", date_format);
+        let file_open_mode = self.alloc_enum_type(
+            "РежимОткрытияФайла",
+            &["Открыть", "Создать", "ОткрытьИлиСоздать", "Обрезать"],
+        );
+        self.set_named_global("РежимОткрытияФайла", file_open_mode);
+        let file_access = self.alloc_enum_type(
+            "ДоступКФайлу",
+            &["Чтение", "Запись", "ЧтениеИЗапись"],
+        );
+        self.set_named_global("ДоступКФайлу", file_access);
+        let file_streams = crate::streams::new_file_streams_object(self);
+        self.set_named_global("ФайловыеПотоки", file_streams);
     }
 
     pub fn host_roots(&self) -> Vec<Value> {
@@ -680,7 +692,36 @@ impl Runtime {
                 }
             }
             ObjectKind::MemoryStream => {
-                self.member_bound_or_unknown(object, name, crate::streams::is_memory_stream_method(name))
+                if let Some(value) =
+                    crate::streams::memory_stream_get_property(self, object_id, name)?
+                {
+                    Ok(value)
+                } else {
+                    self.member_bound_or_unknown(
+                        object,
+                        name,
+                        crate::streams::is_memory_stream_method(name),
+                    )
+                }
+            }
+            ObjectKind::FileStream => {
+                if let Some(value) =
+                    crate::streams::file_stream_get_property(self, object_id, name)?
+                {
+                    Ok(value)
+                } else {
+                    self.member_bound_or_unknown(
+                        object,
+                        name,
+                        crate::streams::is_file_stream_method(name),
+                    )
+                }
+            }
+            ObjectKind::FileStreams => {
+                self.member_bound_or_unknown(object, name, crate::streams::is_file_streams_method(name))
+            }
+            ObjectKind::DataReader => {
+                self.member_bound_or_unknown(object, name, crate::streams::is_data_reader_method(name))
             }
             ObjectKind::BinaryBuffer => {
                 if let Some(value) = crate::binary_buffer::get_property(self, object_id, name)? {
@@ -906,6 +947,9 @@ impl Runtime {
             | ObjectKind::TextWriter
             | ObjectKind::TextReader
             | ObjectKind::MemoryStream
+            | ObjectKind::FileStream
+            | ObjectKind::FileStreams
+            | ObjectKind::DataReader
             | ObjectKind::BinaryData
             | ObjectKind::BinaryBuffer
             | ObjectKind::DataWriter
@@ -1023,6 +1067,9 @@ impl Runtime {
                     | ObjectKind::TextReader
                     | ObjectKind::TextDocument
                     | ObjectKind::MemoryStream
+                    | ObjectKind::FileStream
+                    | ObjectKind::FileStreams
+                    | ObjectKind::DataReader
                     | ObjectKind::BinaryData
                     | ObjectKind::DataWriter
                     | ObjectKind::File
@@ -1133,6 +1180,9 @@ impl Runtime {
                     | ObjectKind::TextReader
                     | ObjectKind::TextDocument
                     | ObjectKind::MemoryStream
+                    | ObjectKind::FileStream
+                    | ObjectKind::FileStreams
+                    | ObjectKind::DataReader
                     | ObjectKind::BinaryData
                     | ObjectKind::DataWriter
                     | ObjectKind::File
@@ -1235,6 +1285,15 @@ impl Runtime {
             }
             ObjectKind::MemoryStream => {
                 crate::streams::call_memory_stream_method(self, object_id, name, args)
+            }
+            ObjectKind::FileStream => {
+                crate::streams::call_file_stream_method(self, object_id, name, args)
+            }
+            ObjectKind::FileStreams => {
+                crate::streams::call_file_streams_method(self, name, args)
+            }
+            ObjectKind::DataReader => {
+                crate::streams::call_data_reader_method(self, object_id, name, args)
             }
             ObjectKind::BinaryBuffer => {
                 crate::binary_buffer::call_method(self, object_id, name, args)
@@ -2875,6 +2934,8 @@ impl Runtime {
                 crate::text_document::new_text_document(self, &args)
             }
             "потоквпамяти" | "memorystream" => crate::streams::new_memory_stream(self, &args),
+            "файловыйпоток" | "filestream" => crate::streams::new_file_stream(self, &args),
+            "чтениеданных" | "datareader" => crate::streams::new_data_reader(self, &args),
             "двоичныеданные" | "binarydata" => crate::streams::new_binary_data(self, &args),
             "буфердвоичныхданных" | "binarybuffer" => crate::binary_buffer::new_buffer(self, &args),
             "записьданных" | "datawriter" => crate::streams::new_data_writer(self, &args),
@@ -3284,6 +3345,9 @@ impl Runtime {
                     | HeapObject::TextReader(_)
                     | HeapObject::TextDocument(_)
                     | HeapObject::MemoryStream(_)
+                    | HeapObject::FileStream(_)
+                    | HeapObject::FileStreams
+                    | HeapObject::DataReader(_)
                     | HeapObject::BinaryData(_)
                     | HeapObject::BinaryBuffer(_)
                     | HeapObject::DataWriter(_)
@@ -4128,6 +4192,9 @@ enum ObjectKind {
     TextReader,
     TextDocument,
     MemoryStream,
+    FileStream,
+    FileStreams,
+    DataReader,
     BinaryData,
     BinaryBuffer,
     DataWriter,
@@ -4181,6 +4248,9 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::TextReader(_) => ObjectKind::TextReader,
         HeapObject::TextDocument(_) => ObjectKind::TextDocument,
         HeapObject::MemoryStream(_) => ObjectKind::MemoryStream,
+        HeapObject::FileStream(_) => ObjectKind::FileStream,
+        HeapObject::FileStreams => ObjectKind::FileStreams,
+        HeapObject::DataReader(_) => ObjectKind::DataReader,
         HeapObject::BinaryData(_) => ObjectKind::BinaryData,
         HeapObject::BinaryBuffer(_) => ObjectKind::BinaryBuffer,
         HeapObject::DataWriter(_) => ObjectKind::DataWriter,

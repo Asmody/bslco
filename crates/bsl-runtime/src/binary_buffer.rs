@@ -61,7 +61,7 @@ fn buffer_id(runtime: &Runtime, value: Value) -> Result<ObjId, RuntimeError> {
 }
 
 /// Returns a copy of the bytes referenced by a buffer, binary data or string.
-fn value_bytes(runtime: &Runtime, value: Value) -> Result<Vec<u8>, RuntimeError> {
+pub(crate) fn value_bytes(runtime: &Runtime, value: Value) -> Result<Vec<u8>, RuntimeError> {
     if value.tag() == ValueTag::Obj {
         if let Some(id) = value.as_obj() {
             match runtime.heap.get(id)? {
@@ -138,6 +138,7 @@ pub(crate) fn is_buffer_method(name: &str) -> bool {
             | "записатьпобитовоеине"
             | "записатьпобитовоеисключительноеили"
             | "установитьтолькодлячтения"
+            | "установитьтолькочтение"
             | "разделить"
     )
 }
@@ -455,7 +456,7 @@ pub(crate) fn call_method(
             }
             Ok(Value::undefined())
         }
-        "установитьтолькодлячтения" => {
+        "установитьтолькодлячтения" | "установитьтолькочтение" => {
             if !args.is_empty() {
                 return Err(RuntimeError::Bsl("Метод не принимает аргументов".into()));
             }
@@ -793,4 +794,49 @@ fn _check_buffer_id(runtime: &Runtime, value: Value) -> Result<ObjId, RuntimeErr
 #[allow(dead_code)]
 fn _state_copy(runtime: &Runtime, value: Value) -> Result<BinaryBufferState, RuntimeError> {
     state_copy(runtime, value)
+}
+
+
+pub(crate) fn write_buffer_slice(
+    runtime: &mut Runtime,
+    target: Value,
+    offset: usize,
+    bytes: &[u8],
+) -> Result<(), RuntimeError> {
+    let id = buffer_id(runtime, target)?;
+    let (start, len, read_only, storage) = match runtime.heap.get(id)? {
+        HeapObject::BinaryBuffer(state) => (
+            state.start,
+            state.len,
+            state.read_only,
+            state.storage.clone(),
+        ),
+        _ => unreachable!(),
+    };
+    if read_only {
+        return Err(RuntimeError::Bsl("Буфер доступен только для чтения".into()));
+    }
+    if offset > len || bytes.len() > len - offset {
+        return Err(flow_error());
+    }
+    let mut storage = storage.borrow_mut();
+    let position = start + offset;
+    if position + bytes.len() > storage.len() {
+        return Err(flow_error());
+    }
+    storage[position..position + bytes.len()].copy_from_slice(bytes);
+    Ok(())
+}
+
+pub(crate) fn read_buffer_slice(
+    runtime: &Runtime,
+    source: Value,
+    offset: usize,
+    length: usize,
+) -> Result<Vec<u8>, RuntimeError> {
+    let bytes = value_bytes(runtime, source)?;
+    if offset > bytes.len() || length > bytes.len() - offset {
+        return Err(flow_error());
+    }
+    Ok(bytes[offset..offset + length].to_vec())
 }

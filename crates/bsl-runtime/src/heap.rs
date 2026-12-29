@@ -162,6 +162,43 @@ pub struct BinaryDataState {
     pub data: Vec<u8>,
 }
 
+#[derive(Debug)]
+pub struct FileStreamState {
+    pub path: String,
+    pub file: Option<std::fs::File>,
+    pub readable: bool,
+    pub writable: bool,
+    pub closed: bool,
+}
+
+impl Clone for FileStreamState {
+    fn clone(&self) -> Self {
+        Self {
+            path: self.path.clone(),
+            file: self.file.as_ref().and_then(|file| file.try_clone().ok()),
+            readable: self.readable,
+            writable: self.writable,
+            closed: self.closed,
+        }
+    }
+}
+
+impl PartialEq for FileStreamState {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.readable == other.readable
+            && self.writable == other.writable
+            && self.closed == other.closed
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DataReaderState {
+    pub data: Vec<u8>,
+    pub pos: usize,
+    pub closed: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct BinaryBufferState {
     pub storage: Rc<RefCell<Vec<u8>>>,
@@ -566,6 +603,9 @@ pub enum HeapObject {
     BinaryData(BinaryDataState),
     BinaryBuffer(BinaryBufferState),
     DataWriter(DataWriterState),
+    FileStream(FileStreamState),
+    FileStreams,
+    DataReader(DataReaderState),
     RegexPattern(Box<RegexPatternState>),
     RegexMatchCollection(RegexMatchCollectionState),
     RegexMatch(Box<RegexMatchState>),
@@ -942,6 +982,9 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::BinaryData(_)
         | HeapObject::BinaryBuffer(_)
         | HeapObject::DataWriter(_)
+        | HeapObject::FileStream(_)
+        | HeapObject::FileStreams
+        | HeapObject::DataReader(_)
         | HeapObject::RegexPattern(_)
         | HeapObject::RegexMatchCollection(_)
         | HeapObject::RegexMatch(_)
