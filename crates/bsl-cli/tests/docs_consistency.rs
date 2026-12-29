@@ -54,7 +54,7 @@ fn readme_documents_release_state_and_limitations() {
     let readme = read_repo_file("README.md");
     for needle in [
         "bslco run <script.os>",
-        "1.3.0",
+        "1.3.1",
         "docs/architecture.md",
         "docs/versioning.md",
         "docs/decisions/2026-12-27-aot-dynamic-code-policy.md",
@@ -86,7 +86,7 @@ fn ci_and_release_workflows_are_configured() {
     let ci = read_repo_file(".github/workflows/ci.yml");
     assert_contains(
         &ci,
-        "cargo build --release --workspace",
+        "cargo build --locked --release --workspace",
         ".github/workflows/ci.yml",
     );
     let release = read_repo_file(".github/workflows/release.yml");

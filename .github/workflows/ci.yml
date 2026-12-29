@@ -58,6 +58,6 @@ jobs:
             throw 'clang.exe not found in standard locations; AOT tests would skip silently'
           }
           Write-Host "AOT toolchain: $clang"
-      - run: cargo build -p bsl-runtime
-      - run: cargo build --release --workspace
-      - run: cargo test --workspace
+      - run: cargo build --locked -p bsl-runtime
+      - run: cargo build --locked --release --workspace
+      - run: cargo test --locked --workspace

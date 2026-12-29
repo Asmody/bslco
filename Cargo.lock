@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "bsl-abi"
-version = "1.3.0"
+version = "1.3.1"
 
 [[package]]
 name = "bsl-cli"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "bsl-conformance",
  "bsl-llvm",
@@ -17,7 +17,7 @@ dependencies = [
 
 [[package]]
 name = "bsl-conformance"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "bsl-frontend",
  "bsl-ir",
@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "bsl-frontend"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "bsl-ir",
  "bsl-semantics",
@@ -38,7 +38,7 @@ dependencies = [
 
 [[package]]
 name = "bsl-ir"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "bsl-frontend",
  "bsl-semantics",
@@ -47,7 +47,7 @@ dependencies = [
 
 [[package]]
 name = "bsl-llvm"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "bsl-abi",
  "bsl-conformance",
@@ -62,7 +62,7 @@ dependencies = [
 
 [[package]]
 name = "bsl-runtime"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "bsl-abi",
  "bsl-stdlib",
@@ -70,7 +70,7 @@ dependencies = [
 
 [[package]]
 name = "bsl-semantics"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "bsl-frontend",
  "bsl-stdlib",
@@ -79,16 +79,17 @@ dependencies = [
 
 [[package]]
 name = "bsl-stdlib"
-version = "1.3.0"
+version = "1.3.1"
 
 [[package]]
 name = "bsl-syntax"
-version = "1.3.0"
+version = "1.3.1"
 
 [[package]]
 name = "bsl-vm"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
+ "bsl-abi",
  "bsl-frontend",
  "bsl-ir",
  "bsl-runtime",
