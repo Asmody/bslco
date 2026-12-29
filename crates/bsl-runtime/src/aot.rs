@@ -36,7 +36,7 @@
 //! `bsl_global_get/set` intentionally do not call `bsl_ensure_module`: they are
 //! used inside the owning module and after main's module ensures; imported
 //! variable access is expected to call `bsl_ensure_module` first.
-//! VM-only global builtins (see [`AOT_VM_ONLY_GLOBALS`]) and unsupported
+//! VM-only global builtins (see [`bsl_stdlib::VM_ONLY_GLOBALS`]) and unsupported
 //! dynamic callables return [`STATUS_INTERNAL`] with a deterministic
 //! `internal_error` instead of entering BSL exception handling.
 //! `ТекущийСценарий` is supported natively from script path metadata, and
@@ -49,8 +49,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub use bsl_abi::{
-    FrameDesc, NativeEntry, Rt, Status, AOT_VM_ONLY_GLOBALS, STATUS_BSL, STATUS_INTERNAL,
-    STATUS_OK, Value, ValueTag,
+    FrameDesc, NativeEntry, Rt, Status, STATUS_BSL, STATUS_INTERNAL, STATUS_OK, Value, ValueTag,
 };
 
 use crate::error::RuntimeError;
@@ -605,7 +604,7 @@ fn is_script_instance(runtime: &Runtime, value: Value) -> bool {
 }
 
 fn is_vm_only_builtin(lower_name: &str) -> bool {
-    AOT_VM_ONLY_GLOBALS.contains(&lower_name)
+    bsl_stdlib::is_vm_only_global(lower_name)
 }
 
 fn dispatch_builtin(aot: &mut AotRuntime, name: &str, args: &[Value]) -> Result<Value, Status> {

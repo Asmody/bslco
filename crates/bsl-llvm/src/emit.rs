@@ -16,7 +16,7 @@ use bsl_abi::helpers::{
     ENSURE_MODULE, RT_FLUSH_OUTPUT, RT_FREE, RT_NEW, RT_PRINT_EXCEPTION, RT_REGISTER_MODULE,
     RT_SET_SCRIPT_PATH, RUN_TEST_MODULE,
 };
-use bsl_abi::{AbiType, AOT_VM_ONLY_GLOBALS, AotBinaryOp, AotUnaryOp, HelperSpec, HELPERS};
+use bsl_abi::{AbiType, AotBinaryOp, AotUnaryOp, HelperSpec, HELPERS};
 use bsl_ir::{
     AirBlock, AirCallTarget, AirConst, AirFunction, AirInstr, AirModule, AirNewType, AirOp,
     AirTerminator, BlockId, FuncId, GlobalId, SlotRef, ValueId,
@@ -1177,7 +1177,7 @@ fn scan_module(
                             }
                         }
                         AirCallTarget::Global { name, .. } => {
-                            if AOT_VM_ONLY_GLOBALS.contains(&name.to_lowercase().as_str()) {
+                            if bsl_stdlib::is_vm_only_global(&name.to_lowercase()) {
                                 return Err(LlvmError::Unsupported(format!(
                                     "unsupported AIR: global function '{name}' is unavailable in static AOT builds"
                                 )));

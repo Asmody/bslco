@@ -16,3 +16,4 @@ crate-type = ["rlib", "staticlib"]
 
 [dependencies]
 bsl-abi = { path = "../bsl-abi" }
+bsl-stdlib = { path = "../bsl-stdlib" }

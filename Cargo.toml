@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/bsl-abi",
+    "crates/bsl-stdlib",
     "crates/bsl-llvm",
     "crates/bsl-syntax",
     "crates/bsl-cli",

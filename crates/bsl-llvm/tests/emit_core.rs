@@ -3,7 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use bsl_abi::{AbiType, AOT_VM_ONLY_GLOBALS, HELPERS};
+use bsl_abi::{AbiType, HELPERS};
 use bsl_ir::{
     lower_module, lower_program, AirBlock, AirCallTarget, AirConst, AirFunction, AirGlobal,
     AirInstr, AirModule, AirNewType, AirOp, AirSlot, AirTerminator, SlotRef,
@@ -17,6 +17,7 @@ use bsl_semantics::{
     bind_graph, bind_module, ContextRegistry, ExportId, ExportInfo, ExportKind, GlobalFunctionId,
     HirModule, LinkedProgram, ModuleExports, ModuleLoader, ParamInfo, TypeId,
 };
+use bsl_stdlib::VM_ONLY_GLOBALS;
 use bsl_syntax::{parse_module, BinaryOp, SourceId, SourceText, Span, UnaryOp};
 
 fn test_registry() -> ContextRegistry {
@@ -1681,7 +1682,7 @@ fn emit_test_program_exports_come_from_entry_module_not_module_zero() {
 
 #[test]
 fn static_policy_rejects_vm_only_globals_with_diagnostic() {
-    let mut names: Vec<String> = AOT_VM_ONLY_GLOBALS
+    let mut names: Vec<String> = VM_ONLY_GLOBALS
         .iter()
         .map(|name| name.to_string())
         .collect();
