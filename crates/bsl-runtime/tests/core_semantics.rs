@@ -464,7 +464,7 @@ fn type_values_aliases_script_and_uuid() {
 #[test]
 fn named_globals_are_case_insensitive_and_install_standard_globals() {
     let mut rt = Runtime::new();
-    assert!(rt.named_globals.is_empty());
+    assert!(rt.named_globals_snapshot().is_empty());
     assert!(matches!(
         rt.global_property("Курс"),
         Err(RuntimeError::UnknownMember(_))
@@ -509,6 +509,21 @@ fn named_globals_are_case_insensitive_and_install_standard_globals() {
         rt.global_property("НетТакогоСвойства"),
         Err(RuntimeError::UnknownMember(_))
     ));
+}
+
+#[test]
+fn named_global_accessors_are_case_insensitive_and_removable() {
+    let mut rt = Runtime::new();
+    rt.set_named_global("Курс", Value::int(42));
+    assert_eq!(rt.named_global("кУрС"), Some(Value::int(42)));
+    assert_eq!(rt.remove_named_global("КУРС"), Some(Value::int(42)));
+    assert_eq!(rt.named_global("курс"), None);
+    assert!(rt.named_globals_snapshot().is_empty());
+    rt.set_named_global("Б", Value::int(2));
+    rt.set_named_global("А", Value::int(1));
+    let snapshot = rt.named_globals_snapshot();
+    assert_eq!(snapshot[0].0, "а");
+    assert_eq!(snapshot[1].0, "б");
 }
 
 #[test]

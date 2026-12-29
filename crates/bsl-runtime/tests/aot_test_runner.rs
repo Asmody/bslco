@@ -106,7 +106,7 @@ fn write_temp_via_host(rt: *mut Rt, host: Value) -> String {
 
 fn call_assertion(rt: *mut Rt, actual: Value, comment: Option<&str>, expected: Value) -> Status {
     let aot = unsafe { &mut *rt.cast::<AotRuntime>() };
-    let Some(assert_host) = aot.runtime.named_globals.get("ожидаем").copied() else {
+    let Some(assert_host) = aot.runtime.named_global("ожидаем") else {
         return STATUS_INTERNAL;
     };
     let args = match comment {

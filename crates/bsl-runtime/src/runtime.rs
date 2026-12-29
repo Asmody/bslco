@@ -52,7 +52,7 @@ pub trait HostObject {
 pub struct Runtime {
     pub heap: Heap,
     pub(crate) hosts: Vec<Box<dyn HostObject>>,
-    pub named_globals: HashMap<String, Value>,
+    named_globals: HashMap<String, Value>,
     pub(crate) script_presentations: HashMap<ObjId, String>,
     pub(crate) file_locks: filesystem::FileLocks,
     pub(crate) console_input_encoding: crate::heap::TextEncoding,
@@ -356,6 +356,26 @@ impl Runtime {
 
     pub fn set_named_global(&mut self, name: &str, value: Value) {
         self.named_globals.insert(crate::ops::lower_name(name).into_owned(), value);
+    }
+
+    pub fn named_global(&self, name: &str) -> Option<Value> {
+        let key = crate::ops::lower_name(name);
+        self.named_globals.get(key.as_str()).copied()
+    }
+
+    pub fn remove_named_global(&mut self, name: &str) -> Option<Value> {
+        let key = crate::ops::lower_name(name);
+        self.named_globals.remove(key.as_str())
+    }
+
+    pub fn named_globals_snapshot(&self) -> Vec<(String, Value)> {
+        let mut entries: Vec<(String, Value)> = self
+            .named_globals
+            .iter()
+            .map(|(key, value)| (key.clone(), *value))
+            .collect();
+        entries.sort_by(|left, right| left.0.cmp(&right.0));
+        entries
     }
 
     pub fn named_global_roots(&self) -> Vec<Value> {
@@ -3252,9 +3272,7 @@ impl Runtime {
     }
 
     pub fn global_property(&self, name: &str) -> Result<Value, RuntimeError> {
-        self.named_globals
-            .get(crate::ops::lower_name(name).as_ref())
-            .copied()
+        self.named_global(name)
             .ok_or_else(|| RuntimeError::UnknownMember(name.to_string()))
     }
 

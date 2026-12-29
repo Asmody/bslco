@@ -47,9 +47,7 @@ fn encoding_from_arg(rt: &Runtime, value: Value) -> Result<TextEncoding, Runtime
 }
 
 fn hidden_stream(rt: &Runtime, key: &str) -> Option<Value> {
-    rt.named_globals
-        .get(key)
-        .copied()
+    rt.named_global(key)
         .filter(|value| value.tag() == ValueTag::Obj)
 }
 
@@ -253,7 +251,7 @@ pub(crate) fn call_console_method(
                 value.tag(),
                 ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
             ) {
-                rt.named_globals.remove(OUT_STREAM_KEY);
+                rt.remove_named_global(OUT_STREAM_KEY);
             } else if value.tag() == ValueTag::Obj {
                 rt.set_named_global(OUT_STREAM_KEY, value);
             } else {
@@ -283,7 +281,7 @@ pub(crate) fn call_console_method(
                 value.tag(),
                 ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
             ) {
-                rt.named_globals.remove(ERR_STREAM_KEY);
+                rt.remove_named_global(ERR_STREAM_KEY);
             } else if value.tag() == ValueTag::Obj {
                 rt.set_named_global(ERR_STREAM_KEY, value);
             } else {
