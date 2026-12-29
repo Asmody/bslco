@@ -82,6 +82,7 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           gh release create "${GITHUB_REF_NAME}" release-assets/* \
             --title "bslco ${GITHUB_REF_NAME}" \
