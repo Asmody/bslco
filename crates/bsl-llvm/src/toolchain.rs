@@ -9,9 +9,10 @@
 //! `BSLCO_WINSDK_LIB`, `BSLCO_RUNTIME_STATICLIB`) and reports actionable errors
 //! through [`LlvmBuildError`].
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use crate::build::LlvmBuildError;
 use crate::emit::AotTarget;
@@ -35,6 +36,35 @@ pub struct Toolchain {
     pub libpaths: Vec<PathBuf>,
     pub system_libs: Vec<String>,
     pub target: AotTarget,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ToolchainEnvKey {
+    clang: Option<OsString>,
+    link: Option<OsString>,
+    msvc_lib: Option<OsString>,
+    winsdk_lib: Option<OsString>,
+    program_files: Option<OsString>,
+    program_files_x86: Option<OsString>,
+    windows_sdk_dir: Option<OsString>,
+    windows_sdk_version: Option<OsString>,
+    path: Option<OsString>,
+}
+
+impl ToolchainEnvKey {
+    fn current() -> Self {
+        Self {
+            clang: std::env::var_os("BSLCO_CLANG"),
+            link: std::env::var_os("BSLCO_LINK"),
+            msvc_lib: std::env::var_os("BSLCO_MSVC_LIB"),
+            winsdk_lib: std::env::var_os("BSLCO_WINSDK_LIB"),
+            program_files: std::env::var_os("ProgramFiles"),
+            program_files_x86: std::env::var_os("ProgramFiles(x86)"),
+            windows_sdk_dir: std::env::var_os("WindowsSdkDir"),
+            windows_sdk_version: std::env::var_os("WindowsSDKVersion"),
+            path: std::env::var_os("PATH"),
+        }
+    }
 }
 
 /// Finds a usable `clang` executable.
@@ -93,9 +123,15 @@ fn clang_executable_names() -> &'static [&'static str] {
 /// Discovers the host build toolchain (clang, linker, library paths and
 /// required system libraries).
 pub fn discover_toolchain() -> Result<Toolchain, LlvmBuildError> {
-    static CACHE: OnceLock<Toolchain> = OnceLock::new();
-    if let Some(toolchain) = CACHE.get() {
-        return Ok(toolchain.clone());
+    let key = ToolchainEnvKey::current();
+    static CACHE: Mutex<Option<(ToolchainEnvKey, Toolchain)>> = Mutex::new(None);
+    {
+        let guard = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((cached_key, toolchain)) = guard.as_ref() {
+            if cached_key == &key {
+                return Ok(toolchain.clone());
+            }
+        }
     }
     let target = AotTarget::host();
     let clang = find_toolchain_clang()?;
@@ -103,7 +139,9 @@ pub fn discover_toolchain() -> Result<Toolchain, LlvmBuildError> {
         AotTarget::WindowsX64Msvc => discover_windows_toolchain(clang, target)?,
         AotTarget::LinuxX64Gnu => discover_linux_toolchain(clang, target)?,
     };
-    Ok(CACHE.get_or_init(|| toolchain).clone())
+    let mut guard = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = Some((key, toolchain.clone()));
+    Ok(toolchain)
 }
 
 /// Returns the runtime static-library file name for a target.
@@ -688,6 +726,34 @@ fn resolve_winsdk_path(path: &Path) -> Option<(PathBuf, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toolchain_env_key_tracks_override_changes() {
+        let mut first = ToolchainEnvKey::current();
+        let mut second = first.clone();
+        second.clang = Some(std::ffi::OsString::from("C:/override/clang.exe"));
+        assert_ne!(first, second, "BSLCO_CLANG override must change the cache key");
+        first.link = Some(std::ffi::OsString::from("C:/override/lld-link.exe"));
+        assert_ne!(first, second, "BSLCO_LINK override must change the cache key");
+    }
+
+    #[test]
+    fn changed_clang_override_bypasses_cached_toolchain() {
+        // Warm the cache when a host toolchain is available; ignore absence.
+        let _ = discover_toolchain();
+        let previous = std::env::var_os("BSLCO_CLANG");
+        std::env::set_var("BSLCO_CLANG", "C:/definitely/missing/bslco-clang.exe");
+        let result = discover_toolchain();
+        match previous {
+            Some(value) => std::env::set_var("BSLCO_CLANG", value),
+            None => std::env::remove_var("BSLCO_CLANG"),
+        }
+        let error = result.expect_err("changed BSLCO_CLANG must bypass cached toolchain");
+        assert!(
+            error.to_string().contains("BSLCO_CLANG points to missing file"),
+            "unexpected error: {error}"
+        );
+    }
 
     #[test]
     fn linux_system_libs_cover_runtime_native_dependencies() {
