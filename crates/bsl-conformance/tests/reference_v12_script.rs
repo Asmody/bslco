@@ -14,6 +14,7 @@ const TARGETS: &[(&str, usize, bool)] = &[
     ("process.os", 11, true),
     ("sysinfo.os", 24, true),
     ("driveinfo.os", 10, true),
+    ("timezones.os", 10, true),
 ];
 
 fn expected_tests(file: &str, declared: usize) -> usize {
@@ -110,7 +111,7 @@ fn v12_script_reference_tests_pass_on_vm_normal_and_gc_stress() {
         .iter()
         .map(|(file, count, _)| expected_tests(file, *count))
         .sum();
-    let platform_total = if cfg!(windows) { 49 } else { 28 };
+    let platform_total = if cfg!(windows) { 59 } else { 38 };
     assert_eq!(
         expected_total, platform_total,
         "v1.2 target table must total {platform_total} tests"

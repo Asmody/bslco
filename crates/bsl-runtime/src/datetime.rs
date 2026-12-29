@@ -615,3 +615,97 @@ mod tests {
         assert!(back.abs() < 10_000_000_000, "unexpected local: {back}");
     }
 }
+
+/// Parses a GMT offset string like `GMT+4`, `GMT+04:00`, `GMT-03:30` into
+/// seconds east of UTC. Strictly validates hour/minute widths and range.
+pub fn parse_gmt_offset(text: &str) -> Result<i64, RuntimeError> {
+    let trimmed = text.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(rest) = lower.strip_prefix("gmt") {
+        rest
+    } else if let Some(rest) = lower.strip_prefix("utc") {
+        rest
+    } else {
+        return Err(RuntimeError::Bsl(format!(
+            "Некорректный часовой пояс: '{text}'"
+        )));
+    };
+    if rest.is_empty() {
+        return Ok(0);
+    }
+    let bytes = rest.as_bytes();
+    let sign = match bytes[0] {
+        b'+' => 1i64,
+        b'-' => -1i64,
+        _ => {
+            return Err(RuntimeError::Bsl(format!(
+                "Некорректный часовой пояс: '{text}'"
+            )))
+        }
+    };
+    let body = &rest[1..];
+    let (hours_text, minutes_text) = if let Some((hours, minutes)) = body.split_once(':') {
+        if hours.is_empty() || minutes.len() != 2 || !minutes.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(RuntimeError::Bsl(format!(
+                "Некорректный часовой пояс: '{text}'"
+            )));
+        }
+        (hours, minutes)
+    } else {
+        (body, "00")
+    };
+    if hours_text.is_empty()
+        || hours_text.len() > 2
+        || !hours_text.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(RuntimeError::Bsl(format!(
+            "Некорректный часовой пояс: '{text}'"
+        )));
+    }
+    let hours: i64 = hours_text
+        .parse()
+        .map_err(|_| RuntimeError::Bsl(format!("Некорректный часовой пояс: '{text}'")))?;
+    let minutes: i64 = minutes_text
+        .parse()
+        .map_err(|_| RuntimeError::Bsl(format!("Некорректный часовой пояс: '{text}'")))?;
+    if hours > 23 || minutes > 59 {
+        return Err(RuntimeError::Bsl(format!(
+            "Некорректный часовой пояс: '{text}'"
+        )));
+    }
+    Ok(sign * (hours * 3_600 + minutes * 60))
+}
+
+/// Formats a GMT offset in seconds as normalized `GMT±HH:MM`.
+pub fn format_gmt_offset(seconds: i64) -> String {
+    let sign = if seconds < 0 { '-' } else { '+' };
+    let total_minutes = seconds.unsigned_abs() / 60;
+    let hours = total_minutes / 60;
+    let minutes = total_minutes % 60;
+    format!("GMT{sign}{hours:02}:{minutes:02}")
+}
+
+/// Current host timezone offset in seconds east of UTC.
+pub fn current_gmt_offset_seconds() -> i64 {
+    let utc = now_utc_seconds_ticks();
+    let local = local_from_utc_ticks(utc);
+    (local - utc) / TICKS_PER_SECOND
+}
+
+/// Returns ticks for Monday 00:00:00 of the week containing `ticks`.
+pub fn start_of_week_ticks(ticks: i64) -> i64 {
+    let parts = ticks_to_parts(ticks);
+    let days = days_from_civil(parts.year, parts.month, parts.day);
+    let weekday_from_monday = (days + 3).rem_euclid(7);
+    let start_days = days - weekday_from_monday;
+    start_days
+        .saturating_mul(SECONDS_PER_DAY)
+        .saturating_mul(TICKS_PER_SECOND)
+}
+
+/// Returns ticks for Sunday 23:59:59 of the week containing `ticks`.
+pub fn end_of_week_ticks(ticks: i64) -> i64 {
+    let start = start_of_week_ticks(ticks);
+    start
+        .saturating_add((6 * SECONDS_PER_DAY + 23 * 3_600 + 59 * 60 + 59) * TICKS_PER_SECOND)
+}

@@ -245,8 +245,29 @@ fn build_standard_registry() -> ContextRegistry {
     register("ТекущаяДата", &[], 0, 0);
     register("ТекущаяУниверсальнаяДата", &[], 0, 0);
     register("ТекущаяУниверсальнаяДатаВМиллисекундах", &[], 0, 0);
-    register("МестноеВремя", &[], 1, 0);
-    register("УниверсальноеВремя", &[], 1, 0);
+    register("МестноеВремя", &[], 1, 1);
+    register("УниверсальноеВремя", &[], 1, 1);
+    register("НачалоНедели", &["BegOfWeek"], 1, 0);
+    register("КонецНедели", &["EndOfWeek"], 1, 0);
+    register("ЧасовойПояс", &["TimeZone"], 0, 0);
+    register(
+        "ПолучитьДопустимыеЧасовыеПояса",
+        &["GetAvailableTimeZones"],
+        0,
+        0,
+    );
+    register(
+        "ПредставлениеЧасовогоПояса",
+        &["TimeZonePresentation"],
+        1,
+        0,
+    );
+    register(
+        "СмещениеСтандартногоВремени",
+        &["StandardTimeOffset"],
+        0,
+        0,
+    );
     register("Год", &[], 1, 0);
     register("Месяц", &[], 1, 0);
     register("День", &[], 1, 0);

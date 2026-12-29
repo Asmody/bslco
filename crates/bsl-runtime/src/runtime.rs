@@ -2089,6 +2089,64 @@ impl Runtime {
             }
             "местноевремя" => self.builtin_timezone_conversion(name, &args, true),
             "универсальноевремя" => self.builtin_timezone_conversion(name, &args, false),
+            "началонедели" | "begofweek" => self.builtin_week_boundary(name, &args, true),
+            "конецнедели" | "endofweek" => self.builtin_week_boundary(name, &args, false),
+            "часовойпояс" | "timezone" => {
+                if !args.is_empty() {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "0 аргументов",
+                        actual: args.len().to_string(),
+                    });
+                }
+                let offset = crate::datetime::current_gmt_offset_seconds();
+                let text = crate::datetime::format_gmt_offset(offset);
+                Ok(self.alloc_string(&text))
+            }
+            "получитьдопустимыечасовыепояса" | "getavailabletimezones" => {
+                if !args.is_empty() {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "0 аргументов",
+                        actual: args.len().to_string(),
+                    });
+                }
+                let mut values = Vec::new();
+                let mut minutes = -12 * 60i64;
+                while minutes <= 14 * 60 {
+                    let text = crate::datetime::format_gmt_offset(minutes * 60);
+                    values.push(self.alloc_string(&text));
+                    minutes += 30;
+                }
+                Ok(self.alloc_array(values))
+            }
+            "представлениечасовогопояса" | "timezonepresentation" => {
+                if args.len() != 1 {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "1 аргумент",
+                        actual: args.len().to_string(),
+                    });
+                }
+                let text = if args[0].tag() == ValueTag::Str {
+                    ops::decode_string(&self.heap, args[0])?
+                } else {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "Строка",
+                        actual: ops::type_name(&self.heap, args[0]),
+                    });
+                };
+                let offset = crate::datetime::parse_gmt_offset(&text)?;
+                let normalized = crate::datetime::format_gmt_offset(offset);
+                Ok(self.alloc_string(&normalized))
+            }
+            "смещениестандартноговремени" | "standardtimeoffset" => {
+                if !args.is_empty() {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "0 аргументов",
+                        actual: args.len().to_string(),
+                    });
+                }
+                let offset = crate::datetime::current_gmt_offset_seconds();
+                Ok(Value::int(offset))
+            }
             "год" => self.builtin_date_component(name, &args, 0),
             "месяц" => self.builtin_date_component(name, &args, 1),
             "день" => self.builtin_date_component(name, &args, 2),
@@ -2658,6 +2716,64 @@ impl Runtime {
         if args.is_empty() {
             return Err(RuntimeError::InsufficientArguments(name.to_string()));
         }
+        if args.len() > 2 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "от 1 до 2 аргументов",
+                actual: args.len().to_string(),
+            });
+        }
+        let offset_seconds = if let Some(timezone) = args.get(1).copied() {
+            if matches!(
+                timezone.tag(),
+                ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+            ) {
+                None
+            } else if timezone.tag() == ValueTag::Str {
+                let text = ops::decode_string(&self.heap, timezone)?;
+                Some(crate::datetime::parse_gmt_offset(&text)?)
+            } else {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "Строка",
+                    actual: ops::type_name(&self.heap, timezone),
+                });
+            }
+        } else {
+            None
+        };
+        match args[0].tag() {
+            ValueTag::Date => {
+                let ticks = args[0].as_date_ticks().ok_or(RuntimeError::InvalidHandle)?;
+                let converted = if let Some(offset) = offset_seconds {
+                    let delta = offset.saturating_mul(crate::datetime::TICKS_PER_SECOND);
+                    if to_local {
+                        ticks.saturating_add(delta)
+                    } else {
+                        ticks.saturating_sub(delta)
+                    }
+                } else if to_local {
+                    crate::datetime::local_from_utc_ticks(ticks)
+                } else {
+                    crate::datetime::utc_from_local_ticks(ticks)
+                };
+                Ok(Value::date_ticks(converted))
+            }
+            ValueTag::EmptyDate => Ok(Value::empty_date()),
+            _ => Err(RuntimeError::TypeMismatch {
+                expected: "Дата",
+                actual: ops::type_name(&self.heap, args[0]),
+            }),
+        }
+    }
+
+    fn builtin_week_boundary(
+        &self,
+        name: &str,
+        args: &[Value],
+        start: bool,
+    ) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
         if args.len() > 1 {
             return Err(RuntimeError::TypeMismatch {
                 expected: "1 аргумент",
@@ -2667,12 +2783,12 @@ impl Runtime {
         match args[0].tag() {
             ValueTag::Date => {
                 let ticks = args[0].as_date_ticks().ok_or(RuntimeError::InvalidHandle)?;
-                let converted = if to_local {
-                    crate::datetime::local_from_utc_ticks(ticks)
+                let result = if start {
+                    crate::datetime::start_of_week_ticks(ticks)
                 } else {
-                    crate::datetime::utc_from_local_ticks(ticks)
+                    crate::datetime::end_of_week_ticks(ticks)
                 };
-                Ok(Value::date_ticks(converted))
+                Ok(Value::date_ticks(result))
             }
             ValueTag::EmptyDate => Ok(Value::empty_date()),
             _ => Err(RuntimeError::TypeMismatch {

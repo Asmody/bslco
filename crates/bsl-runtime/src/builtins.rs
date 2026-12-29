@@ -153,6 +153,12 @@ pub enum BuiltinId {
     Tekuschiiprotes,
     Naytiprotsessypoimeni,
     Naytiprotsesspoidientifikatoru,
+    Nachalonedeli,
+    Konetsnedeli,
+    Chasovoypoyas,
+    Poluchitdopustimyechasovyepoyasa,
+    Predstavleniechasovogopoyasa,
+    Smescheniestandartnogovremeni,
 }
 
 impl BuiltinId {
@@ -291,6 +297,12 @@ impl BuiltinId {
         BuiltinId::Tekuschiiprotes,
         BuiltinId::Naytiprotsessypoimeni,
         BuiltinId::Naytiprotsesspoidientifikatoru,
+        BuiltinId::Nachalonedeli,
+        BuiltinId::Konetsnedeli,
+        BuiltinId::Chasovoypoyas,
+        BuiltinId::Poluchitdopustimyechasovyepoyasa,
+        BuiltinId::Predstavleniechasovogopoyasa,
+        BuiltinId::Smescheniestandartnogovremeni,
     ];
 
     pub const fn kind(self) -> BuiltinKind {
@@ -429,6 +441,12 @@ impl BuiltinId {
             BuiltinId::Tekuschiiprotes => BuiltinKind::Core,
             BuiltinId::Naytiprotsessypoimeni => BuiltinKind::Core,
             BuiltinId::Naytiprotsesspoidientifikatoru => BuiltinKind::Core,
+            BuiltinId::Nachalonedeli => BuiltinKind::Core,
+            BuiltinId::Konetsnedeli => BuiltinKind::Core,
+            BuiltinId::Chasovoypoyas => BuiltinKind::Core,
+            BuiltinId::Poluchitdopustimyechasovyepoyasa => BuiltinKind::Core,
+            BuiltinId::Predstavleniechasovogopoyasa => BuiltinKind::Core,
+            BuiltinId::Smescheniestandartnogovremeni => BuiltinKind::Core,
         }
     }
 
@@ -576,6 +594,12 @@ impl BuiltinId {
             BuiltinId::Tekuschiiprotes => "текущийпроцесс",
             BuiltinId::Naytiprotsessypoimeni => "найтипроцессыпоимени",
             BuiltinId::Naytiprotsesspoidientifikatoru => "найтипроцесспоидентификатору",
+            BuiltinId::Nachalonedeli => "началонедели",
+            BuiltinId::Konetsnedeli => "конецнедели",
+            BuiltinId::Chasovoypoyas => "часовойпояс",
+            BuiltinId::Poluchitdopustimyechasovyepoyasa => "получитьдопустимыечасовыепояса",
+            BuiltinId::Predstavleniechasovogopoyasa => "представлениечасовогопояса",
+            BuiltinId::Smescheniestandartnogovremeni => "смещениестандартноговремени",
         }
     }
 }
@@ -729,6 +753,18 @@ pub fn lookup_builtin(name: &str) -> Option<BuiltinId> {
         }
         "найтипроцесспоидентификатору" | "findprocessbyid" => {
             Some(BuiltinId::Naytiprotsesspoidientifikatoru)
+        }
+        "началонедели" | "begofweek" => Some(BuiltinId::Nachalonedeli),
+        "конецнедели" | "endofweek" => Some(BuiltinId::Konetsnedeli),
+        "часовойпояс" | "timezone" => Some(BuiltinId::Chasovoypoyas),
+        "получитьдопустимыечасовыепояса" | "getavailabletimezones" => {
+            Some(BuiltinId::Poluchitdopustimyechasovyepoyasa)
+        }
+        "представлениечасовогопояса" | "timezonepresentation" => {
+            Some(BuiltinId::Predstavleniechasovogopoyasa)
+        }
+        "смещениестандартноговремени" | "standardtimeoffset" => {
+            Some(BuiltinId::Smescheniestandartnogovremeni)
         }
         _ => None,
     }
