@@ -240,6 +240,12 @@ mod tests {
             resolve_stdlib_dir(Some(root.join("missing-override")), None, &manifest_dir),
             manifest_dir.join("stdlib")
         );
+        let file_override = root.join("override-file");
+        std::fs::write(&file_override, b"").unwrap();
+        assert_eq!(
+            resolve_stdlib_dir(Some(file_override), Some(&exe_dir), &manifest_dir),
+            exe_dir.join("stdlib")
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

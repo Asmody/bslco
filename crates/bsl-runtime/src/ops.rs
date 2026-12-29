@@ -310,9 +310,11 @@ pub fn lower_name(name: &str) -> NormalizedName<'_> {
     if name.chars().all(|character| !character.is_uppercase()) {
         return NormalizedName::Borrowed(name);
     }
-    // Bounded per-thread cache of normalized name mappings (at most 1024
-    // entries, cleared on overflow). Purely an allocation-avoidance cache, not
-    // shared runtime state; each thread owns its instance.
+    // Bounded per-thread cache of normalized name mappings (at most
+    // LOWER_CACHE_LIMIT entries, cleared on overflow). Purely an
+    // allocation-avoidance cache, not shared runtime state; each thread owns
+    // its instance.
+    const LOWER_CACHE_LIMIT: usize = 1024;
     thread_local! {
         static LOWER_CACHE: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<str>>> =
             std::cell::RefCell::new(std::collections::HashMap::new());
@@ -324,7 +326,7 @@ pub fn lower_name(name: &str) -> NormalizedName<'_> {
     let lower: std::rc::Rc<str> = std::rc::Rc::from(name.to_lowercase().as_str());
     LOWER_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if cache.len() >= 1024 {
+        if cache.len() >= LOWER_CACHE_LIMIT {
             cache.clear();
         }
         cache.insert(name.to_string(), lower.clone());

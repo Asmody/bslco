@@ -90,9 +90,20 @@ fn catalog_function_aliases_do_not_collide() {
 
 #[test]
 fn vm_only_policy_is_single_source() {
+    let catalog_names: std::collections::BTreeSet<String> = FUNCTIONS
+        .iter()
+        .flat_map(|spec| spec_names(spec))
+        .map(|name| name.to_lowercase())
+        .collect();
     for name in VM_ONLY_GLOBALS {
         assert_eq!(*name, name.to_lowercase(), "VM-only name must be lowercase: {name}");
         assert!(is_vm_only_global(name));
+        let is_language_special = matches!(*name, "выполнить" | "рефлектор");
+        assert!(
+            catalog_names.contains(*name) || is_language_special,
+            "VM-only name '{name}' must be declared in bsl-stdlib or be a documented language special"
+        );
     }
     assert!(!is_vm_only_global("текущийсценарий"));
+    assert!(!is_vm_only_global("стрдлина"));
 }

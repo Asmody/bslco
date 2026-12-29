@@ -733,6 +733,8 @@ mod tests {
     use super::*;
 
     // Serializes tests that mutate process-global environment variables.
+    // Any future lib test reading these variables or discover_toolchain's
+    // cache must take this lock.
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     struct EnvVarGuard {
@@ -795,12 +797,14 @@ mod tests {
             system_libs: Vec::new(),
             target: AotTarget::host(),
         };
-        {
+        let previous_cache = {
             let mut cache = TOOLCHAIN_CACHE
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let previous = cache.clone();
             *cache = Some((ToolchainEnvKey::current(), fake));
-        }
+            previous
+        };
         let _guard = EnvVarGuard::set(
             "BSLCO_CLANG",
             "C:/definitely/missing/bslco-clang.exe",
@@ -810,7 +814,7 @@ mod tests {
             let mut cache = TOOLCHAIN_CACHE
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *cache = None;
+            *cache = previous_cache;
         }
         let error = result.expect_err("changed BSLCO_CLANG must bypass cached toolchain");
         assert!(

@@ -32,7 +32,9 @@ pub(crate) fn new_vm(
 ) -> Vm {
     let mut vm = Vm::new(program, runtime, standard_registry());
     vm.set_search_paths(vec![bsl_frontend::stdlib_path()]);
-    vm.set_start_script_path(start_script_path);
+    if let Some(path) = start_script_path {
+        vm.set_start_script_path(Some(path));
+    }
     vm
 }
 
@@ -49,5 +51,29 @@ mod tests {
         });
         assert_eq!(runtime.command_line_args(), args.as_slice());
         assert!(runtime.global_property("Консоль").is_ok());
+    }
+
+    #[test]
+    fn new_vm_without_explicit_start_path_preserves_program_metadata() {
+        let dir = std::env::temp_dir().join(format!(
+            "bslco_session_start_path_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("main.os");
+        std::fs::write(
+            &script,
+            "Процедура Тест() Экспорт\n    Сообщить(СтартовыйСценарий().Источник);\nКонецПроцедуры\n",
+        )
+        .unwrap();
+        let canonical = std::fs::canonicalize(&script).unwrap();
+        let program = crate::compile::compile_file(&script).expect("compile_file");
+        let runtime = new_runtime(&VmSessionConfig::default());
+        let mut vm = new_vm(program, runtime, None);
+        vm.call_export("main", "Тест", Vec::new())
+            .expect("call exported test");
+        assert_eq!(vm.runtime().output().trim_end(), canonical.to_string_lossy());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

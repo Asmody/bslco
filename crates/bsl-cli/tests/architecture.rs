@@ -17,18 +17,31 @@ fn read_repo_file(relative: &str) -> String {
 
 fn section_deps(crate_name: &str, section: &str) -> BTreeSet<String> {
     let manifest = read_repo_file(&format!("crates/{crate_name}/Cargo.toml"));
-    let target = format!("[{section}]");
     let mut in_section = false;
     let mut deps = BTreeSet::new();
     for line in manifest.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with('[') {
-            in_section = trimmed == target;
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            let header = &trimmed[1..trimmed.len() - 1];
+            // `[dependencies.foo]` subtables declare `foo` as a dependency.
+            if let Some(sub) = header.strip_prefix(&format!("{section}.")) {
+                let name = sub.trim().trim_matches('"');
+                if !name.is_empty() && !name.contains('.') {
+                    deps.insert(name.to_string());
+                }
+                in_section = false;
+                continue;
+            }
+            // Plain `[section]` and target-specific `[target.'...'.section]`.
+            in_section = header == section || header.ends_with(&format!(".{section}"));
             continue;
         }
         if in_section && !trimmed.is_empty() && !trimmed.starts_with('#') {
             if let Some((name, _)) = trimmed.split_once('=') {
-                deps.insert(name.trim().to_string());
+                let name = name.trim().trim_matches('"');
+                if !name.is_empty() {
+                    deps.insert(name.to_string());
+                }
             }
         }
     }

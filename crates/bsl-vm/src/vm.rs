@@ -170,6 +170,9 @@ pub struct Vm {
 }
 
 impl Vm {
+    /// Creates a VM for a compiled program with the context registry required
+    /// for dynamic compilation (`ПодключитьСценарий`, `ЗагрузитьСценарий*`,
+    /// `Вычислить`) and global-name resolution.
     pub fn new(program: VmProgram, runtime: Runtime, registry: ContextRegistry) -> Vm {
         let global_lower_names = registry
             .global_functions()

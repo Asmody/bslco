@@ -34,7 +34,12 @@ pub(crate) fn compile_file_unit(
 }
 
 fn format_compile_error(error: CompileError) -> String {
-    format!("Ошибка компиляции: {error}")
+    match error {
+        CompileError::Io(error) => format!("Ошибка компиляции: {error}"),
+        CompileError::Diagnostics { .. } => format!("Ошибка компиляции: {error}"),
+        CompileError::Bytecode(message) => format!("Ошибка компиляции: {message}"),
+        CompileError::Build(message) => format!("Ошибка компиляции: {message}"),
+    }
 }
 
 /// Compiles a BSL source string into one module for

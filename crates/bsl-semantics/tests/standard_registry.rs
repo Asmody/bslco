@@ -23,4 +23,7 @@ fn standard_registry_is_built_from_bsl_stdlib_catalog() {
     assert_eq!(min.params.len(), 1);
     assert!(min.params[0].by_value);
     assert!(min.params[0].variadic);
+
+    assert!(registry.find_global_function("IsFile").is_some());
+    assert!(registry.find_global_function("IsDir").is_some());
 }
