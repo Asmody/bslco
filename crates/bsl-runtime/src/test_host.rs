@@ -161,6 +161,28 @@ impl HostObject for UnitTestHost {
                     ));
                 }
             }
+            "проверитьравенствострокбезучетарегистра" => {
+                let expected = require_arg(name, args, 0)?;
+                let actual = require_arg(name, args, 1)?;
+                let expected_text = decode_string_value(heap, expected)?;
+                let actual_text = decode_string_value(heap, actual)?;
+                let equal = expected_text.to_lowercase() == actual_text.to_lowercase();
+                self.bump_checks();
+                if !equal {
+                    let comment = match args.get(2).copied() {
+                        Some(value) => value_to_string(heap, value).unwrap_or_default(),
+                        None => String::new(),
+                    };
+                    let label = if comment.is_empty() {
+                        "Проверка равенства строк без учета регистра".to_string()
+                    } else {
+                        comment
+                    };
+                    self.push_failure(format!(
+                        "{label}: ожидалось '{expected_text}', получено '{actual_text}'"
+                    ));
+                }
+            }
             "проверитьвхождение" => {
                 let value = require_arg(name, args, 0)?;
                 let needle = require_arg(name, args, 1)?;

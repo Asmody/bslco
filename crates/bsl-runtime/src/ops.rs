@@ -551,7 +551,9 @@ pub(crate) fn type_name_static(heap: &Heap, value: Value) -> Option<&'static str
                 Ok(HeapObject::StringQualifiers(_)) => Some("КвалификаторыСтроки"),
                 Ok(HeapObject::DateQualifiers(_)) => Some("КвалификаторыДаты"),
                 Ok(HeapObject::BinaryQualifiers(_)) => Some("КвалификаторыДвоичныхДанных"),
-                Ok(HeapObject::XmlWriter) => Some("ЗаписьXML"),
+                Ok(HeapObject::XmlWriter(_)) => Some("ЗаписьXML"),
+                Ok(HeapObject::XmlReader(_)) => Some("ЧтениеXML"),
+                Ok(HeapObject::XmlContext { .. }) => Some("КонтекстПространствИменXML"),
                 Ok(HeapObject::ValueTable(_)) => Some("ТаблицаЗначений"),
                 Ok(HeapObject::TableColumns(_)) => Some("КолонкиТаблицыЗначений"),
                 Ok(HeapObject::TableColumn(_)) => Some("КолонкаТаблицыЗначений"),
@@ -686,7 +688,9 @@ fn value_to_string_at(
                 HeapObject::BinaryQualifiers(_) => {
                     Ok("КвалификаторыДвоичныхДанных".to_string())
                 }
-                HeapObject::XmlWriter => Ok("ЗаписьXML".to_string()),
+                HeapObject::XmlWriter(_) => Ok("ЗаписьXML".to_string()),
+                HeapObject::XmlReader(_) => Ok("ЧтениеXML".to_string()),
+                HeapObject::XmlContext { .. } => Ok("КонтекстПространствИменXML".to_string()),
                 HeapObject::ValueTable(_) => Ok("ТаблицаЗначений".to_string()),
                 HeapObject::TableColumns(_) => Ok("КолонкиТаблицыЗначений".to_string()),
                 HeapObject::TableColumn(_) => Ok("КолонкаТаблицыЗначений".to_string()),

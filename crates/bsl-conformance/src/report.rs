@@ -125,7 +125,14 @@ pub fn run_script_file(path: &Path) -> Result<ScriptRun, RunError> {
 }
 
 pub fn run_test_file(path: &Path) -> Result<TestReport, RunError> {
-    run_test_file_inner(path, false)
+    run_test_file_inner(path, false, None)
+}
+
+/// Runs a test file with the process current directory set to `cwd` for the
+/// duration of the run. Useful for external suites whose fixture paths are
+/// relative to the suite root rather than the test file directory.
+pub fn run_test_file_from(path: &Path, cwd: &Path) -> Result<TestReport, RunError> {
+    run_test_file_inner(path, false, Some(cwd))
 }
 
 /// Runs a test file with GC stress enabled on every VM safepoint.
@@ -133,7 +140,11 @@ pub fn run_test_file(path: &Path) -> Result<TestReport, RunError> {
 /// Used by conformance tests to verify that host objects root the values they
 /// retain.
 pub fn run_test_file_with_gc_stress(path: &Path) -> Result<TestReport, RunError> {
-    run_test_file_inner(path, true)
+    run_test_file_inner(path, true, None)
+}
+
+pub fn run_test_file_with_gc_stress_from(path: &Path, cwd: &Path) -> Result<TestReport, RunError> {
+    run_test_file_inner(path, true, Some(cwd))
 }
 
 static RUN_TEST_CWD_LOCK: Mutex<()> = Mutex::new(());
@@ -150,7 +161,7 @@ impl Drop for CurrentDirRestore {
     }
 }
 
-fn run_test_file_inner(path: &Path, gc_stress: bool) -> Result<TestReport, RunError> {
+fn run_test_file_inner(path: &Path, gc_stress: bool, cwd: Option<&Path>) -> Result<TestReport, RunError> {
     let _cwd_guard_lock = RUN_TEST_CWD_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -164,11 +175,14 @@ fn run_test_file_inner(path: &Path, gc_stress: bool) -> Result<TestReport, RunEr
     let _cwd_restore = CurrentDirRestore {
         previous: previous_dir,
     };
-    if let Some(parent) = canonical_path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        std::env::set_current_dir(parent).map_err(|error| {
+    let working_dir = cwd.map(|dir| dir.to_path_buf()).or_else(|| {
+        canonical_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(|parent| parent.to_path_buf())
+    });
+    if let Some(parent) = working_dir {
+        std::env::set_current_dir(&parent).map_err(|error| {
             RunError::Vm(VmError::Internal(format!(
                 "Ошибка установки текущего каталога '{}': {error}",
                 parent.display()

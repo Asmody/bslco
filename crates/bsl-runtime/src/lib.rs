@@ -29,6 +29,7 @@ pub mod text_document;
 pub mod tree;
 pub mod value;
 pub mod xml;
+pub mod xml_stream;
 
 pub use aot::{
     bsl_rt_internal_error, bsl_rt_output_capture, AotFrame, AotRuntime, ModuleState,

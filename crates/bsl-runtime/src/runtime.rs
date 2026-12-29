@@ -411,6 +411,34 @@ impl Runtime {
             &["ISO", "JavaScript", "Microsoft"],
         );
         self.set_named_global("ФорматДатыJSON", date_format);
+        let xml_node_type = self.alloc_enum_type(
+            "ТипУзлаXML",
+            &[
+                "Атрибут",
+                "Комментарий",
+                "ИнструкцияОбработки",
+                "НачалоЭлемента",
+                "КонецЭлемента",
+                "Текст",
+                "СекцияCDATA",
+                "СсылкаНаСущность",
+                "ОбъявлениеXML",
+                "ОпределениеТипаДокумента",
+                "ПробельныеСимволы",
+                "Ничего",
+            ],
+        );
+        self.set_named_global("ТипУзлаXML", xml_node_type);
+        let xml_whitespace = self.alloc_enum_type(
+            "ПробельныеСимволыXML",
+            &["ПоУмолчанию", "Сохранять"],
+        );
+        self.set_named_global("ПробельныеСимволыXML", xml_whitespace);
+        let xml_validation = self.alloc_enum_type(
+            "ТипПроверкиXML",
+            &["НетПроверки", "СхемаXML"],
+        );
+        self.set_named_global("ТипПроверкиXML", xml_validation);
         let file_open_mode = self.alloc_enum_type(
             "РежимОткрытияФайла",
             &["Открыть", "Создать", "ОткрытьИлиСоздать", "Обрезать"],
@@ -590,6 +618,48 @@ impl Runtime {
                     crate::json::write_params_get_property(self, object_id, name)?
                 {
                     Ok(value)
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::XmlWriter => {
+                if let Some(value) =
+                    crate::xml_stream::writer_get_property(self, object_id, name)?
+                {
+                    Ok(value)
+                } else if crate::xml_stream::is_writer_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::XmlReader => {
+                if let Some(value) =
+                    crate::xml_stream::reader_get_property(self, object_id, name)?
+                {
+                    Ok(value)
+                } else if crate::xml_stream::is_reader_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::XmlContext { owner, reader } => {
+                if let Some(value) = crate::xml_stream::context_get_property(
+                    self, owner, reader, name,
+                )? {
+                    Ok(value)
+                } else if matches!(
+                    crate::ops::lower_name(name).as_str(),
+                    "соответствияпространствимен"
+                        | "namespacemappings"
+                        | "uriпространствимен"
+                        | "uriпространстваимен"
+                        | "namespaceuris"
+                        | "найтиuriпространстваимен"
+                        | "lookupnamespace"
+                ) {
+                    Ok(self.make_bound_method(object, name))
                 } else {
                     Err(RuntimeError::UnknownMember(name.to_string()))
                 }
@@ -971,6 +1041,9 @@ impl Runtime {
             ObjectKind::Structure => {
                 collections::structure_set_field(&mut self.heap, object_id, name, value)
             }
+            ObjectKind::XmlReader => {
+                crate::xml_stream::set_reader_property(self, object_id, name, value)
+            }
             ObjectKind::FixedStructure => Err(collections::read_only_error()),
             ObjectKind::ValueList => {
                 collections::value_list_member_set(self, object_id, name, value)
@@ -1057,6 +1130,8 @@ impl Runtime {
             | ObjectKind::JsonReader
             | ObjectKind::JsonWriter
             | ObjectKind::JsonWriteParams
+            | ObjectKind::XmlWriter
+            | ObjectKind::XmlContext { .. }
             | ObjectKind::Other => Err(RuntimeError::TypeMismatch {
                 expected: "Структура",
                 actual: ops::type_name(&self.heap, object),
@@ -1176,6 +1251,9 @@ impl Runtime {
                     | ObjectKind::JsonReader
                     | ObjectKind::JsonWriter
                     | ObjectKind::JsonWriteParams
+                    | ObjectKind::XmlWriter
+                    | ObjectKind::XmlReader
+                    | ObjectKind::XmlContext { .. }
                     | ObjectKind::ErrorInfo
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
@@ -1293,6 +1371,9 @@ impl Runtime {
                     | ObjectKind::JsonReader
                     | ObjectKind::JsonWriter
                     | ObjectKind::JsonWriteParams
+                    | ObjectKind::XmlWriter
+                    | ObjectKind::XmlReader
+                    | ObjectKind::XmlContext { .. }
                     | ObjectKind::ErrorInfo
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
@@ -1347,6 +1428,15 @@ impl Runtime {
                 crate::json::call_writer_method(self, object_id, name, args)
             }
             ObjectKind::JsonWriteParams => Err(RuntimeError::UnknownMethod(name.to_string())),
+            ObjectKind::XmlWriter => {
+                crate::xml_stream::call_writer_method(self, object_id, name, args)
+            }
+            ObjectKind::XmlReader => {
+                crate::xml_stream::call_reader_method(self, object_id, name, args)
+            }
+            ObjectKind::XmlContext { owner, reader } => {
+                crate::xml_stream::call_context_method(self, owner, reader, name, args)
+            }
             ObjectKind::TypeDescription => {
                 collections::call_type_description_method(self, object_id, name, args)
             }
@@ -3039,9 +3129,13 @@ impl Runtime {
             "квалификаторыдвоичныхданных" | "binaryqualifiers" => {
                 collections::new_binary_qualifiers(self, &args)
             }
-            "записьxml" | "xmlwriter" => {
-                let id = self.heap.alloc(HeapObject::XmlWriter);
-                Ok(Value::obj(id))
+            "записьxml" | "xmlwriter" => crate::xml_stream::new_xml_writer(self, &args),
+            "чтениеxml" | "xmlreader" => crate::xml_stream::new_xml_reader(self, &args),
+            "параметрычтенияxml" | "xmlreaderparams" => {
+                crate::xml_stream::new_read_params(self, &args)
+            }
+            "параметрызаписиxml" | "xmlwriterparams" => {
+                crate::xml_stream::new_write_params(self, &args)
             }
             "рефлектор" | "reflector" => {
                 let id = self.heap.alloc(HeapObject::Reflector);
@@ -3499,7 +3593,9 @@ impl Runtime {
                     | HeapObject::TreeColumns(_)
                     | HeapObject::TreeColumn(_)
                     | HeapObject::TreeRow(_)
-                    | HeapObject::XmlWriter
+                    | HeapObject::XmlWriter(_)
+                    | HeapObject::XmlReader(_)
+                    | HeapObject::XmlContext { .. }
                     | HeapObject::EnumValue { .. }
                     | HeapObject::Reflector
                     | HeapObject::TextWriter(_)
@@ -4331,6 +4427,9 @@ enum ObjectKind {
     JsonReader,
     JsonWriter,
     JsonWriteParams,
+    XmlWriter,
+    XmlReader,
+    XmlContext { owner: ObjId, reader: bool },
     ValueList,
     ValueListItem,
     ValueTable,
@@ -4391,6 +4490,12 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::JsonReader(_) => ObjectKind::JsonReader,
         HeapObject::JsonWriter(_) => ObjectKind::JsonWriter,
         HeapObject::JsonWriteParams(_) => ObjectKind::JsonWriteParams,
+        HeapObject::XmlWriter(_) => ObjectKind::XmlWriter,
+        HeapObject::XmlReader(_) => ObjectKind::XmlReader,
+        HeapObject::XmlContext { owner, reader } => ObjectKind::XmlContext {
+            owner: *owner,
+            reader: *reader,
+        },
         HeapObject::ValueList(_) => ObjectKind::ValueList,
         HeapObject::ValueListItem(_) => ObjectKind::ValueListItem,
         HeapObject::ValueTable(_) => ObjectKind::ValueTable,
@@ -4447,7 +4552,6 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         | HeapObject::Type { .. }
         | HeapObject::Script { .. }
         | HeapObject::Uuid { .. }
-        | HeapObject::XmlWriter
         | HeapObject::ScriptInstance { .. } => ObjectKind::Other,
     })
 }

@@ -682,7 +682,9 @@ pub enum HeapObject {
     TreeColumn(Box<TableColumnState>),
     TreeRow(Box<TreeRowState>),
     TreeRows(TreeRowsState),
-    XmlWriter,
+    XmlWriter(Box<crate::xml_stream::XmlWriterState>),
+    XmlReader(Box<crate::xml_stream::XmlReaderState>),
+    XmlContext { owner: ObjId, reader: bool },
     EnumType { name: String, values: Vec<String> },
     EnumValue { enum_name: String, value_name: String },
     Reflector,
@@ -1060,6 +1062,7 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
             push_value(state.value);
         }
         HeapObject::JsonWriter(_) | HeapObject::JsonWriteParams(_) => {}
+        HeapObject::XmlWriter(_) | HeapObject::XmlReader(_) | HeapObject::XmlContext { .. } => {}
         HeapObject::Decimal(_)
         | HeapObject::String(_)
         | HeapObject::Callable(_)
@@ -1072,7 +1075,6 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::StringQualifiers(_)
         | HeapObject::DateQualifiers(_)
         | HeapObject::BinaryQualifiers(_)
-        | HeapObject::XmlWriter
         | HeapObject::EnumType { .. }
         | HeapObject::EnumValue { .. }
         | HeapObject::Reflector
