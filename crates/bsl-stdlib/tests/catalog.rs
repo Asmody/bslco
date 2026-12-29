@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bsl_stdlib::{
     is_vm_only_global, FUNCTIONS, GLOBAL_PROPERTIES, TYPES, VM_ONLY_GLOBALS,
@@ -25,6 +25,24 @@ fn catalog_primary_names_are_unique_inside_each_namespace() {
             "duplicate property {}",
             spec.name
         );
+    }
+}
+
+#[test]
+fn catalog_function_names_and_aliases_do_not_collide() {
+    let mut owners: BTreeMap<String, &str> = BTreeMap::new();
+    for spec in FUNCTIONS {
+        let mut own = BTreeSet::new();
+        let names = std::iter::once(spec.name).chain(spec.aliases.iter().copied());
+        for name in names {
+            let lower = name.to_lowercase();
+            if !own.insert(lower.clone()) {
+                continue; // case variants within one entry (HTTP/Http) are allowed
+            }
+            if let Some(previous) = owners.insert(lower, spec.name) {
+                panic!("name '{name}' is declared by both '{previous}' and '{}'", spec.name);
+            }
+        }
     }
 }
 

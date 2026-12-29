@@ -446,8 +446,8 @@ pub const FUNCTIONS: &[FunctionSpec] = &[
         optional: 0,
         variadic: false,
     },
-    FunctionSpec { name: "ЭтоФайл", aliases: &[], required: 1, optional: 0, variadic: false },
-    FunctionSpec { name: "ЭтоКаталог", aliases: &[], required: 1, optional: 0, variadic: false },
+    FunctionSpec { name: "ЭтоФайл", aliases: &["IsFile"], required: 1, optional: 0, variadic: false },
+    FunctionSpec { name: "ЭтоКаталог", aliases: &["IsDir"], required: 1, optional: 0, variadic: false },
     FunctionSpec { name: "ПустаяСтрока", aliases: &[], required: 1, optional: 0, variadic: false },
     FunctionSpec {
         name: "ПолучитьИмяВременногоФайла",
