@@ -6,11 +6,11 @@ use std::rc::Rc;
 use std::sync::Mutex;
 
 use bsl_runtime::test_host::{cleanup_temp_files, extract_test_names};
-use bsl_runtime::Runtime;
-use bsl_vm::{TraceFrame, Vm, VmError};
+use bsl_vm::{TraceFrame, VmError};
 
 use crate::compile::{compile_file, CompileError};
 use crate::harness::{AssertRootHost, UnitTestHost, UnitTestState};
+use crate::session::{new_runtime, new_vm, VmSessionConfig};
 
 /// A single assertion failure or uncaught BSL exception.
 ///
@@ -112,12 +112,11 @@ pub fn run_script_file_with_args(path: &Path, args: &[String]) -> Result<ScriptR
     }
 
     let program = compile_file(&canonical_path).map_err(RunError::Compile)?;
-    let mut runtime = Runtime::new();
-    runtime.install_standard_globals();
-    runtime.set_command_line_args(args.to_vec());
-    let mut vm = Vm::new(program, runtime, crate::registry::standard_registry());
-    vm.set_search_paths(vec![bsl_frontend::stdlib_path()]);
-    vm.set_start_script_path(Some(canonical_path.clone()));
+    let runtime = new_runtime(&VmSessionConfig {
+        command_line_args: args,
+        ..VmSessionConfig::default()
+    });
+    let mut vm = new_vm(program, runtime, Some(canonical_path.clone()));
 
     let result = vm.run_module_body();
     let output = vm.runtime().output().to_string();
@@ -207,15 +206,12 @@ fn run_test_file_inner(path: &Path, gc_stress: bool, cwd: Option<&Path>) -> Resu
         .map(|runner| fs::canonicalize(&runner).unwrap_or(runner))
         .unwrap_or_else(|| canonical_path.clone());
 
-    let mut runtime = Runtime::new();
-    if gc_stress {
-        runtime.heap.set_gc_stress(true);
-    }
-    runtime.install_standard_globals();
-    runtime.set_test_mode(true);
-    runtime.set_start_script_path_string(Some(
-        start_script_path.to_string_lossy().into_owned(),
-    ));
+    let mut runtime = new_runtime(&VmSessionConfig {
+        gc_stress,
+        test_mode: true,
+        start_script_path_string: Some(start_script_path.to_string_lossy().into_owned()),
+        ..VmSessionConfig::default()
+    });
     let state = Rc::new(RefCell::new(UnitTestState::with_code_checker(Rc::new(
         check_code_error,
     ))));
@@ -224,9 +220,7 @@ fn run_test_file_inner(path: &Path, gc_stress: bool, cwd: Option<&Path>) -> Resu
     }));
     let assert_value = runtime.add_host(Box::new(AssertRootHost::new(state.clone())));
     runtime.set_named_global("Ожидаем", assert_value);
-    let mut vm = Vm::new(program, runtime, crate::registry::standard_registry());
-    vm.set_search_paths(vec![bsl_frontend::stdlib_path()]);
-    vm.set_start_script_path(Some(start_script_path));
+    let mut vm = new_vm(program, runtime, Some(start_script_path));
 
     let names_value = vm
         .call_export(&module_name, "ПолучитьСписокТестов", vec![host_value])
@@ -390,10 +384,8 @@ fn check_code_error(code: &str, expected: &str) -> Result<(), String> {
             }
         }
         Ok(program) => {
-            let mut runtime = Runtime::new();
-            runtime.install_standard_globals();
-            let mut vm = Vm::new(program, runtime, crate::registry::standard_registry());
-            vm.set_search_paths(vec![bsl_frontend::stdlib_path()]);
+            let runtime = new_runtime(&VmSessionConfig::default());
+            let mut vm = new_vm(program, runtime, None);
             match vm.run_module_body() {
                 Ok(_) => Err(format!(
                     "Ожидалась ошибка с текстом '{expected}', но исходный код выполнен без ошибок"

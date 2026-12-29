@@ -2,6 +2,7 @@ pub mod compile;
 pub mod harness;
 pub mod registry;
 pub mod report;
+mod session;
 
 pub use compile::{
     compile_file, compile_file_air, compile_file_air_with_paths, compile_file_air_with_sources,
