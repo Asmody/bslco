@@ -15,6 +15,8 @@ pub mod hashing;
 pub mod heap;
 pub mod http;
 pub mod json;
+pub mod drive_info;
+pub mod system_info;
 pub mod process;
 pub mod console;
 pub mod json_state;

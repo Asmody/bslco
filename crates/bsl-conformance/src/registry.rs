@@ -45,6 +45,7 @@ fn build_standard_registry() -> ContextRegistry {
         ("Консоль", &["Console"][..]),
         ("НажатиеКлавиши", &["KeyPress"][..]),
         ("ЦветКонсоли", &["ConsoleColor"][..]),
+        ("ИнформацияОДиске", &["DriveInfo"][..]),
         ("ПараметрыЧтенияXML", &[][..]),
         ("КонтекстПространствИменXML", &[][..]),
         ("ПараметрыЗаписиXML", &[][..]),
@@ -128,6 +129,8 @@ fn build_standard_registry() -> ContextRegistry {
         "ТипПроверкиXML",
         "РасположениеПеременнойСреды",
         "ЦветКонсоли",
+        "ТипПлатформы",
+        "СпециальнаяПапка",
     ] {
         registry.register_global_property(name, &[]);
     }

@@ -718,6 +718,8 @@ pub enum HeapObject {
     ProcessStream(Box<crate::process::ProcessStreamState>),
     Console,
     ConsoleStream(crate::process::ConsoleStreamState),
+    SystemInfo,
+    DriveInfo(crate::drive_info::DriveInfoState),
     RegexPattern(Box<RegexPatternState>),
     RegexMatchCollection(RegexMatchCollectionState),
     RegexMatch(Box<RegexMatchState>),
@@ -1114,6 +1116,8 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::ProcessStream(_)
         | HeapObject::Console
         | HeapObject::ConsoleStream(_)
+        | HeapObject::SystemInfo
+        | HeapObject::DriveInfo(_)
         | HeapObject::RegexPattern(_)
         | HeapObject::RegexMatchCollection(_)
         | HeapObject::RegexMatch(_)

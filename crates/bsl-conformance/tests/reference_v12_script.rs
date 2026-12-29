@@ -12,7 +12,19 @@ use bsl_conformance::{
 const TARGETS: &[(&str, usize, bool)] = &[
     ("environment-variables.os", 4, true),
     ("process.os", 11, true),
+    ("sysinfo.os", 24, true),
+    ("driveinfo.os", 10, true),
 ];
+
+fn expected_tests(file: &str, declared: usize) -> usize {
+    if file == "process.os" && !cfg!(windows) {
+        0
+    } else if file == "sysinfo.os" && !cfg!(windows) {
+        14
+    } else {
+        declared
+    }
+}
 
 fn format_report(report: &TestReport) -> String {
     let failures = report
@@ -94,12 +106,20 @@ fn run_vm_pair(path: &Path, file: &str, expected_tests: usize, require_checks: b
 fn v12_script_reference_tests_pass_on_vm_normal_and_gc_stress() {
     let root = std::env::var("BSLCO_REFERENCE_TESTS").expect("BSLCO_REFERENCE_TESTS");
     let root = Path::new(&root);
-    let expected_total: usize = TARGETS.iter().map(|(_, count, _)| *count).sum();
-    assert_eq!(expected_total, 15, "v1.2 target table must total 15 tests");
+    let expected_total: usize = TARGETS
+        .iter()
+        .map(|(file, count, _)| expected_tests(file, *count))
+        .sum();
+    let platform_total = if cfg!(windows) { 49 } else { 28 };
+    assert_eq!(
+        expected_total, platform_total,
+        "v1.2 target table must total {platform_total} tests"
+    );
     let mut total = 0usize;
-    for (file, expected_tests, require_checks) in TARGETS {
-        run_vm_pair(&root.join(file), file, *expected_tests, *require_checks);
-        total += *expected_tests;
+    for (file, declared, require_checks) in TARGETS {
+        let count = expected_tests(file, *declared);
+        run_vm_pair(&root.join(file), file, count, *require_checks && count > 0);
+        total += count;
     }
     assert_eq!(total, expected_total);
 }

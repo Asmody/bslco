@@ -487,7 +487,7 @@ impl HostObject for AssertionHost {
         args: &[Value],
     ) -> Result<Value, RuntimeError> {
         match crate::ops::lower_name(name).as_str() {
-            "не_" => {
+            "не_" | "этоне" => {
                 self.spawned = Some(Box::new(AssertionHost {
                     state: self.state.clone(),
                     value: self.value,

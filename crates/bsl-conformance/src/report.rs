@@ -214,6 +214,9 @@ fn run_test_file_inner(path: &Path, gc_stress: bool, cwd: Option<&Path>) -> Resu
     }
     runtime.install_standard_globals();
     runtime.set_test_mode(true);
+    runtime.set_start_script_path_string(Some(
+        start_script_path.to_string_lossy().into_owned(),
+    ));
     let state = Rc::new(RefCell::new(UnitTestState::with_code_checker(Rc::new(
         check_code_error,
     ))));

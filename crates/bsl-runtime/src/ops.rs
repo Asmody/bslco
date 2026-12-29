@@ -231,6 +231,9 @@ pub(crate) fn canonical_type_name_ref(name: &str) -> std::borrow::Cow<'_, str> {
         "process" | "процесс" => Some("Процесс"),
         "поток" | "stream" => Some("Поток"),
         "консоль" | "console" => Some("Консоль"),
+        "driveinfo" | "информацияодиске" => Some("ИнформацияОДиске"),
+        "типплатформы" | "platformtype" => Some("ТипПлатформы"),
+        "специальнаяпапка" | "specialfolder" => Some("СпециальнаяПапка"),
         "xmlreader" | "чтениеxml" => Some("ЧтениеXML"),
         "action" | "действие" => Some("Действие"),
         "генераторслучайныхчисел" | "randomnumbergenerator"
@@ -565,6 +568,8 @@ pub(crate) fn type_name_static(heap: &Heap, value: Value) -> Option<&'static str
                 Ok(HeapObject::ProcessStream(_)) => Some("Поток"),
                 Ok(HeapObject::Console) => Some("Консоль"),
                 Ok(HeapObject::ConsoleStream(_)) => Some("Поток"),
+                Ok(HeapObject::SystemInfo) => Some("СистемнаяИнформация"),
+                Ok(HeapObject::DriveInfo(_)) => Some("ИнформацияОДиске"),
                 Ok(HeapObject::Action(_)) => Some("Действие"),
                 Ok(HeapObject::RandomGenerator(_)) => Some("ГенераторСлучайныхЧисел"),
                 Ok(HeapObject::ValueTable(_)) => Some("ТаблицаЗначений"),
@@ -708,6 +713,8 @@ fn value_to_string_at(
                 HeapObject::ProcessStream(_) => Ok("Поток".to_string()),
                 HeapObject::Console => Ok("Консоль".to_string()),
                 HeapObject::ConsoleStream(_) => Ok("Поток".to_string()),
+                HeapObject::SystemInfo => Ok("СистемнаяИнформация".to_string()),
+                HeapObject::DriveInfo(_) => Ok("ИнформацияОДиске".to_string()),
                 HeapObject::Action(_) => Ok("Действие".to_string()),
                 HeapObject::RandomGenerator(_) => {
                     Ok("ГенераторСлучайныхЧисел".to_string())

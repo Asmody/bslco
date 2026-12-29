@@ -59,6 +59,7 @@ pub struct Runtime {
     pub(crate) file_locks: filesystem::FileLocks,
     pub(crate) console_input_encoding: crate::heap::TextEncoding,
     pub(crate) console_output_encoding: crate::heap::TextEncoding,
+    pub(crate) start_script_path: Option<String>,
     /// Interned `Type` objects keyed by canonical name; cached handles are GC
     /// roots returned by [`Runtime::type_cache_roots`].
     type_cache: HashMap<String, ObjId>,
@@ -84,6 +85,7 @@ impl Runtime {
             file_locks: filesystem::FileLocks::default(),
             console_input_encoding: crate::heap::TextEncoding::Utf8NoBom,
             console_output_encoding: crate::heap::TextEncoding::Utf8NoBom,
+            start_script_path: None,
             type_cache: HashMap::new(),
             output: String::new(),
             command_line_args: Vec::new(),
@@ -110,6 +112,10 @@ impl Runtime {
 
     pub fn set_test_mode(&mut self, enabled: bool) {
         self.test_mode = enabled;
+    }
+
+    pub fn set_start_script_path_string(&mut self, path: Option<String>) {
+        self.start_script_path = path;
     }
 
     pub fn exit_code(&self) -> Option<i32> {
@@ -572,6 +578,30 @@ impl Runtime {
             ],
         );
         self.set_named_global("ЦветКонсоли", console_colors);
+        let platform_types = self.alloc_enum_type(
+            "ТипПлатформы",
+            &["Windows_x86", "Windows_x86_64", "Linux_x86", "Linux_x86_64"],
+        );
+        self.set_named_global("ТипПлатформы", platform_types);
+        let special_folders = self.alloc_enum_type(
+            "СпециальнаяПапка",
+            &[
+                "МоиДокументы",
+                "ДанныеПриложений",
+                "ЛокальныйКаталогДанныхПриложений",
+                "РабочийСтол",
+                "КаталогРабочийСтол",
+                "МояМузыка",
+                "МоиРисунки",
+                "Шаблоны",
+                "МоиВидеозаписи",
+                "ОбщиеШаблоны",
+                "ПрофильПользователя",
+                "ОбщийКаталогДанныхПриложений",
+                "ОбщийКаталогДанныхПриложения",
+            ],
+        );
+        self.set_named_global("СпециальнаяПапка", special_folders);
         let console_id = self.heap.alloc(HeapObject::Console);
         self.set_named_global("Консоль", Value::obj(console_id));
         self.set_named_global("Console", Value::obj(console_id));
@@ -940,6 +970,26 @@ impl Runtime {
                     Err(RuntimeError::UnknownMember(name.to_string()))
                 }
             }
+            ObjectKind::SystemInfo => {
+                if let Some(value) =
+                    crate::system_info::system_info_get_property(self, name)?
+                {
+                    Ok(value)
+                } else if crate::system_info::is_system_info_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::DriveInfo => {
+                if let Some(value) =
+                    crate::drive_info::drive_info_get_property(self, object_id, name)?
+                {
+                    Ok(value)
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
             ObjectKind::KeyValue => {
                 if let Some(id) = object.as_obj() {
                     if let Ok(HeapObject::KeyValue(state)) = self.heap.get(id) {
@@ -1200,6 +1250,9 @@ impl Runtime {
             ObjectKind::Console => {
                 crate::console::console_set_property(self, name, value)
             }
+            ObjectKind::SystemInfo | ObjectKind::DriveInfo => {
+                Err(RuntimeError::UnknownMember(name.to_string()))
+            }
             ObjectKind::FixedStructure => Err(collections::read_only_error()),
             ObjectKind::ValueList => {
                 collections::value_list_member_set(self, object_id, name, value)
@@ -1418,6 +1471,8 @@ impl Runtime {
                     | ObjectKind::ProcessStream
                     | ObjectKind::Console
                     | ObjectKind::ConsoleStream
+                    | ObjectKind::SystemInfo
+                    | ObjectKind::DriveInfo
                     | ObjectKind::ErrorInfo
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
@@ -1544,6 +1599,8 @@ impl Runtime {
                     | ObjectKind::ProcessStream
                     | ObjectKind::Console
                     | ObjectKind::ConsoleStream
+                    | ObjectKind::SystemInfo
+                    | ObjectKind::DriveInfo
                     | ObjectKind::ErrorInfo
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
@@ -1733,6 +1790,12 @@ impl Runtime {
                 crate::process::call_stream_method(self, object_id, name, args)
             }
             ObjectKind::Console => crate::console::call_console_method(self, name, args),
+            ObjectKind::SystemInfo => {
+                crate::system_info::call_system_info_method(self, name, args)
+            }
+            ObjectKind::DriveInfo => {
+                Err(RuntimeError::UnknownMethod(name.to_string()))
+            }
             ObjectKind::KeyValue
             | ObjectKind::NumberQualifiers
             | ObjectKind::StringQualifiers
@@ -3281,29 +3344,6 @@ impl Runtime {
         Ok(Value::obj(id))
     }
 
-    fn new_system_info_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
-        if !args.is_empty() {
-            return Err(RuntimeError::Bsl(
-                "Слишком много фактических параметров для конструктора СистемнаяИнформация"
-                    .to_string(),
-            ));
-        }
-        let os_name = match std::env::consts::OS {
-            "windows" => "Windows",
-            "linux" => "Linux",
-            other => other,
-        };
-        let os_version = self.alloc_string(os_name);
-        let version = self.alloc_string("2.0.0");
-        let disks = self.alloc_array(Vec::new());
-        let id = self.heap.alloc(HeapObject::Structure(vec![
-            ("Версия".to_string(), version),
-            ("ВерсияОС".to_string(), os_version),
-            ("ИменаЛогическихДисков".to_string(), disks),
-        ]));
-        Ok(Value::obj(id))
-    }
-
     pub fn make_ref_cell(&mut self, value: Value) -> ObjId {
         self.heap.alloc(HeapObject::Ref(RefTarget::Cell(value)))
     }
@@ -3466,7 +3506,12 @@ impl Runtime {
             "таблицазначений" | "valuetable" => Ok(table::new_value_table(self)),
             "деревозначений" | "valuetree" => Ok(tree::new_value_tree(self)),
             "файл" | "file" => self.new_file_object(&args),
-            "системнаяинформация" | "systeminfo" => self.new_system_info_object(&args),
+            "системнаяинформация" | "systeminfo" => {
+                crate::system_info::new_system_info_object(self, &args)
+            }
+            "информацияодиске" | "driveinfo" => {
+                crate::drive_info::new_drive_info_object(self, &args)
+            }
             "информацияобошибке" | "errorinfo" => self.new_error_info_object(&args),
             "регулярноевыражение" | "regex" => crate::regex::new_pattern_object(self, &args),
             "httpсоединение" | "httpconnection" => {
@@ -4041,6 +4086,8 @@ impl Runtime {
                     | HeapObject::ProcessStream(_)
                     | HeapObject::Console
                     | HeapObject::ConsoleStream(_)
+                    | HeapObject::SystemInfo
+                    | HeapObject::DriveInfo(_)
                     | HeapObject::JsonReader(_)
                     | HeapObject::JsonWriter(_)
                     | HeapObject::JsonWriteParams(_)
@@ -4930,6 +4977,8 @@ enum ObjectKind {
     ProcessStream,
     Console,
     ConsoleStream,
+    SystemInfo,
+    DriveInfo,
     BinaryData,
     BinaryBuffer,
     DataWriter,
@@ -5002,6 +5051,8 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::ProcessStream(_) => ObjectKind::ProcessStream,
         HeapObject::Console => ObjectKind::Console,
         HeapObject::ConsoleStream(_) => ObjectKind::ConsoleStream,
+        HeapObject::SystemInfo => ObjectKind::SystemInfo,
+        HeapObject::DriveInfo(_) => ObjectKind::DriveInfo,
         HeapObject::BinaryData(_) => ObjectKind::BinaryData,
         HeapObject::BinaryBuffer(_) => ObjectKind::BinaryBuffer,
         HeapObject::DataWriter(_) => ObjectKind::DataWriter,
