@@ -28,29 +28,28 @@
 | Крейт | Назначение |
 |---|---|
 | `bsl-syntax` | Исходники и позиции, диагностика, лексер, препроцессор, парсер, AST; выбор диалекта по расширению (`SyntaxDialect`: строгий BSL и opt-in `.tbsl` с литералами, spread и блочными комментариями). |
-| `bsl-semantics` | Загрузка модулей и граф импортов, реестр контекстов/типов, таблица символов, связывание (binder), HIR и линковка программы. |
+| `bsl-stdlib` | Декларативный каталог поверхности стандартной библиотеки (типы, глобальные функции/свойства, алиасы, арности, VM-only политика); без зависимостей. |
+| `bsl-semantics` | Реестр контекстов/типов, таблица символов, связывание (binder), HIR и линковка программы; `standard_registry()` на основе `bsl-stdlib`. |
+| `bsl-frontend` | Загрузка модулей и импортов с файловой системы (`ModuleLoader`), общий frontend-конвейер (`compile_to_air`, `compile_file_air*`, `compile_source_module`), `CompileError`/`SourceCompileError`, ресурс `stdlib/asserts.os`. |
 | `bsl-ir` | AIR (типизированное SSA-подобное IR), валидация, оптимизации, lowering AIR→байткод, кодирование/дизассемблер байткода. |
 | `bsl-abi` | Dependency-free C ABI между нативным кодом и runtime: `Value` (16 байт), `ObjId`, `ValueTag`, `Status`, `FrameDesc`, `NativeEntry`, `NativeExport`, дискриминанты AOT-операций, манифест `HELPERS`. |
 | `bsl-runtime` | Куча и GC, значения/операции, decimal, коллекции, JSON, regex, текст/потоки, двоичные буферы/хеширование, файловая система, минимальный HTTP, даты/время, математика, форматирование, потоковые XML reader/writer, общий test-хост, AOT-runtime с `bsl_rt_*` хелперами и запуск статических test-модулей. |
 | `bsl-vm` | Регистровая байткод-VM: инициализация модулей, кадры вызовов/слоты/ссылки, обработчики исключений и трассировка, динамические операции (`Выполнить`/`Вычислить`, загрузка сценариев, `Рефлектор`). |
-| `bsl-llvm` | Детерминированная эмиссия текстового LLVM IR (opaque pointers, LLVM 18+) из AIR, поиск инструментария (clang/линковщик/MSVC/Windows SDK), сборка исполняемых и test-исполняемых файлов. |
+| `bsl-llvm` | Детерминированная эмиссия текстового LLVM IR (opaque pointers, LLVM 18+) из AIR; использует `bsl-frontend` и не зависит в production от `bsl-conformance`/`bsl-vm`/`bsl-runtime` (только dev-dependencies для дифференциальных тестов); поиск инструментария (clang/линковщик/MSVC/Windows SDK), сборка исполняемых и test-исполняемых файлов. |
 | `bsl-cli` | Команды `bslco check`, `test`, `run`, `build`, `aot-test`, `--version`, `--help`; диагностика синтаксической проверки. |
-| `bsl-conformance` | Общий frontend-конвейер (`compile_file`, `compile_file_air`), стандартный реестр контекстов, запуск test-файлов (`run_test_file`, `run_test_file_with_gc_stress`), запуск одиночных скриптов (`run_script_file`), отчёты и re-export test-хоста. |
+| `bsl-conformance` | Унифицированный запуск/отчёты, стандартный реестр контекстов и совместимые ре-экспорты (`compile_file`, `compile_file_air*`, `compile_source`, `validate_source`, `CompileError`, `standard_registry`), запуск test-файлов (`run_test_file`, `run_test_file_with_gc_stress`), запуск одиночных скриптов (`run_script_file`) и re-export test-хоста. |
 
 Поток данных:
 
 ```text
-.os исходники
-  → препроцессор/лексер/парсер (bsl-syntax)
-  → AST
-  → загрузка графа модулей + binder/HIR + линковка (bsl-semantics)
-  → AIR (bsl-ir) → валидация/оптимизация
-      ├─ encode → байткод → регистровая VM + bsl-runtime (bsl-vm)
-      └─ emit → детерминированный LLVM IR (+ main.ll) → clang -c → объектные файлы
-                → линковка со статической библиотекой bsl-runtime → нативный exe (bsl-llvm)
+.os источники
+  → bsl-frontend (ModuleLoader + parse/bind/lower/optimize)
+  → CompiledProgram (AIR + linked)
+      ├─ encode → байткод → bsl-vm + bsl-runtime
+      └─ bsl-llvm emit → LLVM IR (+ main.ll) → clang → линковка с bsl-runtime
 ```
 
-Оба бэкенда используют один и тот же frontend (`compile_file`/`compile_file_air` в `bsl-conformance`) и один и тот же runtime (`bsl-runtime`), поэтому семантика значений и стандартной библиотеки совпадает.
+Оба бэкенда используют один и тот же frontend (`compile_to_air`/`compile_file_air` в `bsl-frontend`) и один и тот же runtime (`bsl-runtime`), поэтому семантика значений и стандартной библиотеки совпадает.
 
 ### Диалект `.tbsl`
 
@@ -77,11 +76,11 @@
 
 ## LLVM AOT и статическая политика
 
-- **Конвейер:** `compile_file_air` (общий frontend) → AIR → `bsl-llvm` эмитит детерминированный текстовый LLVM IR (opaque pointers, LLVM 18+): по модулю на BSL-модуль плюс сгенерированный `main.ll` с `bsl_rt_new`/`bsl_rt_register_module`/`bsl_ensure_module`/flush. Затем `clang -c` компилирует каждый `.ll` в объектный файл, и линковщик собирает exe со статической библиотекой `bsl-runtime` (`libbsl_runtime.a`/`bsl_runtime.lib`) и системными библиотеками. Временные файлы удаляются; `--emit-llvm <dir>` сохраняет `.ll`.
+- **Конвейер:** `compile_file_air` (`bsl-frontend`) → AIR → `bsl-llvm` эмитит детерминированный текстовый LLVM IR (opaque pointers, LLVM 18+): по модулю на BSL-модуль плюс сгенерированный `main.ll` с `bsl_rt_new`/`bsl_rt_register_module`/`bsl_ensure_module`/flush. Затем `clang -c` компилирует каждый `.ll` в объектный файл, и линковщик собирает exe со статической библиотекой `bsl-runtime` (`libbsl_runtime.a`/`bsl_runtime.lib`) и системными библиотеками. Временные файлы удаляются; `--emit-llvm <dir>` сохраняет `.ll`.
 - **C ABI (`bsl-abi`):** 47 записей в манифесте `HELPERS` — 46 runtime-хелперов (`bsl_rt_*`, `bsl_frame_*`, `bsl_safepoint`, локальные/глобальные слоты и refs, константы, unary/binary, new/member/index/iterator, global property/builtin/dynamic call, raise/catch/end_try/fail_internal) плюс `bsl_run_test_module` для статического test-хоста. `Value` передаётся только через указатели; строки — `(*const u8, u32)` UTF-8; статусы — `Status` (`0` OK, `1` BSL-исключение, `2` внутренняя ошибка). Паники/внутренние сбои не разворачивают FFI-границу, а отображаются в `STATUS_INTERNAL`.
 - **Кадры и исключения в AOT:** нативные функции используют shadow-кадры (`bsl_frame_push`/`bsl_frame_pop` с `FrameDesc`), safepoint-вызовы и status-based исключения: эмиттер после каждого status-возвращающего хелпера делает `switch` по статусу — `0` продолжение, `1` переход в обработчик/эпилог с очисткой, `2` аварийный выход. `Попытка`/`Исключение`/повторный выброс и `ОписаниеОшибки`/`ИнформацияОбОшибке` поддержаны в статическом срезе.
 - **CLI AOT:** `bslco build <script.os> [-o <exe>] [--emit-llvm <dir>]` собирает автономный exe (по умолчанию `<stem>.exe` на Windows, `<stem>` на Linux); коды выхода собранной программы: 0 — успех, 1 — необработанное BSL-исключение, 2 — внутренняя/AOT-неподдерживаемая ошибка; `Сообщить` пишет в буфер runtime и сбрасывается в stdout при любом завершении. `bslco aot-test <script.os> [-o <exe>] [--emit-llvm <dir>]` собирает тестовый exe через `build_test_executable`, запускает его из канонического каталога сценария и пробрасывает stdout/stderr/код выхода; runtime вызывает экспортированные методы по таблице `NativeExport` и печатает `AOT-FAIL <тест>: <сообщение>` и `AOT-REPORT total=N passed=P failed=F checks=C`.
-- **Статическая политика:** обычная AOT-сборка не содержит встроенной VM/интерпретатора/компилятора. Статически известные неподдерживаемые AIR-операции отклоняются на этапе эмиссии с `unsupported AIR ... static AOT`: ссылки на методы/глобальные функции/модули (`MethodRef`/`GlobalFunctionRef`/`ModuleRef`/`ImportedMethodRef`), `Execute`, обработчики событий (`AddHandler`/`RemoveHandler`), `New(Dynamic)`, VM-only глобальные функции (`AOT_VM_ONLY_GLOBALS`: `Вычислить`/`Eval`, `Выполнить`/`Execute`, `ЗагрузитьСценарий*`, `ПодключитьСценарий`, `Рефлектор`/`Reflector`) и `New(Рефлектор)`/`New(Reflector)`. Value-зависимые неподдерживаемые пути (экземпляры сценариев, рефлектор, модульные callable-значения и т.п.) на этапе выполнения возвращают `STATUS_INTERNAL` (код выхода 2), а не перехватываемое BSL-исключение. `ЭтотОбъект`/`This` в статическом AOT эмитируется как `Неопределено`, создание экземпляров сценариев/классов и callable-ссылки на модули не поддерживаются. `ПроверитьКодСОшибкой` в статическом AOT test-хосте не компилирует и не исполняет код, а фиксирует детерминированный провал проверки; на VM работает полностью. `ТекущийСценарий()` поддержан нативно для входного сценария через `bsl_rt_set_script_path`, без динамической загрузки. Инициализация модулей в AOT эагерна в порядке `0..N`. M4c/full-profile (опциональный VM-fallback/полная AOT-совместимость динамики) отложен за пределы v1.
+- **Статическая политика:** обычная AOT-сборка не содержит встроенной VM/интерпретатора/компилятора. Статически известные неподдерживаемые AIR-операции отклоняются на этапе эмиссии с `unsupported AIR ... static AOT`: ссылки на методы/глобальные функции/модули (`MethodRef`/`GlobalFunctionRef`/`ModuleRef`/`ImportedMethodRef`), `Execute`, обработчики событий (`AddHandler`/`RemoveHandler`), `New(Dynamic)`, VM-only глобальные функции (`bsl-stdlib::VM_ONLY_GLOBALS`: `Вычислить`/`Eval`, `Выполнить`/`Execute`, `ЗагрузитьСценарий*`, `ПодключитьСценарий`, `Рефлектор`/`Reflector`) и `New(Рефлектор)`/`New(Reflector)`. Value-зависимые неподдерживаемые пути (экземпляры сценариев, рефлектор, модульные callable-значения и т.п.) на этапе выполнения возвращают `STATUS_INTERNAL` (код выхода 2), а не перехватываемое BSL-исключение. `ЭтотОбъект`/`This` в статическом AOT эмитируется как `Неопределено`, создание экземпляров сценариев/классов и callable-ссылки на модули не поддерживаются. `ПроверитьКодСОшибкой` в статическом AOT test-хосте не компилирует и не исполняет код, а фиксирует детерминированный провал проверки; на VM работает полностью. `ТекущийСценарий()` поддержан нативно для входного сценария через `bsl_rt_set_script_path`, без динамической загрузки. Инициализация модулей в AOT эагерна в порядке `0..N`. M4c/full-profile (опциональный VM-fallback/полная AOT-совместимость динамики) отложен за пределы v1.
 - **Платформа и инструментарий:** только хост-таргет (Windows x64 MSVC или Linux x64 GNU), кросс-компиляция не поддерживается. На Windows нужны clang, `lld-link.exe` или MSVC `link.exe`, библиотеки MSVC x64 и Windows SDK 10; на Linux — строго `clang` (без fallback на gcc) и системные библиотеки. Переопределения: `BSLCO_CLANG`, `BSLCO_LINK`, `BSLCO_MSVC_LIB`, `BSLCO_WINSDK_LIB`, `BSLCO_RUNTIME_STATICLIB`. `BSLCO_GC_STRESS=1` действует и для AOT-исполняемых файлов.
 
 ## Конформность, тесты и бенчмарки
