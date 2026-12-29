@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::args::string_arg;
 use crate::encoding::{base64_decode, base64_encode};
 use crate::error::RuntimeError;
 use crate::filesystem;
@@ -583,16 +584,6 @@ fn base64_decode_lenient(text: &str) -> Vec<u8> {
     base64_decode(&text).unwrap_or_default()
 }
 
-fn string_arg(runtime: &Runtime, value: Value) -> Result<String, RuntimeError> {
-    if value.tag() != ValueTag::Str {
-        return Err(RuntimeError::TypeMismatch {
-            expected: "Строка",
-            actual: ops::type_name(&runtime.heap, value),
-        });
-    }
-    ops::decode_string(&runtime.heap, value)
-}
-
 fn expect_args(name: &str, args: &[Value], min: usize, max: usize) -> Result<(), RuntimeError> {
     if args.len() < min {
         return Err(RuntimeError::InsufficientArguments(name.to_string()));
@@ -615,7 +606,7 @@ pub(crate) fn call_builtin(
         "получитьбуфердвоичныхданныхизстроки" => {
             (|| {
                 expect_args(name, args, 1, 3)?;
-                let text = string_arg(runtime, args[0])?;
+                let text = string_arg(&runtime.heap, args[0])?;
                 let encoding = crate::streams::optional_text_encoding(runtime, args.get(1).copied())?;
                 let bom = crate::streams::parse_bom_flag(runtime, args.get(2).copied())?;
                 let bytes = filesystem::encode_binary_text(
@@ -655,14 +646,14 @@ pub(crate) fn call_builtin(
         "получитьдвоичныеданныеизhexстроки" => {
             (|| {
                 expect_args(name, args, 1, 1)?;
-                let text = string_arg(runtime, args[0])?;
+                let text = string_arg(&runtime.heap, args[0])?;
                 Ok(new_binary_data(runtime, decode_hex_lenient(&text)))
             })()
         }
         "получитьбуфердвоичныхданныхизhexстроки" => {
             (|| {
                 expect_args(name, args, 1, 1)?;
-                let text = string_arg(runtime, args[0])?;
+                let text = string_arg(&runtime.heap, args[0])?;
                 Ok(new_from_bytes(runtime, decode_hex_strict(&text)?))
             })()
         }
@@ -707,7 +698,7 @@ pub(crate) fn call_builtin(
         "получитьдвоичныеданныеизbase64строки" => {
             (|| {
                 expect_args(name, args, 1, 1)?;
-                let text = string_arg(runtime, args[0])?;
+                let text = string_arg(&runtime.heap, args[0])?;
                 Ok(new_binary_data(runtime, base64_decode_lenient(&text)))
             })()
         }
@@ -722,7 +713,7 @@ pub(crate) fn call_builtin(
         "получитьбуфердвоичныхданныхизbase64строки" => {
             (|| {
                 expect_args(name, args, 1, 1)?;
-                let text = string_arg(runtime, args[0])?;
+                let text = string_arg(&runtime.heap, args[0])?;
                 Ok(new_from_bytes(runtime, base64_decode_lenient(&text)))
             })()
         }

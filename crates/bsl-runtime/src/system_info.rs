@@ -1,14 +1,11 @@
 //! `СистемнаяИнформация` and special folder helpers.
 
+use crate::args::bsl;
 use crate::error::RuntimeError;
 use crate::heap::HeapObject;
 use crate::ops;
 use crate::runtime::Runtime;
 use crate::value::{Value, ValueTag};
-
-fn bsl(message: impl Into<String>) -> RuntimeError {
-    RuntimeError::Bsl(message.into())
-}
 
 fn os_name() -> &'static str {
     match std::env::consts::OS {

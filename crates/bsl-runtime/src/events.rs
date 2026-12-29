@@ -1,15 +1,12 @@
 //! Event subscriptions for VM `ДобавитьОбработчик`/`УдалитьОбработчик` and
 //! `ВызватьСобытие`.
 
+use crate::args::bsl;
 use crate::error::RuntimeError;
 use crate::heap::{Heap, HeapObject};
 use crate::ops;
 use crate::runtime::Runtime;
 use crate::value::{Value, ValueTag};
-
-fn bsl(message: impl Into<String>) -> RuntimeError {
-    RuntimeError::Bsl(message.into())
-}
 
 pub fn event_ref_parts(heap: &Heap, value: Value) -> Option<(Value, String)> {
     let id = value.as_obj()?;

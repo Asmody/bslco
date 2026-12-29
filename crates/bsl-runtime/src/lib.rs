@@ -1,3 +1,4 @@
+mod args;
 pub mod aot;
 pub mod aot_test;
 pub mod builtins;

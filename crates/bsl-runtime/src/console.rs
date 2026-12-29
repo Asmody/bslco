@@ -1,5 +1,6 @@
 //! Basic `Консоль` object compatible with OneScript's global console API.
 
+use crate::args::bsl;
 use crate::error::RuntimeError;
 use crate::heap::{HeapObject, TextEncoding};
 use crate::ops;
@@ -8,10 +9,6 @@ use crate::value::{Value, ValueTag};
 
 const OUT_STREAM_KEY: &str = "\u{1}bslco_console_out";
 const ERR_STREAM_KEY: &str = "\u{1}bslco_console_err";
-
-fn bsl(message: impl Into<String>) -> RuntimeError {
-    RuntimeError::Bsl(message.into())
-}
 
 fn encoding_enum_name(encoding: TextEncoding) -> &'static str {
     match encoding {

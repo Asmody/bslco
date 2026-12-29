@@ -1,9 +1,12 @@
 //! Streaming XML reader/writer contexts compatible with OneScript's
 //! `ЧтениеXML` / `ЗаписьXML` and their parameter objects.
 
+use crate::args::{
+    bool_arg, bsl, enum_value_name, is_missing, optional_string, string_arg, structure_get,
+};
 use crate::error::RuntimeError;
 use crate::filesystem;
-use crate::heap::HeapObject;
+use crate::heap::{Heap, HeapObject};
 use crate::ops;
 use crate::runtime::Runtime;
 use crate::value::{ObjId, Value, ValueTag};
@@ -21,73 +24,10 @@ const KIND_DECL: &str = "ОбъявлениеXML";
 const KIND_DOCTYPE: &str = "ОпределениеТипаДокумента";
 const KIND_WHITESPACE: &str = "ПробельныеСимволы";
 
-fn bsl(message: impl Into<String>) -> RuntimeError {
-    RuntimeError::Bsl(message.into())
-}
-
-fn string_arg(heap: &crate::heap::Heap, value: Value) -> Result<String, RuntimeError> {
-    if value.tag() != ValueTag::Str {
-        return Err(RuntimeError::TypeMismatch {
-            expected: "Строка",
-            actual: ops::type_name(heap, value),
-        });
-    }
-    ops::decode_string(heap, value)
-}
-
-fn optional_string(heap: &crate::heap::Heap, value: Option<Value>) -> Result<Option<String>, RuntimeError> {
-    match value {
-        None => Ok(None),
-        Some(value)
-            if matches!(
-                value.tag(),
-                ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
-            ) =>
-        {
-            Ok(None)
-        }
-        Some(value) => Ok(Some(string_arg(heap, value)?)),
-    }
-}
-
-fn bool_arg(heap: &crate::heap::Heap, value: Option<Value>, default: bool) -> Result<bool, RuntimeError> {
-    match value {
-        None => Ok(default),
-        Some(value)
-            if matches!(
-                value.tag(),
-                ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
-            ) =>
-        {
-            Ok(default)
-        }
-        Some(value) if value.tag() == ValueTag::Bool => Ok(value.as_bool().unwrap_or(default)),
-        Some(value) => Err(RuntimeError::TypeMismatch {
-            expected: "Булево",
-            actual: ops::type_name(heap, value),
-        }),
-    }
-}
-
-fn enum_value_name(heap: &crate::heap::Heap, value: Value, expected: &str) -> Option<String> {
-    let id = value.as_obj()?;
-    match heap.get(id).ok()? {
-        HeapObject::EnumValue {
-            enum_name,
-            value_name,
-        } if enum_name.eq_ignore_ascii_case(expected) => Some(value_name.clone()),
-        _ => None,
-    }
-}
-
-fn structure_get(heap: &crate::heap::Heap, id: ObjId, name: &str) -> Option<Value> {
-    match heap.get(id).ok()? {
-        HeapObject::Structure(fields) | HeapObject::FixedStructure(fields) => fields
-            .iter()
-            .find(|(key, _)| ops::names_equal_ci(key, name))
-            .map(|(_, value)| *value),
-        _ => None,
-    }
+fn canonical_encoding_name(encoding: &str) -> String {
+    filesystem::text_encoding_info(encoding)
+        .map(|(name, _)| name.to_string())
+        .unwrap_or_else(|| encoding.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -197,10 +137,14 @@ fn read_params_to_value(rt: &mut Runtime, params: &XmlReadParams) -> Result<Valu
     Ok(Value::obj(id))
 }
 
-fn read_params_from_value(
-    heap: &crate::heap::Heap,
-    value: Value,
-) -> Result<XmlReadParams, RuntimeError> {
+fn read_params_arg(heap: &Heap, value: Option<Value>) -> Result<XmlReadParams, RuntimeError> {
+    match value {
+        Some(value) if !is_missing(value) => read_params_from_value(heap, value),
+        _ => Ok(XmlReadParams::reader_default()),
+    }
+}
+
+fn read_params_from_value(heap: &Heap, value: Value) -> Result<XmlReadParams, RuntimeError> {
     let id = value.as_obj().ok_or(RuntimeError::InvalidHandle)?;
     if !matches!(
         heap.get(id)?,
@@ -279,9 +223,7 @@ pub fn new_write_params(rt: &mut Runtime, args: &[Value]) -> Result<Value, Runti
     let args = rt.deref_args(args)?;
     let mut params = XmlWriteParams::default();
     if let Some(encoding) = optional_string(&rt.heap, args.first().copied())? {
-        params.encoding = filesystem::text_encoding_info(&encoding)
-            .map(|(name, _)| name.to_string())
-            .unwrap_or(encoding);
+        params.encoding = canonical_encoding_name(&encoding);
     }
     params.bom = bool_arg(&rt.heap, args.get(1).copied(), params.bom)?;
     params.indent = bool_arg(&rt.heap, args.get(2).copied(), params.indent)?;
@@ -318,9 +260,7 @@ fn write_params_from_value(
     let mut params = XmlWriteParams::default();
     if let Some(value) = structure_get(heap, id, "КодировкаXML") {
         let text = string_arg(heap, value)?;
-        params.encoding = filesystem::text_encoding_info(&text)
-            .map(|(name, _)| name.to_string())
-            .unwrap_or(text);
+        params.encoding = canonical_encoding_name(&text);
     }
     let flag = |name: &str, current: bool| -> bool {
         structure_get(heap, id, name)
@@ -400,6 +340,17 @@ impl XmlWriterState {
         if element.start_open {
             self.text.push('>');
             element.start_open = false;
+        }
+        Ok(())
+    }
+
+    /// Closes the current start tag, if needed, and marks the element as
+    /// having content that is about to be written.
+    fn begin_node_content(&mut self) -> Result<(), RuntimeError> {
+        self.ensure_start_tag_open()?;
+        if let Some(element) = self.elements.last_mut() {
+            element.has_content = true;
+            element.last_was_element = false;
         }
         Ok(())
     }
@@ -486,11 +437,7 @@ impl XmlWriterState {
     }
 
     fn write_text(&mut self, text: &str, raw_whitespace: bool) -> Result<(), RuntimeError> {
-        self.ensure_start_tag_open()?;
-        if let Some(element) = self.elements.last_mut() {
-            element.has_content = true;
-            element.last_was_element = false;
-        }
+        self.begin_node_content()?;
         if raw_whitespace {
             self.text.push_str(text);
         } else {
@@ -500,11 +447,7 @@ impl XmlWriterState {
     }
 
     fn write_comment(&mut self, text: &str) -> Result<(), RuntimeError> {
-        self.ensure_start_tag_open()?;
-        if let Some(element) = self.elements.last_mut() {
-            element.has_content = true;
-            element.last_was_element = false;
-        }
+        self.begin_node_content()?;
         self.text.push_str("<!--");
         self.text.push_str(text);
         self.text.push_str("-->");
@@ -512,11 +455,7 @@ impl XmlWriterState {
     }
 
     fn write_cdata(&mut self, text: &str) -> Result<(), RuntimeError> {
-        self.ensure_start_tag_open()?;
-        if let Some(element) = self.elements.last_mut() {
-            element.has_content = true;
-            element.last_was_element = false;
-        }
+        self.begin_node_content()?;
         self.text.push_str("<![CDATA[");
         self.text.push_str(text);
         self.text.push_str("]]>");
@@ -696,21 +635,13 @@ impl XmlWriterState {
             KIND_CDATA => self.write_cdata(&current.value)?,
             KIND_COMMENT => self.write_comment(&current.value)?,
             KIND_ENTITY => {
-                self.ensure_start_tag_open()?;
-                if let Some(element) = self.elements.last_mut() {
-                    element.has_content = true;
-                    element.last_was_element = false;
-                }
+                self.begin_node_content()?;
                 self.text.push('&');
                 self.text.push_str(&current.name);
                 self.text.push(';');
             }
             KIND_PI => {
-                self.ensure_start_tag_open()?;
-                if let Some(element) = self.elements.last_mut() {
-                    element.has_content = true;
-                    element.last_was_element = false;
-                }
+                self.begin_node_content()?;
                 self.text.push_str("<?");
                 self.text.push_str(&current.name);
                 self.text.push(' ');
@@ -840,10 +771,7 @@ pub(crate) fn call_writer_method(
                     ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted => {}
                     ValueTag::Str => {
                         let encoding = string_arg(&rt.heap, arg)?;
-                        let canonical = filesystem::text_encoding_info(&encoding)
-                            .map(|(name, _)| name.to_string())
-                            .unwrap_or(encoding);
-                        state.params.encoding = canonical;
+                        state.params.encoding = canonical_encoding_name(&encoding);
                     }
                     ValueTag::Obj => {
                         state.params = write_params_from_value(&rt.heap, arg)?;
@@ -866,9 +794,7 @@ pub(crate) fn call_writer_method(
             let path = string_arg(&rt.heap, args[0])?;
             state = XmlWriterState::default();
             if let Some(encoding) = optional_string(&rt.heap, args.get(1).copied())? {
-                state.params.encoding = filesystem::text_encoding_info(&encoding)
-                    .map(|(name, _)| name.to_string())
-                    .unwrap_or(encoding);
+                state.params.encoding = canonical_encoding_name(&encoding);
             }
             state.params.bom = bool_arg(&rt.heap, args.get(2).copied(), false)?;
             // Validate/create the output file immediately.
@@ -1667,10 +1593,23 @@ pub(crate) fn is_reader_method(name: &str) -> bool {
             | "перейтиксодержимому"
             | "пропустить"
             | "закрыть"
-                        | "количествоатрибутов"
+            | "количествоатрибутов"
             | "имяатрибута"
             | "значениеатрибута"
             | "получитьатрибут"
+    )
+}
+
+pub(crate) fn is_context_method(name: &str) -> bool {
+    matches!(
+        ops::lower_name(name).as_str(),
+        "соответствияпространствимен"
+            | "namespacemappings"
+            | "uriпространствимен"
+            | "uriпространстваимен"
+            | "namespaceuris"
+            | "найтиuriпространстваимен"
+            | "lookupnamespace"
     )
 }
 
@@ -1793,17 +1732,7 @@ pub(crate) fn call_reader_method(
                 return Err(bsl("Метод УстановитьСтроку ожидает 1 или 2 аргумента"));
             }
             let text = string_arg(&rt.heap, args[0])?;
-            let params = match args.get(1).copied() {
-                Some(value)
-                    if !matches!(
-                        value.tag(),
-                        ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
-                    ) =>
-                {
-                    read_params_from_value(&rt.heap, value)?
-                }
-                _ => XmlReadParams::reader_default(),
-            };
+            let params = read_params_arg(&rt.heap, args.get(1).copied())?;
             let parsed = XmlParserState::new(&text, params).parse()?;
             state = parsed;
             store_reader(rt, id, state)?;
@@ -1816,21 +1745,9 @@ pub(crate) fn call_reader_method(
             let path = string_arg(&rt.heap, args[0])?;
             let bytes = filesystem::read_binary_file(&path)?;
             let text = filesystem::decode_binary_text(&bytes, None);
-            let params = match args.get(1).copied() {
-                Some(value)
-                    if !matches!(
-                        value.tag(),
-                        ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
-                    ) =>
-                {
-                    read_params_from_value(&rt.heap, value)?
-                }
-                _ => XmlReadParams::reader_default(),
-            };
+            let params = read_params_arg(&rt.heap, args.get(1).copied())?;
             let mut parsed = XmlParserState::new(&text, params).parse()?;
-            parsed.encoding = filesystem::text_encoding_info("UTF-8")
-                .map(|(name, _)| name.to_string())
-                .unwrap_or_else(|| "UTF-8".to_string());
+            parsed.encoding = canonical_encoding_name("UTF-8");
             state = parsed;
             store_reader(rt, id, state)?;
             Ok(Value::undefined())

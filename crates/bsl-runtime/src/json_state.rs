@@ -1,5 +1,6 @@
 //! Streaming JSON writer/reader state, parameters and date serialization.
 
+use crate::args::{bsl as bsl_error, enum_value_name, string_arg};
 use crate::datetime;
 use crate::error::RuntimeError;
 use crate::filesystem;
@@ -22,42 +23,12 @@ const TYPE_STRING: u8 = 8;
 const TYPE_NUMBER: u8 = 9;
 const TYPE_BOOL: u8 = 10;
 
-fn bsl_error(message: impl Into<String>) -> RuntimeError {
-    RuntimeError::Bsl(message.into())
-}
-
 pub(crate) fn json_error_for_reader(message: impl Into<String>) -> RuntimeError {
     RuntimeError::Bsl(format!("Недопустимый формат JSON: {}", message.into()))
 }
 
-fn enum_name(rt: &Runtime, value: Value, expected: &str) -> Option<String> {
-    if let Some(id) = value.as_obj() {
-        if let Ok(HeapObject::EnumValue {
-            enum_name,
-            value_name,
-        }) = rt.heap.get(id)
-        {
-            if enum_name.eq_ignore_ascii_case(expected) {
-                return Some(value_name.clone());
-            }
-        }
-    }
-    None
-}
-
 fn enum_lower(rt: &Runtime, value: Value, expected: &str) -> Option<String> {
-    enum_name(rt, value, expected).map(|name| ops::lower_name(&name).into_owned())
-}
-
-fn string_arg(rt: &Runtime, value: Value) -> Result<String, RuntimeError> {
-    if value.tag() == ValueTag::Str {
-        ops::decode_string(&rt.heap, value)
-    } else {
-        Err(RuntimeError::TypeMismatch {
-            expected: "Строка",
-            actual: ops::type_name(&rt.heap, value),
-        })
-    }
+    enum_value_name(&rt.heap, value, expected).map(|name| ops::lower_name(&name).into_owned())
 }
 
 // ---------------------------------------------------------------------------
@@ -90,7 +61,7 @@ pub(crate) fn new_write_params(
     }
     if let Some(value) = args.get(1).copied() {
         if !matches!(value.tag(), ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted) {
-            params.indent = string_arg(rt, value)?;
+            params.indent = string_arg(&rt.heap, value)?;
         }
     }
     if let Some(value) = args.get(2).copied() {
@@ -211,6 +182,24 @@ fn store_writer_state(rt: &mut Runtime, id: ObjId, state: JsonWriterState) -> Re
     }
 }
 
+impl JsonWriterState {
+    fn reset_for_target(&mut self, target: JsonWriteTargetState) {
+        self.target = target;
+        self.text.clear();
+        self.closed = false;
+        self.stack.clear();
+        self.awaiting_value = false;
+    }
+}
+
+fn ensure_writer_open(state: &JsonWriterState) -> Result<(), RuntimeError> {
+    if state.closed {
+        Err(bsl_error("ЗаписьJSON закрыт"))
+    } else {
+        Ok(())
+    }
+}
+
 fn newline_str(params: &JsonWriteParamsState) -> &'static str {
     match params.newline {
         1 => "\r\n",
@@ -271,14 +260,9 @@ fn encode_json_string(units: &[u16], params: &JsonWriteParamsState) -> String {
             consumed = 2;
             is_non_bmp = true;
         }
-        if params.escape_mode == 1 && unit > 0x7F {
-            for offset in 0..consumed {
-                escape_unit(&mut out, units[index + offset]);
-            }
-            index += consumed;
-            continue;
-        }
-        if params.escape_mode == 2 && is_non_bmp {
+        if (params.escape_mode == 1 && unit > 0x7F)
+            || (params.escape_mode == 2 && is_non_bmp)
+        {
             for offset in 0..consumed {
                 escape_unit(&mut out, units[index + offset]);
             }
@@ -476,12 +460,6 @@ fn emit_scalar(
             );
             push_str(&mut state.text, &encoded);
         }
-        ValueTag::Obj => {
-            return Err(bsl_error(format!(
-                "Недопустимый тип значения для записи JSON: {}",
-                ops::type_name(&rt.heap, value)
-            )));
-        }
         _ => {
             return Err(bsl_error(format!(
                 "Недопустимый тип значения для записи JSON: {}",
@@ -490,6 +468,28 @@ fn emit_scalar(
         }
     }
     Ok(())
+}
+
+fn map_key_text(rt: &Runtime, key: Value) -> Result<String, RuntimeError> {
+    if key.tag() == ValueTag::Str {
+        ops::decode_string(&rt.heap, key)
+    } else {
+        ops::value_to_string(&rt.heap, key)
+    }
+}
+
+fn emit_map_entries(
+    rt: &mut Runtime,
+    state: &mut JsonWriterState,
+    entries: Vec<(Value, Value)>,
+) -> Result<(), RuntimeError> {
+    start_container(state, true)?;
+    for (key, item) in entries {
+        let key_text = map_key_text(rt, key)?;
+        write_property_name(state, &key_text);
+        emit_value(rt, state, item)?;
+    }
+    end_container(state, true)
 }
 
 fn emit_value(
@@ -521,33 +521,11 @@ fn emit_value(
                 HeapObject::Map(map) => {
                     let entries: Vec<(Value, Value)> =
                         map.live_entries().map(|(key, value)| (*key, *value)).collect();
-                    start_container(state, true)?;
-                    for (key, item) in entries {
-                        if key.tag() == ValueTag::Str {
-                            let key_text = ops::decode_string(&rt.heap, key)?;
-                            write_property_name(state, &key_text);
-                        } else {
-                            let key_text = ops::value_to_string(&rt.heap, key)?;
-                            write_property_name(state, &key_text);
-                        }
-                        emit_value(rt, state, item)?;
-                    }
-                    end_container(state, true)
+                    emit_map_entries(rt, state, entries)
                 }
                 HeapObject::FixedMap(entries) => {
                     let entries = entries.clone();
-                    start_container(state, true)?;
-                    for (key, item) in entries {
-                        if key.tag() == ValueTag::Str {
-                            let key_text = ops::decode_string(&rt.heap, key)?;
-                            write_property_name(state, &key_text);
-                        } else {
-                            let key_text = ops::value_to_string(&rt.heap, key)?;
-                            write_property_name(state, &key_text);
-                        }
-                        emit_value(rt, state, item)?;
-                    }
-                    end_container(state, true)
+                    emit_map_entries(rt, state, entries)
                 }
                 _ => emit_scalar(rt, state, value, false),
             }
@@ -677,12 +655,8 @@ pub(crate) fn call_writer_method(
             ) {
                 flush_writer(rt, &mut state)?;
             }
-            state.target = JsonWriteTargetState::None;
-            state.text.clear();
             state.params = params;
-            state.closed = false;
-            state.stack.clear();
-            state.awaiting_value = false;
+            state.reset_for_target(JsonWriteTargetState::None);
             store_writer_state(rt, id, state)?;
             Ok(Value::undefined())
         }
@@ -706,11 +680,7 @@ pub(crate) fn call_writer_method(
                 .map_err(|error| {
                     RuntimeError::Bsl(format!("Ошибка открытия файла JSON '{path}': {error}"))
                 })?;
-            state.target = JsonWriteTargetState::File(path);
-            state.text.clear();
-            state.closed = false;
-            state.stack.clear();
-            state.awaiting_value = false;
+            state.reset_for_target(JsonWriteTargetState::File(path));
             store_writer_state(rt, id, state)?;
             Ok(Value::undefined())
         }
@@ -735,11 +705,7 @@ pub(crate) fn call_writer_method(
                     })
                 }
             };
-            state.target = JsonWriteTargetState::Stream(stream);
-            state.text.clear();
-            state.closed = false;
-            state.stack.clear();
-            state.awaiting_value = false;
+            state.reset_for_target(JsonWriteTargetState::Stream(stream));
             store_writer_state(rt, id, state)?;
             Ok(Value::undefined())
         }
@@ -747,9 +713,7 @@ pub(crate) fn call_writer_method(
             if !args.is_empty() {
                 return Err(bsl_error("метод Закрыть не принимает аргументов"));
             }
-            if state.closed {
-                return Err(bsl_error("ЗаписьJSON закрыт"));
-            }
+            ensure_writer_open(&state)?;
             flush_writer(rt, &mut state)?;
             let result = if matches!(state.target, JsonWriteTargetState::None) {
                 let text = crate::decode_utf16(&state.text);
@@ -766,9 +730,7 @@ pub(crate) fn call_writer_method(
             if !args.is_empty() {
                 return Err(bsl_error("метод не принимает аргументов"));
             }
-            if state.closed {
-                return Err(bsl_error("ЗаписьJSON закрыт"));
-            }
+            ensure_writer_open(&state)?;
             start_container(&mut state, true)?;
             store_writer_state(rt, id, state)?;
             Ok(Value::undefined())
@@ -777,9 +739,7 @@ pub(crate) fn call_writer_method(
             if !args.is_empty() {
                 return Err(bsl_error("метод не принимает аргументов"));
             }
-            if state.closed {
-                return Err(bsl_error("ЗаписьJSON закрыт"));
-            }
+            ensure_writer_open(&state)?;
             end_container(&mut state, true)?;
             store_writer_state(rt, id, state)?;
             Ok(Value::undefined())
@@ -788,9 +748,7 @@ pub(crate) fn call_writer_method(
             if !args.is_empty() {
                 return Err(bsl_error("метод не принимает аргументов"));
             }
-            if state.closed {
-                return Err(bsl_error("ЗаписьJSON закрыт"));
-            }
+            ensure_writer_open(&state)?;
             start_container(&mut state, false)?;
             store_writer_state(rt, id, state)?;
             Ok(Value::undefined())
@@ -799,9 +757,7 @@ pub(crate) fn call_writer_method(
             if !args.is_empty() {
                 return Err(bsl_error("метод не принимает аргументов"));
             }
-            if state.closed {
-                return Err(bsl_error("ЗаписьJSON закрыт"));
-            }
+            ensure_writer_open(&state)?;
             end_container(&mut state, false)?;
             store_writer_state(rt, id, state)?;
             Ok(Value::undefined())
@@ -810,10 +766,8 @@ pub(crate) fn call_writer_method(
             if args.len() != 1 {
                 return Err(bsl_error("метод ЗаписатьИмяСвойства ожидает 1 аргумент"));
             }
-            if state.closed {
-                return Err(bsl_error("ЗаписьJSON закрыт"));
-            }
-            let key = string_arg(rt, args[0])?;
+            ensure_writer_open(&state)?;
+            let key = string_arg(&rt.heap, args[0])?;
             if !state.stack.last().map(|frame| frame.is_object).unwrap_or(false) {
                 return Err(bsl_error("ЗаписатьИмяСвойства допустим только внутри объекта"));
             }
@@ -825,9 +779,7 @@ pub(crate) fn call_writer_method(
             if args.is_empty() || args.len() > 2 {
                 return Err(bsl_error("метод ЗаписатьЗначение ожидает от 1 до 2 аргументов"));
             }
-            if state.closed {
-                return Err(bsl_error("ЗаписьJSON закрыт"));
-            }
+            ensure_writer_open(&state)?;
             let exponent = match args.get(1).copied() {
                 Some(value) if matches!(value.tag(), ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted) => false,
                 Some(value) if value.tag() == ValueTag::Bool => value.as_bool().unwrap_or(false),
@@ -847,10 +799,8 @@ pub(crate) fn call_writer_method(
             if args.len() != 1 {
                 return Err(bsl_error("метод ЗаписатьБезОбработки ожидает 1 аргумент"));
             }
-            if state.closed {
-                return Err(bsl_error("ЗаписьJSON закрыт"));
-            }
-            let text = string_arg(rt, args[0])?;
+            ensure_writer_open(&state)?;
+            let text = string_arg(&rt.heap, args[0])?;
             push_str(&mut state.text, &text);
             store_writer_state(rt, id, state)?;
             Ok(Value::undefined())
@@ -859,30 +809,26 @@ pub(crate) fn call_writer_method(
     }
 }
 
+fn expected_writer_error(rt: &Runtime, writer: Value) -> RuntimeError {
+    bsl_error(format!(
+        "Ожидался объект ЗаписьJSON, получен {}",
+        ops::type_name(&rt.heap, writer)
+    ))
+}
+
 pub(crate) fn write_json_value(
     rt: &mut Runtime,
     writer: Value,
     value: Value,
 ) -> Result<(), RuntimeError> {
-    let id = match writer.as_obj() {
-        Some(id) => id,
-        None => {
-            return Err(bsl_error(format!(
-                "Ожидался объект ЗаписьJSON, получен {}",
-                ops::type_name(&rt.heap, writer)
-            )))
-        }
+    let Some(id) = writer.as_obj() else {
+        return Err(expected_writer_error(rt, writer));
     };
     if !matches!(rt.heap.get(id)?, HeapObject::JsonWriter(_)) {
-        return Err(bsl_error(format!(
-            "Ожидался объект ЗаписьJSON, получен {}",
-            ops::type_name(&rt.heap, writer)
-        )));
+        return Err(expected_writer_error(rt, writer));
     }
     let mut state = writer_state(rt, id)?;
-    if state.closed {
-        return Err(bsl_error("ЗаписьJSON закрыт"));
-    }
+    ensure_writer_open(&state)?;
     emit_value(rt, &mut state, value)?;
     store_writer_state(rt, id, state)
 }
@@ -1243,20 +1189,49 @@ fn parse_number_token(
     Ok(rt.alloc_parsed_number(parsed))
 }
 
+impl JsonReaderState {
+    fn reset(&mut self, source: Vec<u16>, closed: bool) {
+        self.source = source;
+        self.pos = 0;
+        self.closed = closed;
+        self.current_type = TYPE_NOTHING;
+        self.current_value = Value::undefined();
+        self.frames.clear();
+        self.token_valid = false;
+        self.started = false;
+    }
+}
+
+fn expect_property_after_value(state: &mut JsonReaderState) {
+    if let Some(frame) = state.frames.last_mut() {
+        if frame.is_object {
+            frame.expect_key = true;
+        }
+    }
+}
+
+fn emit_token(state: &mut JsonReaderState, kind: u8, value: Value) -> bool {
+    state.current_type = kind;
+    state.current_value = value;
+    state.token_valid = true;
+    true
+}
+
+fn clear_token(state: &mut JsonReaderState) {
+    state.current_type = TYPE_NOTHING;
+    state.current_value = Value::undefined();
+    state.token_valid = false;
+}
+
 fn reader_next_token(rt: &mut Runtime, state: &mut JsonReaderState) -> Result<bool, RuntimeError> {
     if state.closed {
         return Err(bsl_error("ЧтениеJSON закрыто"));
     }
     loop {
         state.pos = skip_ws_comments(&state.source, state.pos);
-        let unit = match state.source.get(state.pos).copied() {
-            Some(unit) => unit,
-            None => {
-                state.current_type = TYPE_NOTHING;
-                state.current_value = Value::undefined();
-                state.token_valid = false;
-                return Ok(false);
-            }
+        let Some(unit) = state.source.get(state.pos).copied() else {
+            clear_token(state);
+            return Ok(false);
         };
         match unit {
             0x7B => {
@@ -1265,23 +1240,13 @@ fn reader_next_token(rt: &mut Runtime, state: &mut JsonReaderState) -> Result<bo
                     is_object: true,
                     expect_key: true,
                 });
-                state.current_type = TYPE_OBJECT_START;
-                state.current_value = Value::undefined();
-                state.token_valid = true;
-                return Ok(true);
+                return Ok(emit_token(state, TYPE_OBJECT_START, Value::undefined()));
             }
             0x7D => {
                 state.pos += 1;
                 state.frames.pop();
-                if let Some(parent) = state.frames.last_mut() {
-                    if parent.is_object {
-                        parent.expect_key = true;
-                    }
-                }
-                state.current_type = TYPE_OBJECT_END;
-                state.current_value = Value::undefined();
-                state.token_valid = true;
-                return Ok(true);
+                expect_property_after_value(state);
+                return Ok(emit_token(state, TYPE_OBJECT_END, Value::undefined()));
             }
             0x5B => {
                 state.pos += 1;
@@ -1289,31 +1254,17 @@ fn reader_next_token(rt: &mut Runtime, state: &mut JsonReaderState) -> Result<bo
                     is_object: false,
                     expect_key: false,
                 });
-                state.current_type = TYPE_ARRAY_START;
-                state.current_value = Value::undefined();
-                state.token_valid = true;
-                return Ok(true);
+                return Ok(emit_token(state, TYPE_ARRAY_START, Value::undefined()));
             }
             0x5D => {
                 state.pos += 1;
                 state.frames.pop();
-                if let Some(parent) = state.frames.last_mut() {
-                    if parent.is_object {
-                        parent.expect_key = true;
-                    }
-                }
-                state.current_type = TYPE_ARRAY_END;
-                state.current_value = Value::undefined();
-                state.token_valid = true;
-                return Ok(true);
+                expect_property_after_value(state);
+                return Ok(emit_token(state, TYPE_ARRAY_END, Value::undefined()));
             }
             0x2C => {
                 state.pos += 1;
-                if let Some(top) = state.frames.last_mut() {
-                    if top.is_object {
-                        top.expect_key = true;
-                    }
-                }
+                expect_property_after_value(state);
                 continue;
             }
             0x3A => {
@@ -1333,66 +1284,30 @@ fn reader_next_token(rt: &mut Runtime, state: &mut JsonReaderState) -> Result<bo
                     if let Some(frame) = state.frames.last_mut() {
                         frame.expect_key = false;
                     }
-                    state.current_type = TYPE_PROPERTY;
-                } else {
-                    if let Some(frame) = state.frames.last_mut() {
-                        if frame.is_object {
-                            frame.expect_key = true;
-                        }
-                    }
-                    state.current_type = TYPE_STRING;
+                    return Ok(emit_token(state, TYPE_PROPERTY, value));
                 }
-                state.current_value = value;
-                state.token_valid = true;
-                return Ok(true);
+                expect_property_after_value(state);
+                return Ok(emit_token(state, TYPE_STRING, value));
             }
             0x74 => {
                 parse_keyword_token(&state.source, &mut state.pos, "true")?;
-                state.current_type = TYPE_BOOL;
-                state.current_value = Value::bool(true);
-                if let Some(frame) = state.frames.last_mut() {
-                    if frame.is_object {
-                        frame.expect_key = true;
-                    }
-                }
-                state.token_valid = true;
-                return Ok(true);
+                expect_property_after_value(state);
+                return Ok(emit_token(state, TYPE_BOOL, Value::bool(true)));
             }
             0x66 => {
                 parse_keyword_token(&state.source, &mut state.pos, "false")?;
-                state.current_type = TYPE_BOOL;
-                state.current_value = Value::bool(false);
-                if let Some(frame) = state.frames.last_mut() {
-                    if frame.is_object {
-                        frame.expect_key = true;
-                    }
-                }
-                state.token_valid = true;
-                return Ok(true);
+                expect_property_after_value(state);
+                return Ok(emit_token(state, TYPE_BOOL, Value::bool(false)));
             }
             0x6E => {
                 parse_keyword_token(&state.source, &mut state.pos, "null")?;
-                state.current_type = TYPE_NULL;
-                state.current_value = Value::null();
-                if let Some(frame) = state.frames.last_mut() {
-                    if frame.is_object {
-                        frame.expect_key = true;
-                    }
-                }
-                state.token_valid = true;
-                return Ok(true);
+                expect_property_after_value(state);
+                return Ok(emit_token(state, TYPE_NULL, Value::null()));
             }
             0x2D | 0x30..=0x39 => {
                 let value = parse_number_token(rt, &state.source, &mut state.pos)?;
-                state.current_type = TYPE_NUMBER;
-                state.current_value = value;
-                if let Some(frame) = state.frames.last_mut() {
-                    if frame.is_object {
-                        frame.expect_key = true;
-                    }
-                }
-                state.token_valid = true;
-                return Ok(true);
+                expect_property_after_value(state);
+                return Ok(emit_token(state, TYPE_NUMBER, value));
             }
             other => {
                 return Err(json_error_for_reader(format!(
@@ -1430,11 +1345,7 @@ fn skip_current_value(state: &mut JsonReaderState) -> bool {
                 if depth == 0 {
                     state.pos = pos;
                     state.frames.pop();
-                    if let Some(parent) = state.frames.last_mut() {
-                        if parent.is_object {
-                            parent.expect_key = true;
-                        }
-                    }
+                    expect_property_after_value(state);
                     return true;
                 }
             }
@@ -1443,9 +1354,7 @@ fn skip_current_value(state: &mut JsonReaderState) -> bool {
     }
     state.pos = state.source.len();
     state.frames.pop();
-    state.current_type = TYPE_NOTHING;
-    state.current_value = Value::undefined();
-    state.token_valid = false;
+    clear_token(state);
     false
 }
 
@@ -1469,14 +1378,7 @@ pub(crate) fn call_reader_method(
                     return Err(bsl_error("Метод УстановитьСтроку ожидает строку"));
                 }
             };
-            state.source = units;
-            state.pos = 0;
-            state.closed = false;
-            state.current_type = TYPE_NOTHING;
-            state.current_value = Value::undefined();
-            state.frames.clear();
-            state.token_valid = false;
-            state.started = false;
+            state.reset(units, false);
             store_reader_state(rt, id, state)?;
             Ok(Value::undefined())
         }
@@ -1484,17 +1386,10 @@ pub(crate) fn call_reader_method(
             if args.len() < 1 || args.len() > 2 {
                 return Err(bsl_error("метод ОткрытьФайл ожидает 1 или 2 аргумента"));
             }
-            let path = string_arg(rt, args[0])?;
+            let path = string_arg(&rt.heap, args[0])?;
             let bytes = filesystem::read_binary_file(&path)?;
             let text = filesystem::decode_binary_text(&bytes, None);
-            state.source = text.encode_utf16().collect();
-            state.pos = 0;
-            state.closed = false;
-            state.current_type = TYPE_NOTHING;
-            state.current_value = Value::undefined();
-            state.frames.clear();
-            state.token_valid = false;
-            state.started = false;
+            state.reset(text.encode_utf16().collect(), false);
             store_reader_state(rt, id, state)?;
             Ok(Value::undefined())
         }
@@ -1521,14 +1416,7 @@ pub(crate) fn call_reader_method(
                 }
             };
             let text = filesystem::decode_binary_text(&bytes, None);
-            state.source = text.encode_utf16().collect();
-            state.pos = 0;
-            state.closed = false;
-            state.current_type = TYPE_NOTHING;
-            state.current_value = Value::undefined();
-            state.frames.clear();
-            state.token_valid = false;
-            state.started = false;
+            state.reset(text.encode_utf16().collect(), false);
             store_reader_state(rt, id, state)?;
             Ok(Value::undefined())
         }
@@ -1536,14 +1424,7 @@ pub(crate) fn call_reader_method(
             if !args.is_empty() {
                 return Err(bsl_error("метод Закрыть не принимает аргументов"));
             }
-            state.source.clear();
-            state.pos = 0;
-            state.closed = true;
-            state.current_type = TYPE_NOTHING;
-            state.current_value = Value::undefined();
-            state.frames.clear();
-            state.token_valid = false;
-            state.started = false;
+            state.reset(Vec::new(), true);
             store_reader_state(rt, id, state)?;
             Ok(Value::undefined())
         }

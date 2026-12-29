@@ -1,5 +1,6 @@
 use std::io::{Read, Seek, SeekFrom, Write};
 
+use crate::args::string_arg;
 use crate::error::RuntimeError;
 use crate::filesystem;
 use crate::heap::{
@@ -135,7 +136,7 @@ fn base64_string_builtin(runtime: &mut Runtime, args: &[Value]) -> Result<Value,
 
 fn base64_value_builtin(runtime: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
     expect_exact_arg_count("Base64Значение", args, 1)?;
-    let text = string_value(runtime, args[0])?;
+    let text = string_arg(&runtime.heap, args[0])?;
     let data = crate::encoding::base64_decode(&text)?;
     let id = runtime.heap.alloc(HeapObject::BinaryData(BinaryDataState { data }));
     Ok(Value::obj(id))
@@ -192,20 +193,10 @@ pub(crate) fn new_memory_stream(runtime: &mut Runtime, args: &[Value]) -> Result
 
 pub(crate) fn new_binary_data(runtime: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
     expect_arg_range("ДвоичныеДанные", args, 1, 1)?;
-    let raw = string_value(runtime, args[0])?;
+    let raw = string_arg(&runtime.heap, args[0])?;
     let data = filesystem::read_binary_file(&raw)?;
     let id = runtime.heap.alloc(HeapObject::BinaryData(BinaryDataState { data }));
     Ok(Value::obj(id))
-}
-
-fn string_value(runtime: &Runtime, value: Value) -> Result<String, RuntimeError> {
-    if value.tag() != ValueTag::Str {
-        return Err(RuntimeError::TypeMismatch {
-            expected: "Строка",
-            actual: ops::type_name(&runtime.heap, value),
-        });
-    }
-    ops::decode_string(&runtime.heap, value)
 }
 
 fn binary_data_slice<'a>(runtime: &'a Runtime, value: Value) -> Result<&'a [u8], RuntimeError> {
@@ -220,27 +211,6 @@ fn binary_data_slice<'a>(runtime: &'a Runtime, value: Value) -> Result<&'a [u8],
         expected: "ДвоичныеДанные",
         actual: ops::type_name(&runtime.heap, value),
     })
-}
-
-fn write_path_from_value(runtime: &Runtime, value: Value) -> Result<String, RuntimeError> {
-    match value.tag() {
-        ValueTag::Str => string_value(runtime, value),
-        ValueTag::Obj => {
-            if let Some(id) = value.as_obj() {
-                if let Ok(HeapObject::File(state)) = runtime.heap.get(id) {
-                    return Ok(state.source.clone());
-                }
-            }
-            Err(RuntimeError::TypeMismatch {
-                expected: "Строка или Файл",
-                actual: ops::type_name(&runtime.heap, value),
-            })
-        }
-        _ => Err(RuntimeError::TypeMismatch {
-            expected: "Строка или Файл",
-            actual: ops::type_name(&runtime.heap, value),
-        }),
-    }
 }
 
 fn binary_data_slice_by_id<'a>(
@@ -277,7 +247,7 @@ pub(crate) fn call_binary_data_method(
         }
         "записать" | "write" => {
             expect_exact_arg_count(name, &args, 1)?;
-            let path = write_path_from_value(runtime, args[0])?;
+            let path = path_value(runtime, args[0])?;
             let data = binary_data_slice_by_id(runtime, id)?;
             filesystem::write_binary_file(&path, data)?;
             Ok(Value::undefined())
@@ -303,7 +273,7 @@ pub(crate) fn call_binary_data_method(
 fn encoding_from_value(runtime: &Runtime, value: Value) -> Result<String, RuntimeError> {
     match value.tag() {
         ValueTag::Str => {
-            let raw = string_value(runtime, value)?;
+            let raw = string_arg(&runtime.heap, value)?;
             filesystem::text_encoding_info(&raw)
                 .map(|(name, _)| name.to_string())
                 .ok_or_else(|| RuntimeError::Bsl(format!("Недопустимая кодировка текста: {raw}")))
@@ -420,7 +390,7 @@ fn binary_data_from_string_builtin(
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
     expect_arg_range(name, args, 1, 3)?;
-    let text = string_value(runtime, args[0])?;
+    let text = string_arg(&runtime.heap, args[0])?;
     let encoding = optional_text_encoding(runtime, args.get(1).copied())?;
     let add_bom = parse_bom_flag(runtime, args.get(2).copied())?;
     let data = string_to_binary_bytes(&text, encoding, add_bom);
@@ -877,7 +847,7 @@ pub(crate) fn call_data_writer_method(
         }
         "записатьсимволы" | "writechars" => {
             expect_arg_range(name, &args, 1, 2)?;
-            let text = string_value(runtime, args[0])?;
+            let text = string_arg(&runtime.heap, args[0])?;
             let encoding = data_writer_text_encoding(
                 runtime,
                 state.encoding.as_deref(),
@@ -889,7 +859,7 @@ pub(crate) fn call_data_writer_method(
         }
         "записатьстроку" | "writeline" => {
             expect_arg_range(name, &args, 1, 3)?;
-            let text = string_value(runtime, args[0])?;
+            let text = string_arg(&runtime.heap, args[0])?;
             let encoding = data_writer_text_encoding(
                 runtime,
                 state.encoding.as_deref(),
@@ -905,7 +875,7 @@ pub(crate) fn call_data_writer_method(
                 {
                     "\r\n".to_string()
                 }
-                Some(value) => string_value(runtime, value)?,
+                Some(value) => string_arg(&runtime.heap, value)?,
             };
             let mut bytes = filesystem::encode_text(&text, encoding);
             bytes.extend_from_slice(&filesystem::encode_text(&splitter, encoding));

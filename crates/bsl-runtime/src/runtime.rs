@@ -399,15 +399,155 @@ impl Runtime {
         }
     }
 
+    fn install_enum_global(&mut self, name: &str, values: &[&str]) {
+        let value = self.alloc_enum_type(name, values);
+        self.set_named_global(name, value);
+    }
+
+    fn install_standard_enums(&mut self) {
+        self.install_enum_global("НаправлениеСортировки", &["Возр", "Убыв"]);
+        self.install_enum_global("ДопустимыйЗнак", &["Любой", "Неотрицательный"]);
+        self.install_enum_global("ДопустимаяДлина", &["Переменная", "Фиксированная"]);
+        self.install_enum_global(
+            "СпособКодированияСтроки",
+            &["КодировкаURL", "URLВКодировкеURL"],
+        );
+        self.install_enum_global(
+            "ИспользованиеByteOrderMark",
+            &["Использовать", "НеИспользовать"],
+        );
+        self.install_enum_global("ПростоПеречисление", &["Элемент1", "Элемент2"]);
+        self.install_enum_global(
+            "КодировкаТекста",
+            &["ANSI", "OEM", "UTF8NoBOM", "UTF8", "UTF16"],
+        );
+        self.install_enum_global("ПорядокБайтов", &["LittleEndian", "BigEndian"]);
+        self.install_enum_global("ПозицияВПотоке", &["Начало", "Конец", "Текущая"]);
+        self.install_enum_global("ФорматДатыJSON", &["ISO", "JavaScript", "Microsoft"]);
+        self.install_enum_global(
+            "РасположениеПеременнойСреды",
+            &["Процесс", "Пользователь", "Машина"],
+        );
+        self.install_enum_global(
+            "СтатусСообщения",
+            &[
+                "БезСтатуса",
+                "Обычное",
+                "Информация",
+                "Внимание",
+                "Важное",
+                "ОченьВажное",
+            ],
+        );
+        self.install_enum_global(
+            "ТипУзлаXML",
+            &[
+                "Атрибут",
+                "Комментарий",
+                "ИнструкцияОбработки",
+                "НачалоЭлемента",
+                "КонецЭлемента",
+                "Текст",
+                "СекцияCDATA",
+                "СсылкаНаСущность",
+                "ОбъявлениеXML",
+                "ОпределениеТипаДокумента",
+                "ПробельныеСимволы",
+                "Ничего",
+            ],
+        );
+        self.install_enum_global("ПробельныеСимволыXML", &["ПоУмолчанию", "Сохранять"]);
+        self.install_enum_global("ТипПроверкиXML", &["НетПроверки", "СхемаXML"]);
+        self.install_enum_global(
+            "РежимОткрытияФайла",
+            &["Открыть", "Создать", "ОткрытьИлиСоздать", "Обрезать"],
+        );
+        self.install_enum_global(
+            "ДоступКФайлу",
+            &["Чтение", "Запись", "ЧтениеИЗапись"],
+        );
+        self.install_enum_global(
+            "ХешФункция",
+            &["MD5", "SHA1", "SHA256", "SHA384", "SHA512", "CRC32"],
+        );
+        self.install_enum_global(
+            "ВариантЗаписиДатыJSON",
+            &["ЛокальнаяДата", "ЛокальнаяДатаСоСмещением", "УниверсальнаяДата"],
+        );
+        self.install_enum_global("ПереносСтрокJSON", &["Авто", "Windows", "Unix", "Нет"]);
+        self.install_enum_global(
+            "ЭкранированиеСимволовJSON",
+            &["Нет", "СимволыВнеASCII", "СимволыВнеBMP"],
+        );
+        self.install_enum_global(
+            "ТипЗначенияJSON",
+            &[
+                "Null",
+                "Комментарий",
+                "ИмяСвойства",
+                "КонецМассива",
+                "КонецОбъекта",
+                "НачалоМассива",
+                "НачалоОбъекта",
+                "Ничего",
+                "Строка",
+                "Число",
+                "Булево",
+            ],
+        );
+        self.install_enum_global(
+            "ЦветКонсоли",
+            &[
+                "Черный",
+                "ТемноСиний",
+                "ТемноЗеленый",
+                "ТемноБирюзовый",
+                "ТемноКрасный",
+                "ТемноМалиновый",
+                "ТемноЖелтый",
+                "Серый",
+                "ТемноСерый",
+                "Синий",
+                "Зеленый",
+                "Бирюзовый",
+                "Красный",
+                "Малиновый",
+                "Желтый",
+                "Белый",
+            ],
+        );
+        self.install_enum_global(
+            "ТипПлатформы",
+            &["Windows_x86", "Windows_x86_64", "Linux_x86", "Linux_x86_64"],
+        );
+        self.install_enum_global(
+            "СпециальнаяПапка",
+            &[
+                "МоиДокументы",
+                "ДанныеПриложений",
+                "ЛокальныйКаталогДанныхПриложений",
+                "РабочийСтол",
+                "КаталогРабочийСтол",
+                "МояМузыка",
+                "МоиРисунки",
+                "Шаблоны",
+                "МоиВидеозаписи",
+                "ОбщиеШаблоны",
+                "ПрофильПользователя",
+                "ОбщийКаталогДанныхПриложений",
+                "ОбщийКаталогДанныхПриложения",
+            ],
+        );
+    }
+
     pub fn install_standard_globals(&mut self) {
+        self.install_standard_enums();
         let direction_id = self.heap.alloc(HeapObject::Structure(vec![
             ("СНачала".to_string(), Value::int(0)),
             ("СКонца".to_string(), Value::int(1)),
         ]));
         let direction = Value::obj(direction_id);
         self.set_named_global("НаправлениеПоиска", direction);
-        let sort_direction = self.alloc_enum_type("НаправлениеСортировки", &["Возр", "Убыв"]);
-        self.set_named_global("НаправлениеСортировки", sort_direction);
         let date_parts_id = self.heap.alloc(HeapObject::Structure(vec![
             ("Дата".to_string(), Value::int(collections::DATE_PART_DATE)),
             (
@@ -432,182 +572,13 @@ impl Runtime {
         let symbols = Value::obj(symbols_id);
         self.set_named_global("Символы", symbols);
         self.set_named_global("Chars", symbols);
-        let allowed_sign = self.alloc_enum_type("ДопустимыйЗнак", &["Любой", "Неотрицательный"]);
-        self.set_named_global("допустимыйзнак", allowed_sign);
-        let allowed_length =
-            self.alloc_enum_type("ДопустимаяДлина", &["Переменная", "Фиксированная"]);
-        self.set_named_global("ДопустимаяДлина", allowed_length);
         let background_jobs = self.alloc_structure();
         self.set_named_global("ФоновыеЗадания", background_jobs);
         self.set_named_global("BackgroundJobs", background_jobs);
-        let string_encoding_mode = self.alloc_enum_type(
-            "СпособКодированияСтроки",
-            &["КодировкаURL", "URLВКодировкеURL"],
-        );
-        self.set_named_global("СпособКодированияСтроки", string_encoding_mode);
-        let byte_order_mark =
-            self.alloc_enum_type("ИспользованиеByteOrderMark", &["Использовать", "НеИспользовать"]);
-        self.set_named_global("ИспользованиеByteOrderMark", byte_order_mark);
-        let simple_enum =
-            self.alloc_enum_type("ПростоПеречисление", &["Элемент1", "Элемент2"]);
-        self.set_named_global("простоперечисление", simple_enum);
-        let text_encoding = self.alloc_enum_type(
-            "КодировкаТекста",
-            &["ANSI", "OEM", "UTF8NoBOM", "UTF8", "UTF16"],
-        );
-        self.set_named_global("КодировкаТекста", text_encoding);
-        let byte_order = self.alloc_enum_type("ПорядокБайтов", &["LittleEndian", "BigEndian"]);
-        self.set_named_global("ПорядокБайтов", byte_order);
-        let stream_position =
-            self.alloc_enum_type("ПозицияВПотоке", &["Начало", "Конец", "Текущая"]);
-        self.set_named_global("ПозицияВПотоке", stream_position);
-        let date_format = self.alloc_enum_type(
-            "ФорматДатыJSON",
-            &["ISO", "JavaScript", "Microsoft"],
-        );
-        self.set_named_global("ФорматДатыJSON", date_format);
-        let env_location = self.alloc_enum_type(
-            "РасположениеПеременнойСреды",
-            &["Процесс", "Пользователь", "Машина"],
-        );
-        self.set_named_global("РасположениеПеременнойСреды", env_location);
         let empty_args = self.heap.alloc(HeapObject::FixedArray(Vec::new()));
         self.set_named_global("АргументыКоманднойСтроки", Value::obj(empty_args));
-        let message_status = self.alloc_enum_type(
-            "СтатусСообщения",
-            &[
-                "БезСтатуса",
-                "Обычное",
-                "Информация",
-                "Внимание",
-                "Важное",
-                "ОченьВажное",
-            ],
-        );
-        self.set_named_global("СтатусСообщения", message_status);
-        let xml_node_type = self.alloc_enum_type(
-            "ТипУзлаXML",
-            &[
-                "Атрибут",
-                "Комментарий",
-                "ИнструкцияОбработки",
-                "НачалоЭлемента",
-                "КонецЭлемента",
-                "Текст",
-                "СекцияCDATA",
-                "СсылкаНаСущность",
-                "ОбъявлениеXML",
-                "ОпределениеТипаДокумента",
-                "ПробельныеСимволы",
-                "Ничего",
-            ],
-        );
-        self.set_named_global("ТипУзлаXML", xml_node_type);
-        let xml_whitespace = self.alloc_enum_type(
-            "ПробельныеСимволыXML",
-            &["ПоУмолчанию", "Сохранять"],
-        );
-        self.set_named_global("ПробельныеСимволыXML", xml_whitespace);
-        let xml_validation = self.alloc_enum_type(
-            "ТипПроверкиXML",
-            &["НетПроверки", "СхемаXML"],
-        );
-        self.set_named_global("ТипПроверкиXML", xml_validation);
-        let file_open_mode = self.alloc_enum_type(
-            "РежимОткрытияФайла",
-            &["Открыть", "Создать", "ОткрытьИлиСоздать", "Обрезать"],
-        );
-        self.set_named_global("РежимОткрытияФайла", file_open_mode);
-        let file_access = self.alloc_enum_type(
-            "ДоступКФайлу",
-            &["Чтение", "Запись", "ЧтениеИЗапись"],
-        );
-        self.set_named_global("ДоступКФайлу", file_access);
         let file_streams = crate::streams::new_file_streams_object(self);
         self.set_named_global("ФайловыеПотоки", file_streams);
-        let hash_function = self.alloc_enum_type(
-            "ХешФункция",
-            &["MD5", "SHA1", "SHA256", "SHA384", "SHA512", "CRC32"],
-        );
-        self.set_named_global("ХешФункция", hash_function);
-        let date_variant = self.alloc_enum_type(
-            "ВариантЗаписиДатыJSON",
-            &["ЛокальнаяДата", "ЛокальнаяДатаСоСмещением", "УниверсальнаяДата"],
-        );
-        self.set_named_global("ВариантЗаписиДатыJSON", date_variant);
-        let line_break = self.alloc_enum_type(
-            "ПереносСтрокJSON",
-            &["Авто", "Windows", "Unix", "Нет"],
-        );
-        self.set_named_global("ПереносСтрокJSON", line_break);
-        let escape_characters = self.alloc_enum_type(
-            "ЭкранированиеСимволовJSON",
-            &["Нет", "СимволыВнеASCII", "СимволыВнеBMP"],
-        );
-        self.set_named_global("ЭкранированиеСимволовJSON", escape_characters);
-        let json_value_type = self.alloc_enum_type(
-            "ТипЗначенияJSON",
-            &[
-                "Null",
-                "Комментарий",
-                "ИмяСвойства",
-                "КонецМассива",
-                "КонецОбъекта",
-                "НачалоМассива",
-                "НачалоОбъекта",
-                "Ничего",
-                "Строка",
-                "Число",
-                "Булево",
-            ],
-        );
-        self.set_named_global("ТипЗначенияJSON", json_value_type);
-        let console_colors = self.alloc_enum_type(
-            "ЦветКонсоли",
-            &[
-                "Черный",
-                "ТемноСиний",
-                "ТемноЗеленый",
-                "ТемноБирюзовый",
-                "ТемноКрасный",
-                "ТемноМалиновый",
-                "ТемноЖелтый",
-                "Серый",
-                "ТемноСерый",
-                "Синий",
-                "Зеленый",
-                "Бирюзовый",
-                "Красный",
-                "Малиновый",
-                "Желтый",
-                "Белый",
-            ],
-        );
-        self.set_named_global("ЦветКонсоли", console_colors);
-        let platform_types = self.alloc_enum_type(
-            "ТипПлатформы",
-            &["Windows_x86", "Windows_x86_64", "Linux_x86", "Linux_x86_64"],
-        );
-        self.set_named_global("ТипПлатформы", platform_types);
-        let special_folders = self.alloc_enum_type(
-            "СпециальнаяПапка",
-            &[
-                "МоиДокументы",
-                "ДанныеПриложений",
-                "ЛокальныйКаталогДанныхПриложений",
-                "РабочийСтол",
-                "КаталогРабочийСтол",
-                "МояМузыка",
-                "МоиРисунки",
-                "Шаблоны",
-                "МоиВидеозаписи",
-                "ОбщиеШаблоны",
-                "ПрофильПользователя",
-                "ОбщийКаталогДанныхПриложений",
-                "ОбщийКаталогДанныхПриложения",
-            ],
-        );
-        self.set_named_global("СпециальнаяПапка", special_folders);
         let console_id = self.heap.alloc(HeapObject::Console);
         self.set_named_global("Консоль", Value::obj(console_id));
         self.set_named_global("Console", Value::obj(console_id));
@@ -679,6 +650,20 @@ impl Runtime {
         }
     }
 
+    fn member_property_or_method(
+        &mut self,
+        object: Value,
+        name: &str,
+        property: Option<Value>,
+        is_method: bool,
+    ) -> Result<Value, RuntimeError> {
+        if let Some(value) = property {
+            Ok(value)
+        } else {
+            self.member_bound_or_unknown(object, name, is_method)
+        }
+    }
+
     pub fn member_get(&mut self, object: Value, name: &str) -> Result<Value, RuntimeError> {
         let object_id = match object.tag() {
             ValueTag::Obj => object.as_obj().ok_or(RuntimeError::InvalidHandle)?,
@@ -697,18 +682,23 @@ impl Runtime {
                 self.member_bound_or_unknown(object, name, collections::is_fixed_array_method(name))
             }
             ObjectKind::Structure => {
-                if let Some(value) = collections::structure_get_field(&self.heap, object_id, name)? {
-                    return Ok(value);
-                }
-                self.member_bound_or_unknown(object, name, collections::is_structure_method(name))
+                let property = collections::structure_get_field(&self.heap, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    collections::is_structure_method(name),
+                )
             }
             ObjectKind::FixedStructure => {
-                if let Some(value) =
-                    collections::fixed_structure_get_field(&self.heap, object_id, name)?
-                {
-                    return Ok(value);
-                }
-                self.member_bound_or_unknown(object, name, collections::is_fixed_structure_method(name))
+                let property =
+                    collections::fixed_structure_get_field(&self.heap, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    collections::is_fixed_structure_method(name),
+                )
             }
             ObjectKind::Map => {
                 self.member_bound_or_unknown(object, name, collections::is_map_method(name))
@@ -717,24 +707,22 @@ impl Runtime {
                 self.member_bound_or_unknown(object, name, collections::is_fixed_map_method(name))
             }
             ObjectKind::JsonReader => {
-                if let Some(value) =
-                    crate::json::reader_get_property(self, object_id, name)?
-                {
-                    Ok(value)
-                } else {
-                    self.member_bound_or_unknown(object, name, crate::json::is_reader_method(name))
-                }
+                let property = crate::json::reader_get_property(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    crate::json::is_reader_method(name),
+                )
             }
             ObjectKind::JsonWriter => {
-                if let Some(value) =
-                    crate::json::writer_get_property(self, object_id, name)?
-                {
-                    Ok(value)
-                } else if crate::json::is_writer_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                let property = crate::json::writer_get_property(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    crate::json::is_writer_method(name),
+                )
             }
             ObjectKind::JsonWriteParams => {
                 if let Some(value) =
@@ -746,73 +734,62 @@ impl Runtime {
                 }
             }
             ObjectKind::XmlWriter => {
-                if let Some(value) =
-                    crate::xml_stream::writer_get_property(self, object_id, name)?
-                {
-                    Ok(value)
-                } else if crate::xml_stream::is_writer_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                let property = crate::xml_stream::writer_get_property(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    crate::xml_stream::is_writer_method(name),
+                )
             }
             ObjectKind::XmlReader => {
-                if let Some(value) =
-                    crate::xml_stream::reader_get_property(self, object_id, name)?
-                {
-                    Ok(value)
-                } else if crate::xml_stream::is_reader_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                let property = crate::xml_stream::reader_get_property(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    crate::xml_stream::is_reader_method(name),
+                )
             }
             ObjectKind::XmlContext { owner, reader } => {
-                if let Some(value) = crate::xml_stream::context_get_property(
-                    self, owner, reader, name,
-                )? {
-                    Ok(value)
-                } else if matches!(
-                    crate::ops::lower_name(name).as_str(),
-                    "соответствияпространствимен"
-                        | "namespacemappings"
-                        | "uriпространствимен"
-                        | "uriпространстваимен"
-                        | "namespaceuris"
-                        | "найтиuriпространстваимен"
-                        | "lookupnamespace"
-                ) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                let property =
+                    crate::xml_stream::context_get_property(self, owner, reader, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    crate::xml_stream::is_context_method(name),
+                )
             }
             ObjectKind::ValueList => {
-                if let Some(value) =
-                    collections::value_list_get_property(&self.heap, object_id, name)?
-                {
-                    return Ok(value);
-                }
-                self.member_bound_or_unknown(object, name, collections::is_value_list_method(name))
+                let property =
+                    collections::value_list_get_property(&self.heap, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    collections::is_value_list_method(name),
+                )
             }
             ObjectKind::ValueListItem => {
-                if let Some(value) =
-                    collections::value_list_item_get_property(&self.heap, object_id, name)?
-                {
-                    return Ok(value);
-                }
-                self.member_bound_or_unknown(object, name, collections::is_value_list_item_method(name))
+                let property =
+                    collections::value_list_item_get_property(&self.heap, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    collections::is_value_list_item_method(name),
+                )
             }
             ObjectKind::TypeDescription => {
-                if let Some(value) =
-                    collections::type_description_get_property(&self.heap, object_id, name)?
-                {
-                    Ok(value)
-                } else if collections::is_type_description_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                let property =
+                    collections::type_description_get_property(&self.heap, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    collections::is_type_description_method(name),
+                )
             }
             ObjectKind::BinaryQualifiers => {
                 if let Some(value) =
@@ -851,16 +828,22 @@ impl Runtime {
                 }
             }
             ObjectKind::ValueTable => {
-                if let Some(value) = table::table_get_property(self, object_id, name)? {
-                    return Ok(value);
-                }
-                self.member_bound_or_unknown(object, name, table::is_table_method(name))
+                let property = table::table_get_property(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    table::is_table_method(name),
+                )
             }
             ObjectKind::TableColumns => {
-                if let Some(value) = table::table_columns_get_property(self, object_id, name)? {
-                    return Ok(value);
-                }
-                self.member_bound_or_unknown(object, name, table::is_table_columns_method(name))
+                let property = table::table_columns_get_property(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    table::is_table_columns_method(name),
+                )
             }
             ObjectKind::TableColumn => {
                 if let Some(value) = table::table_column_get_property(self, object_id, name)? {
@@ -869,16 +852,22 @@ impl Runtime {
                 Err(RuntimeError::UnknownMember(name.to_string()))
             }
             ObjectKind::TableRow => {
-                if let Some(value) = table::table_row_get_property(self, object_id, name)? {
-                    return Ok(value);
-                }
-                self.member_bound_or_unknown(object, name, table::is_table_row_method(name))
+                let property = table::table_row_get_property(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    table::is_table_row_method(name),
+                )
             }
             ObjectKind::TableIndices => {
-                if let Some(value) = table::table_indices_member_get(self, object_id, name)? {
-                    return Ok(value);
-                }
-                self.member_bound_or_unknown(object, name, table::is_table_indices_method(name))
+                let property = table::table_indices_member_get(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    table::is_table_indices_method(name),
+                )
             }
             ObjectKind::TableIndex => {
                 if let Some(value) = table::table_index_member_get(self, object_id, name)? {
@@ -887,16 +876,22 @@ impl Runtime {
                 Err(RuntimeError::UnknownMember(name.to_string()))
             }
             ObjectKind::ValueTree => {
-                if let Some(value) = tree::tree_get_property(self, object_id, name)? {
-                    return Ok(value);
-                }
-                self.member_bound_or_unknown(object, name, tree::is_tree_method(name))
+                let property = tree::tree_get_property(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    tree::is_tree_method(name),
+                )
             }
             ObjectKind::TreeColumns => {
-                if let Some(value) = tree::tree_columns_get_property(self, object_id, name)? {
-                    return Ok(value);
-                }
-                self.member_bound_or_unknown(object, name, tree::is_tree_columns_method(name))
+                let property = tree::tree_columns_get_property(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    tree::is_tree_columns_method(name),
+                )
             }
             ObjectKind::TreeColumn => {
                 if let Some(value) = tree::tree_column_get_property(self, object_id, name)? {
@@ -905,16 +900,22 @@ impl Runtime {
                 Err(RuntimeError::UnknownMember(name.to_string()))
             }
             ObjectKind::TreeRow => {
-                if let Some(value) = tree::tree_row_get_property(self, object_id, name)? {
-                    return Ok(value);
-                }
-                self.member_bound_or_unknown(object, name, tree::is_tree_row_method(name))
+                let property = tree::tree_row_get_property(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    tree::is_tree_row_method(name),
+                )
             }
             ObjectKind::TreeRows => {
-                if let Some(value) = tree::tree_rows_member_get(self, object_id, name)? {
-                    return Ok(value);
-                }
-                self.member_bound_or_unknown(object, name, tree::is_tree_rows_method(name))
+                let property = tree::tree_rows_member_get(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    tree::is_tree_rows_method(name),
+                )
             }
             ObjectKind::RandomGenerator => {
                 let supported = matches!(
@@ -935,57 +936,49 @@ impl Runtime {
                 self.member_bound_or_unknown(object, name, supported)
             }
             ObjectKind::Process => {
-                if let Some(value) =
-                    crate::process::process_get_property(self, object_id, name)?
-                {
-                    Ok(value)
-                } else if crate::process::is_process_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                let property = crate::process::process_get_property(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    crate::process::is_process_method(name),
+                )
             }
             ObjectKind::ProcessStream => {
-                if let Some(value) =
-                    crate::process::stream_get_property(self, object_id, name)?
-                {
-                    Ok(value)
-                } else if crate::process::is_stream_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                let property = crate::process::stream_get_property(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    crate::process::is_stream_method(name),
+                )
             }
             ObjectKind::Console => {
-                if let Some(value) = crate::console::console_get_property(self, name)? {
-                    Ok(value)
-                } else if crate::console::is_console_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                let property = crate::console::console_get_property(self, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    crate::console::is_console_method(name),
+                )
             }
             ObjectKind::ConsoleStream => {
-                if let Some(value) =
-                    crate::process::stream_get_property(self, object_id, name)?
-                {
-                    Ok(value)
-                } else if crate::process::is_stream_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                let property = crate::process::stream_get_property(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    crate::process::is_stream_method(name),
+                )
             }
             ObjectKind::SystemInfo => {
-                if let Some(value) =
-                    crate::system_info::system_info_get_property(self, name)?
-                {
-                    Ok(value)
-                } else if crate::system_info::is_system_info_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                let property = crate::system_info::system_info_get_property(self, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    crate::system_info::is_system_info_method(name),
+                )
             }
             ObjectKind::DriveInfo => {
                 if let Some(value) =
@@ -1042,39 +1035,32 @@ impl Runtime {
                 self.member_bound_or_unknown(object, name, is_text_reader_method(name))
             }
             ObjectKind::TextDocument => {
-                if let Some(value) = crate::text_document::get_property(self, object_id, name)? {
-                    Ok(value)
-                } else if crate::text_document::is_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                let property = crate::text_document::get_property(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    crate::text_document::is_method(name),
+                )
             }
             ObjectKind::MemoryStream => {
-                if let Some(value) =
-                    crate::streams::memory_stream_get_property(self, object_id, name)?
-                {
-                    Ok(value)
-                } else {
-                    self.member_bound_or_unknown(
-                        object,
-                        name,
-                        crate::streams::is_memory_stream_method(name),
-                    )
-                }
+                let property =
+                    crate::streams::memory_stream_get_property(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    crate::streams::is_memory_stream_method(name),
+                )
             }
             ObjectKind::FileStream => {
-                if let Some(value) =
-                    crate::streams::file_stream_get_property(self, object_id, name)?
-                {
-                    Ok(value)
-                } else {
-                    self.member_bound_or_unknown(
-                        object,
-                        name,
-                        crate::streams::is_file_stream_method(name),
-                    )
-                }
+                let property = crate::streams::file_stream_get_property(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    crate::streams::is_file_stream_method(name),
+                )
             }
             ObjectKind::FileStreams => {
                 self.member_bound_or_unknown(object, name, crate::streams::is_file_streams_method(name))
@@ -1083,22 +1069,22 @@ impl Runtime {
                 self.member_bound_or_unknown(object, name, crate::streams::is_data_reader_method(name))
             }
             ObjectKind::HashingData => {
-                if let Some(value) = crate::hashing::get_property(self, object_id, name)? {
-                    Ok(value)
-                } else {
-                    self.member_bound_or_unknown(object, name, crate::hashing::is_hashing_method(name))
-                }
+                let property = crate::hashing::get_property(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    crate::hashing::is_hashing_method(name),
+                )
             }
             ObjectKind::BinaryBuffer => {
-                if let Some(value) = crate::binary_buffer::get_property(self, object_id, name)? {
-                    Ok(value)
-                } else {
-                    self.member_bound_or_unknown(
-                        object,
-                        name,
-                        crate::binary_buffer::is_buffer_method(name),
-                    )
-                }
+                let property = crate::binary_buffer::get_property(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    crate::binary_buffer::is_buffer_method(name),
+                )
             }
             ObjectKind::BinaryData => {
                 self.member_bound_or_unknown(object, name, crate::streams::is_binary_data_method(name))
@@ -1164,42 +1150,40 @@ impl Runtime {
                 }
             }
             ObjectKind::HttpConnection => {
-                if let Some(value) = crate::http::connection_member_get(self, object_id, name)? {
-                    Ok(value)
-                } else if crate::http::is_connection_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                let property = crate::http::connection_member_get(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    crate::http::is_connection_method(name),
+                )
             }
             ObjectKind::InternetProxy => {
-                if let Some(value) =
-                    crate::http::proxy_member_get(self, object_id, name)?
-                {
-                    Ok(value)
-                } else if crate::http::is_proxy_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                let property = crate::http::proxy_member_get(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    crate::http::is_proxy_method(name),
+                )
             }
             ObjectKind::HttpRequest => {
-                if let Some(value) = crate::http::request_member_get(self, object_id, name)? {
-                    Ok(value)
-                } else if crate::http::is_request_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                let property = crate::http::request_member_get(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    crate::http::is_request_method(name),
+                )
             }
             ObjectKind::HttpResponse => {
-                if let Some(value) = crate::http::response_member_get(self, object_id, name)? {
-                    Ok(value)
-                } else if crate::http::is_response_method(name) {
-                    Ok(self.make_bound_method(object, name))
-                } else {
-                    Err(RuntimeError::UnknownMember(name.to_string()))
-                }
+                let property = crate::http::response_member_get(self, object_id, name)?;
+                self.member_property_or_method(
+                    object,
+                    name,
+                    property,
+                    crate::http::is_response_method(name),
+                )
             }
             ObjectKind::Host(host_id) => {
                 let found = {

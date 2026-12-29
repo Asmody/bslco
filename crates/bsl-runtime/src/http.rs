@@ -12,6 +12,7 @@ use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use crate::args::{bool_arg, bsl, is_missing};
 use crate::error::RuntimeError;
 use crate::filesystem;
 use crate::heap::{
@@ -76,10 +77,6 @@ pub struct HttpResponseData {
     pub status: i64,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
-}
-
-fn bsl(message: impl Into<String>) -> RuntimeError {
-    RuntimeError::Bsl(message.into())
 }
 
 /// Returns whether a BSL string looks like an `http://` or `https://` URL.
@@ -913,13 +910,6 @@ fn string_value(runtime: &Runtime, value: Value, context: &str) -> Result<String
     ops::decode_string(&runtime.heap, value)
 }
 
-fn is_missing(value: Value) -> bool {
-    matches!(
-        value.tag(),
-        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
-    )
-}
-
 fn optional_string_arg(
     runtime: &Runtime,
     value: Option<&Value>,
@@ -1043,17 +1033,7 @@ pub(crate) fn new_proxy_object(
             "Слишком много фактических параметров для конструктора ИнтернетПрокси".to_string(),
         ));
     }
-    let use_default = match args.first().copied() {
-        None => true,
-        Some(value) if is_missing(value) => true,
-        Some(value) if value.tag() == ValueTag::Bool => value.as_bool().unwrap_or(true),
-        Some(value) => {
-            return Err(RuntimeError::TypeMismatch {
-                expected: "Булево",
-                actual: ops::type_name(&runtime.heap, value),
-            })
-        }
-    };
+    let use_default = bool_arg(&runtime.heap, args.first().copied(), true)?;
     let state = InternetProxyState {
         use_default,
         entries: HashMap::new(),
@@ -1123,16 +1103,8 @@ pub(crate) fn call_proxy_method(
             if !(1..=65535).contains(&port) {
                 return Err(bsl(format!("Некорректный порт прокси: {port}")));
             }
-            let user = match args.get(3).copied() {
-                Some(value) if is_missing(value) => None,
-                Some(value) => Some(string_value(runtime, value, "пользователя прокси")?),
-                None => None,
-            };
-            let password = match args.get(4).copied() {
-                Some(value) if is_missing(value) => None,
-                Some(value) => Some(string_value(runtime, value, "пароля прокси")?),
-                None => None,
-            };
+            let user = optional_string_arg(runtime, args.get(3), "пользователя прокси")?;
+            let password = optional_string_arg(runtime, args.get(4), "пароля прокси")?;
             state.entries.insert(
                 protocol,
                 ProxyEntryState {
@@ -1441,6 +1413,18 @@ fn request_object_state(runtime: &Runtime, value: Value) -> Result<HttpRequestSt
     })
 }
 
+fn standard_http_method(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "получить" | "get" => "GET",
+        "записать" | "put" => "PUT",
+        "отправитьдляобработки" | "post" => "POST",
+        "удалить" | "delete" => "DELETE",
+        "изменить" | "patch" => "PATCH",
+        "получитьзаголовки" | "head" => "HEAD",
+        _ => return None,
+    })
+}
+
 pub(crate) fn call_connection_method(
     runtime: &mut Runtime,
     id: ObjId,
@@ -1459,37 +1443,15 @@ pub(crate) fn call_connection_method(
         ));
     }
     let lower = crate::ops::lower_name(name);
-    let (method, request_data) = match lower.as_str() {
-        "получить" | "get" => {
-            expect_arg_count(name, &args, 1, 1)?;
-            ("GET".to_string(), request_object_state(runtime, args[0])?)
-        }
-        "записать" | "put" => {
-            expect_arg_count(name, &args, 1, 1)?;
-            ("PUT".to_string(), request_object_state(runtime, args[0])?)
-        }
-        "отправитьдляобработки" | "post" => {
-            expect_arg_count(name, &args, 1, 1)?;
-            ("POST".to_string(), request_object_state(runtime, args[0])?)
-        }
-        "удалить" | "delete" => {
-            expect_arg_count(name, &args, 1, 1)?;
-            ("DELETE".to_string(), request_object_state(runtime, args[0])?)
-        }
-        "изменить" | "patch" => {
-            expect_arg_count(name, &args, 1, 1)?;
-            ("PATCH".to_string(), request_object_state(runtime, args[0])?)
-        }
-        "получитьзаголовки" | "head" => {
-            expect_arg_count(name, &args, 1, 1)?;
-            ("HEAD".to_string(), request_object_state(runtime, args[0])?)
-        }
-        "вызватьhttpметод" | "callhttpmethod" => {
-            expect_arg_count(name, &args, 2, 2)?;
-            let method = string_value(runtime, args[0], "HTTP-метода")?;
-            (method.to_ascii_uppercase(), request_object_state(runtime, args[1])?)
-        }
-        _ => return Err(RuntimeError::UnknownMethod(name.to_string())),
+    let (method, request_data) = if let Some(method) = standard_http_method(lower.as_ref()) {
+        expect_arg_count(name, &args, 1, 1)?;
+        (method.to_string(), request_object_state(runtime, args[0])?)
+    } else if matches!(lower.as_str(), "вызватьhttpметод" | "callhttpmethod") {
+        expect_arg_count(name, &args, 2, 2)?;
+        let method = string_value(runtime, args[0], "HTTP-метода")?;
+        (method.to_ascii_uppercase(), request_object_state(runtime, args[1])?)
+    } else {
+        return Err(RuntimeError::UnknownMethod(name.to_string()));
     };
     let mut headers = request_data.headers.clone();
     if let Some(user) = state.user.as_deref() {

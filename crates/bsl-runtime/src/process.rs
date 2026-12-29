@@ -10,15 +10,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::args::{bool_arg, bsl, optional_string, string_arg};
 use crate::error::RuntimeError;
 use crate::heap::{HeapObject, TextEncoding};
 use crate::ops;
 use crate::runtime::Runtime;
 use crate::value::{Value, ValueTag};
-
-fn bsl(message: impl Into<String>) -> RuntimeError {
-    RuntimeError::Bsl(message.into())
-}
 
 #[derive(Debug)]
 pub struct ProcessBuffer {
@@ -130,12 +127,14 @@ fn current_process_name() -> String {
         .unwrap_or_else(|| "process".to_string())
 }
 
-fn current_process_object() -> ProcessState {
+/// Snapshot state for a process that is already running and cannot be
+/// controlled through a child handle.
+fn process_snapshot(pid: u32, name: String, is_current: bool) -> ProcessState {
     ProcessState {
         inner: Rc::new(RefCell::new(ProcessInner {
             command: String::new(),
-            pid: std::process::id(),
-            name: current_process_name(),
+            pid,
+            name,
             encoding: TextEncoding::Utf8NoBom,
             redirect_output: false,
             redirect_input: false,
@@ -147,56 +146,16 @@ fn current_process_object() -> ProcessState {
             stderr_reader: None,
             stdout: ProcessBufferHandle::new(),
             stderr: ProcessBufferHandle::new(),
+            stdin: Arc::new(Mutex::new(None)),
             current_dir: None,
             env: None,
-            stdin: Arc::new(Mutex::new(None)),
-            is_current: true,
+            is_current,
         })),
     }
 }
 
-fn string_arg(rt: &Runtime, value: Value) -> Result<String, RuntimeError> {
-    if value.tag() != ValueTag::Str {
-        return Err(RuntimeError::TypeMismatch {
-            expected: "Строка",
-            actual: ops::type_name(&rt.heap, value),
-        });
-    }
-    ops::decode_string(&rt.heap, value)
-}
-
-fn optional_string(rt: &Runtime, value: Option<Value>) -> Result<Option<String>, RuntimeError> {
-    match value {
-        None => Ok(None),
-        Some(value)
-            if matches!(
-                value.tag(),
-                ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
-            ) =>
-        {
-            Ok(None)
-        }
-        Some(value) => Ok(Some(string_arg(rt, value)?)),
-    }
-}
-
-fn bool_arg(rt: &Runtime, value: Option<Value>, default: bool) -> Result<bool, RuntimeError> {
-    match value {
-        None => Ok(default),
-        Some(value)
-            if matches!(
-                value.tag(),
-                ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
-            ) =>
-        {
-            Ok(default)
-        }
-        Some(value) if value.tag() == ValueTag::Bool => Ok(value.as_bool().unwrap_or(default)),
-        Some(value) => Err(RuntimeError::TypeMismatch {
-            expected: "Булево",
-            actual: ops::type_name(&rt.heap, value),
-        }),
-    }
+fn current_process_object() -> ProcessState {
+    process_snapshot(std::process::id(), current_process_name(), true)
 }
 
 fn encoding_from_value(rt: &Runtime, value: Option<Value>) -> Result<TextEncoding, RuntimeError> {
@@ -210,7 +169,7 @@ fn encoding_from_value(rt: &Runtime, value: Option<Value>) -> Result<TextEncodin
         return Ok(TextEncoding::Utf8NoBom);
     }
     if value.tag() == ValueTag::Str {
-        let text = string_arg(rt, value)?;
+        let text = string_arg(&rt.heap, value)?;
         return filesystem_encoding(&text).ok_or_else(|| {
             bsl(format!("Недопустимая кодировка текста: {text}"))
         });
@@ -261,12 +220,12 @@ fn env_from_value(
     match rt.heap.get(id)? {
         HeapObject::Map(map) => {
             for (key, item) in map.live_entries() {
-                out.push((string_arg(rt, *key)?, string_arg(rt, *item)?));
+                out.push((string_arg(&rt.heap, *key)?, string_arg(&rt.heap, *item)?));
             }
         }
         HeapObject::FixedMap(entries) => {
             for (key, item) in entries {
-                out.push((string_arg(rt, *key)?, string_arg(rt, *item)?));
+                out.push((string_arg(&rt.heap, *key)?, string_arg(&rt.heap, *item)?));
             }
         }
         _ => {
@@ -442,6 +401,32 @@ fn readers_done(inner: &ProcessInner) -> bool {
     done(&inner.stdout_reader) && done(&inner.stderr_reader)
 }
 
+fn join_reader_threads(state: &ProcessState) {
+    let (stdout_reader, stderr_reader) = {
+        let mut inner = state.inner.borrow_mut();
+        (inner.stdout_reader.take(), inner.stderr_reader.take())
+    };
+    if let Some(handle) = stdout_reader {
+        let _ = handle.join();
+    }
+    if let Some(handle) = stderr_reader {
+        let _ = handle.join();
+    }
+}
+
+fn output_buffer(owner: &ProcessState, kind: ProcessStreamKind) -> Option<ProcessBufferHandle> {
+    match kind {
+        ProcessStreamKind::Stdout => Some(owner.inner.borrow().stdout.clone()),
+        ProcessStreamKind::Stderr => Some(owner.inner.borrow().stderr.clone()),
+        ProcessStreamKind::Stdin => None,
+    }
+}
+
+fn buffer_has_data(buffer: &ProcessBufferHandle) -> bool {
+    let guard = buffer.inner.lock().unwrap_or_else(|p| p.into_inner());
+    !guard.closed && guard.pos < guard.bytes.len()
+}
+
 fn refresh_exit(inner: &mut ProcessInner) {
     if inner.exited || inner.is_current {
         return;
@@ -462,10 +447,10 @@ pub(crate) fn new_process_object(rt: &mut Runtime, args: &[Value]) -> Result<Val
             actual: args.len().to_string(),
         });
     }
-    let command = string_arg(rt, args[0])?;
-    let current_dir = optional_string(rt, args.get(1).copied())?;
-    let redirect_output = bool_arg(rt, args.get(2).copied(), false)?;
-    let redirect_input = bool_arg(rt, args.get(3).copied(), false)?;
+    let command = string_arg(&rt.heap, args[0])?;
+    let current_dir = optional_string(&rt.heap, args.get(1).copied())?;
+    let redirect_output = bool_arg(&rt.heap, args.get(2).copied(), false)?;
+    let redirect_input = bool_arg(&rt.heap, args.get(3).copied(), false)?;
     let encoding = encoding_from_value(rt, args.get(4).copied())?;
     let env = env_from_value(rt, args.get(5).copied())?;
     let initial_name = split_command_line(&command)
@@ -511,9 +496,9 @@ pub(crate) fn run_application(rt: &mut Runtime, args: &[Value]) -> Result<Value,
             actual: deref.len().to_string(),
         });
     }
-    let command_line = string_arg(rt, deref[0])?;
-    let dir = optional_string(rt, deref.get(1).copied())?;
-    let wait = bool_arg(rt, deref.get(2).copied(), false)?;
+    let command_line = string_arg(&rt.heap, deref[0])?;
+    let dir = optional_string(&rt.heap, deref.get(1).copied())?;
+    let wait = bool_arg(&rt.heap, deref.get(2).copied(), false)?;
     let mut command = command_for_line(&command_line, dir.as_deref(), None)?;
     let mut child = command.spawn().map_err(|error| {
         bsl(format!(
@@ -559,28 +544,7 @@ fn process_objects_matching_name(rt: &mut Runtime, name: &str) -> Vec<Value> {
         if let Some(entries) = windows_processes() {
             for (pid, exe_name) in entries {
                 if ops::names_equal_ci(&exe_name, name) {
-                    let state = ProcessState {
-                        inner: Rc::new(RefCell::new(ProcessInner {
-                            command: String::new(),
-                            pid,
-                            name: exe_name,
-                            encoding: TextEncoding::Utf8NoBom,
-                            redirect_output: false,
-                            redirect_input: false,
-                            started: true,
-                            exited: false,
-                            exit_code: None,
-                            child: None,
-                            stdout_reader: None,
-                            stderr_reader: None,
-                            stdout: ProcessBufferHandle::new(),
-                            stderr: ProcessBufferHandle::new(),
-                            stdin: Arc::new(Mutex::new(None)),
-                            is_current: pid == std::process::id(),
-                            current_dir: None,
-                            env: None,
-                        })),
-                    };
+                    let state = process_snapshot(pid, exe_name, pid == std::process::id());
                     values.push(process_value(rt, state));
                 }
             }
@@ -599,28 +563,7 @@ fn process_objects_matching_name(rt: &mut Runtime, name: &str) -> Vec<Value> {
                 .map(|text| text.trim().to_string())
                 .unwrap_or_default();
             if ops::names_equal_ci(&comm, name) {
-                let state = ProcessState {
-                    inner: Rc::new(RefCell::new(ProcessInner {
-                        command: String::new(),
-                        pid,
-                        name: comm,
-                        encoding: TextEncoding::Utf8NoBom,
-                        redirect_output: false,
-                        redirect_input: false,
-                        started: true,
-                        exited: false,
-                        exit_code: None,
-                        child: None,
-                        stdout_reader: None,
-                        stderr_reader: None,
-                        stdout: ProcessBufferHandle::new(),
-                        stderr: ProcessBufferHandle::new(),
-                        stdin: Arc::new(Mutex::new(None)),
-                        is_current: pid == std::process::id(),
-                        current_dir: None,
-                        env: None,
-                    })),
-                };
+                let state = process_snapshot(pid, comm, pid == std::process::id());
                 values.push(process_value(rt, state));
             }
         }
@@ -644,7 +587,7 @@ pub(crate) fn find_processes_by_name(
             actual: args.len().to_string(),
         });
     }
-    let name = string_arg(rt, args[0])?;
+    let name = string_arg(&rt.heap, args[0])?;
     let values = process_objects_matching_name(rt, &name);
     Ok(rt.alloc_array(values))
 }
@@ -695,29 +638,7 @@ pub(crate) fn find_process_by_id(rt: &mut Runtime, args: &[Value]) -> Result<Val
                 .unwrap_or_default()
         }
     };
-    let state = ProcessState {
-        inner: Rc::new(RefCell::new(ProcessInner {
-            command: String::new(),
-            pid,
-            name,
-            encoding: TextEncoding::Utf8NoBom,
-            redirect_output: false,
-            redirect_input: false,
-            started: true,
-            exited: false,
-            exit_code: None,
-            child: None,
-            stdout_reader: None,
-            stderr_reader: None,
-            stdout: ProcessBufferHandle::new(),
-            stderr: ProcessBufferHandle::new(),
-            stdin: Arc::new(Mutex::new(None)),
-            is_current: false,
-            current_dir: None,
-            env: None,
-        })),
-    };
-    Ok(process_value(rt, state))
+    Ok(process_value(rt, process_snapshot(pid, name, false)))
 }
 
 #[cfg(windows)]
@@ -860,34 +781,13 @@ pub(crate) fn process_get_property(
             Value::int(code)
         }
         "потоквывода" | "stdout" => {
-            let stream = ProcessStreamState {
-                kind: ProcessStreamKind::Stdout,
-                owner: state,
-            };
-            let stream_id = rt
-                .heap
-                .alloc(HeapObject::ProcessStream(Box::new(stream)));
-            Value::obj(stream_id)
+            process_stream_value(rt, &state, ProcessStreamKind::Stdout)
         }
         "потокошибок" | "stderr" => {
-            let stream = ProcessStreamState {
-                kind: ProcessStreamKind::Stderr,
-                owner: state,
-            };
-            let stream_id = rt
-                .heap
-                .alloc(HeapObject::ProcessStream(Box::new(stream)));
-            Value::obj(stream_id)
+            process_stream_value(rt, &state, ProcessStreamKind::Stderr)
         }
         "потокввода" | "stdin" => {
-            let stream = ProcessStreamState {
-                kind: ProcessStreamKind::Stdin,
-                owner: state,
-            };
-            let stream_id = rt
-                .heap
-                .alloc(HeapObject::ProcessStream(Box::new(stream)));
-            Value::obj(stream_id)
+            process_stream_value(rt, &state, ProcessStreamKind::Stdin)
         }
         "аргументы" | "arguments" => {
             let command = state.inner.borrow().command.clone();
@@ -902,6 +802,19 @@ pub(crate) fn process_get_property(
         _ => return Ok(None),
     };
     Ok(Some(value))
+}
+
+fn process_stream_value(
+    rt: &mut Runtime,
+    owner: &ProcessState,
+    kind: ProcessStreamKind,
+) -> Value {
+    let stream = ProcessStreamState {
+        kind,
+        owner: owner.clone(),
+    };
+    let id = rt.heap.alloc(HeapObject::ProcessStream(Box::new(stream)));
+    Value::obj(id)
 }
 
 fn encoding_name(encoding: TextEncoding) -> &'static str {
@@ -986,16 +899,7 @@ pub(crate) fn call_process_method(
                     }
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                let (stdout_reader, stderr_reader) = {
-                    let mut inner = state.inner.borrow_mut();
-                    (inner.stdout_reader.take(), inner.stderr_reader.take())
-                };
-                if let Some(handle) = stdout_reader {
-                    let _ = handle.join();
-                }
-                if let Some(handle) = stderr_reader {
-                    let _ = handle.join();
-                }
+                join_reader_threads(&state);
                 return Ok(Value::bool(true));
             }
             let child = {
@@ -1014,17 +918,8 @@ pub(crate) fn call_process_method(
                 inner.exited = true;
                 inner.exit_code = Some(status.code().unwrap_or(-1) as i64);
             }
-            let (stdout_reader, stderr_reader) = {
-                let mut inner = state.inner.borrow_mut();
-                inner.exited = true;
-                (inner.stdout_reader.take(), inner.stderr_reader.take())
-            };
-            if let Some(handle) = stdout_reader {
-                let _ = handle.join();
-            }
-            if let Some(handle) = stderr_reader {
-                let _ = handle.join();
-            }
+            state.inner.borrow_mut().exited = true;
+            join_reader_threads(&state);
             Ok(Value::bool(true))
         }
         "завершить" | "stop" => {
@@ -1085,10 +980,8 @@ pub(crate) fn call_stream_method(
     };
     match ops::lower_name(name).as_str() {
         "прочитать" | "read" => {
-            let buffer = match kind {
-                ProcessStreamKind::Stdout => owner.inner.borrow().stdout.clone(),
-                ProcessStreamKind::Stderr => owner.inner.borrow().stderr.clone(),
-                ProcessStreamKind::Stdin => return Ok(Value::undefined()),
+            let Some(buffer) = output_buffer(&owner, kind) else {
+                return Ok(Value::undefined());
             };
             let mut guard = buffer.inner.lock().unwrap_or_else(|p| p.into_inner());
             if guard.closed || guard.pos >= guard.bytes.len() {
@@ -1102,10 +995,8 @@ pub(crate) fn call_stream_method(
             Ok(rt.alloc_string(&text))
         }
         "прочитатьстроку" | "readline" => {
-            let buffer = match kind {
-                ProcessStreamKind::Stdout => owner.inner.borrow().stdout.clone(),
-                ProcessStreamKind::Stderr => owner.inner.borrow().stderr.clone(),
-                ProcessStreamKind::Stdin => return Ok(Value::undefined()),
+            let Some(buffer) = output_buffer(&owner, kind) else {
+                return Ok(Value::undefined());
             };
             let stream_ended = {
                 let mut inner = owner.inner.borrow_mut();
@@ -1145,13 +1036,10 @@ pub(crate) fn call_stream_method(
             }
         }
         "естьданные" | "hasdata" => {
-            let buffer = match kind {
-                ProcessStreamKind::Stdout => owner.inner.borrow().stdout.clone(),
-                ProcessStreamKind::Stderr => owner.inner.borrow().stderr.clone(),
-                ProcessStreamKind::Stdin => return Ok(Value::bool(false)),
+            let Some(buffer) = output_buffer(&owner, kind) else {
+                return Ok(Value::bool(false));
             };
-            let guard = buffer.inner.lock().unwrap_or_else(|p| p.into_inner());
-            Ok(Value::bool(!guard.closed && guard.pos < guard.bytes.len()))
+            Ok(Value::bool(buffer_has_data(&buffer)))
         }
         "закрыть" | "close" => {
             match kind {
@@ -1219,19 +1107,9 @@ pub(crate) fn stream_get_property(
         "естьданные" | "hasdata" => {
             if let HeapObject::ProcessStream(state) = _rt.heap.get(id)? {
                 let state = (**state).clone();
-                let has_data = match state.kind {
-                    ProcessStreamKind::Stdout => {
-                        let buffer = state.owner.inner.borrow().stdout.clone();
-                        let guard = buffer.inner.lock().unwrap_or_else(|p| p.into_inner());
-                        !guard.closed && guard.pos < guard.bytes.len()
-                    }
-                    ProcessStreamKind::Stderr => {
-                        let buffer = state.owner.inner.borrow().stderr.clone();
-                        let guard = buffer.inner.lock().unwrap_or_else(|p| p.into_inner());
-                        !guard.closed && guard.pos < guard.bytes.len()
-                    }
-                    ProcessStreamKind::Stdin => false,
-                };
+                let has_data = output_buffer(&state.owner, state.kind)
+                    .map(|buffer| buffer_has_data(&buffer))
+                    .unwrap_or(false);
                 return Ok(Some(Value::bool(has_data)));
             }
         }

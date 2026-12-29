@@ -1,11 +1,8 @@
 //! Minimal std-only gzip/DEFLATE decoder (RFC 1951/1952) for HTTP responses.
 
+use crate::args::bsl;
 use crate::error::RuntimeError;
 use crate::hashing::crc32;
-
-fn bsl(message: impl Into<String>) -> RuntimeError {
-    RuntimeError::Bsl(message.into())
-}
 
 struct BitReader<'a> {
     data: &'a [u8],
