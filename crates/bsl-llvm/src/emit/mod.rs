@@ -9,6 +9,7 @@
 
 mod consts;
 mod decls;
+mod entry;
 mod function;
 mod scan;
 
@@ -18,7 +19,7 @@ use std::fmt::Display;
 use bsl_ir::{AirModule, FuncId, GlobalId};
 use bsl_semantics::{ExportId, ExportKind, LinkedProgram, ModuleId, SymbolId};
 
-use self::decls::{emit_main_ir, emit_main_ir_with_mode, MainMode};
+use self::entry::{emit_main_ir, emit_main_ir_with_mode, MainMode};
 use self::scan::emit_module;
 
 const TOO_MANY_ARGS_MESSAGE: &str = "Слишком много фактических параметров";
