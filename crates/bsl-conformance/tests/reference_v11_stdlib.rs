@@ -6,7 +6,9 @@
 
 use std::path::Path;
 
-use bsl_conformance::{run_test_file, run_test_file_with_gc_stress, RunError, TestReport};
+use bsl_conformance::{
+    run_test_file_from, run_test_file_with_gc_stress_from, RunError, TestReport,
+};
 
 const TARGETS: &[(&str, usize, bool)] = &[
     ("ValueTableIndex.os", 8, true),
@@ -16,6 +18,9 @@ const TARGETS: &[(&str, usize, bool)] = &[
     ("binary-objects.os", 25, true),
     ("hash.os", 12, true),
     ("datahashing-from-stream.os", 3, true),
+    ("json/test-json_date.os", 19, true),
+    ("json/test-json_reader.os", 21, true),
+    ("json/test-json_writer.os", 17, true),
 ];
 
 fn format_report(report: &TestReport) -> String {
@@ -49,8 +54,12 @@ fn format_outcome(
 }
 
 fn run_vm_pair(path: &Path, file: &str, expected_tests: usize, require_checks: bool) {
-    let normal = run_test_file(path);
-    let stress = run_test_file_with_gc_stress(path);
+    let root = path
+        .ancestors()
+        .nth(file.matches('/').count() + 1)
+        .unwrap_or_else(|| Path::new("."));
+    let normal = run_test_file_from(path, root);
+    let stress = run_test_file_with_gc_stress_from(path, root);
     let context = format!(
         "normal:\n{}\nstress:\n{}",
         format_outcome(file, &normal),
@@ -110,7 +119,7 @@ fn v11_stdlib_reference_tests_pass_on_vm_normal_and_gc_stress() {
     let root = std::env::var("BSLCO_REFERENCE_TESTS").expect("BSLCO_REFERENCE_TESTS");
     let root = Path::new(&root);
     let expected_total: usize = TARGETS.iter().map(|(_, count, _)| *count).sum();
-    assert_eq!(expected_total, 71, "v1.1 target table must total 71 tests");
+    assert_eq!(expected_total, 128, "v1.1 target table must total 128 tests");
 
     let mut total = 0usize;
     for (file, expected_tests, require_checks) in TARGETS {

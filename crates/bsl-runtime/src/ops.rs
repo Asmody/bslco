@@ -538,8 +538,9 @@ pub(crate) fn type_name_static(heap: &Heap, value: Value) -> Option<&'static str
                 Ok(HeapObject::Type { .. }) => Some("Тип"),
                 Ok(HeapObject::Script { .. }) => Some("Сценарий"),
                 Ok(HeapObject::Uuid { .. }) => Some("УникальныйИдентификатор"),
-                Ok(HeapObject::JsonReader { .. }) => Some("ЧтениеJSON"),
-                Ok(HeapObject::JsonWriter { .. }) => Some("ЗаписьJSON"),
+                Ok(HeapObject::JsonReader(_)) => Some("ЧтениеJSON"),
+                Ok(HeapObject::JsonWriter(_)) => Some("ЗаписьJSON"),
+                Ok(HeapObject::JsonWriteParams(_)) => Some("ПараметрыЗаписиJSON"),
                 Ok(HeapObject::ValueList(_)) => Some("СписокЗначений"),
                 Ok(HeapObject::ValueListItem(_)) => Some("ЭлементСпискаЗначений"),
                 Ok(HeapObject::TypeDescription(_)) => Some("ОписаниеТипов"),
@@ -567,6 +568,7 @@ pub(crate) fn type_name_static(heap: &Heap, value: Value) -> Option<&'static str
                 Ok(HeapObject::FileStream(_)) => Some("ФайловыйПоток"),
                 Ok(HeapObject::FileStreams) => Some("ФайловыеПотоки"),
                 Ok(HeapObject::DataReader(_)) => Some("ЧтениеДанных"),
+                Ok(HeapObject::KeyValue(_)) => Some("КлючИЗначение"),
                 Ok(HeapObject::HashingData(_)) => Some("ХешированиеДанных"),
                 Ok(HeapObject::BinaryData(_)) => Some("ДвоичныеДанные"),
                 Ok(HeapObject::BinaryBuffer(_)) => Some("БуферДвоичныхДанных"),
@@ -634,9 +636,9 @@ fn value_to_string_at(
         ValueTag::Undefined | ValueTag::Omitted => Ok(String::new()),
         ValueTag::Null => Ok("Null".to_string()),
         ValueTag::Bool => Ok(if value.as_bool().unwrap_or(false) {
-            "Истина".to_string()
+            "Да".to_string()
         } else {
-            "Ложь".to_string()
+            "Нет".to_string()
         }),
         ValueTag::Int => Ok(value.as_int().unwrap_or(0).to_string()),
         ValueTag::Decimal => Ok(decimal_from_value(heap, value)?.to_string()),
@@ -661,8 +663,9 @@ fn value_to_string_at(
                 HeapObject::Type { name } => Ok(canonical_type_name(name)),
                 HeapObject::Script { .. } => Ok("Сценарий".to_string()),
                 HeapObject::Uuid { bytes } => Ok(format_uuid(bytes)),
-                HeapObject::JsonReader { .. } => Ok("ЧтениеJSON".to_string()),
-                HeapObject::JsonWriter { .. } => Ok("ЗаписьJSON".to_string()),
+                HeapObject::JsonReader(_) => Ok("ЧтениеJSON".to_string()),
+                HeapObject::JsonWriter(_) => Ok("ЗаписьJSON".to_string()),
+                HeapObject::JsonWriteParams(_) => Ok("ПараметрыЗаписиJSON".to_string()),
                 HeapObject::ScriptInstance { type_name, .. } => Ok(type_name.clone()),
                 HeapObject::ValueList(state) => value_list_to_string(heap, state, depth),
                 HeapObject::ValueListItem(item) => {
@@ -695,6 +698,7 @@ fn value_to_string_at(
                 HeapObject::FileStream(_) => Ok("ФайловыйПоток".to_string()),
                 HeapObject::FileStreams => Ok("ФайловыеПотоки".to_string()),
                 HeapObject::DataReader(_) => Ok("ЧтениеДанных".to_string()),
+                HeapObject::KeyValue(_) => Ok("КлючИЗначение".to_string()),
                 HeapObject::HashingData(_) => Ok("ХешированиеДанных".to_string()),
                 HeapObject::BinaryData(state) => Ok(binary_data_hex_string(&state.data)),
                 HeapObject::BinaryBuffer(_) => Ok("БуферДвоичныхДанных".to_string()),

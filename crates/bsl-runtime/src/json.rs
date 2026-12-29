@@ -2,12 +2,13 @@ use crate::collections;
 use crate::datetime;
 use crate::decimal::Decimal;
 use crate::error::RuntimeError;
-use crate::heap::{Heap, HeapObject};
+use crate::heap::HeapObject;
 use crate::ops;
 use crate::runtime::Runtime;
 use crate::value::{ObjId, Value, ValueTag};
 
 const QUOTE: u16 = 0x22;
+const SQUOTE: u16 = 0x27;
 const BACKSLASH: u16 = 0x5C;
 const SLASH: u16 = 0x2F;
 const COMMA: u16 = 0x2C;
@@ -25,37 +26,50 @@ fn json_error(message: impl Into<String>) -> RuntimeError {
 }
 
 pub(crate) fn new_writer(rt: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
-    if !args.is_empty() {
-        return Err(RuntimeError::TypeMismatch {
-            expected: "0 аргументов",
-            actual: args.len().to_string(),
-        });
-    }
-    let id = rt.heap.alloc(HeapObject::JsonWriter {
-        text: Vec::new(),
-        closed: false,
-    });
-    Ok(Value::obj(id))
+    crate::json_state::new_writer(rt, args)
 }
 
 pub(crate) fn is_writer_method(name: &str) -> bool {
-    matches!(
-        crate::ops::lower_name(name).as_str(),
-        "установитьстроку" | "закрыть"
-    )
+    crate::json_state::is_writer_method(name)
+}
+
+pub(crate) fn writer_get_property(
+    rt: &mut Runtime,
+    id: ObjId,
+    name: &str,
+) -> Result<Option<Value>, RuntimeError> {
+    crate::json_state::writer_get_property(rt, id, name)
+}
+
+pub(crate) fn write_params_get_property(
+    rt: &mut Runtime,
+    id: ObjId,
+    name: &str,
+) -> Result<Option<Value>, RuntimeError> {
+    crate::json_state::write_params_property(rt, id, name)
+}
+
+pub(crate) fn new_write_params(
+    rt: &mut Runtime,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    crate::json_state::new_write_params(rt, args)
 }
 
 pub(crate) fn new_reader(rt: &mut Runtime) -> Value {
-    let id = rt.heap.alloc(HeapObject::JsonReader {
-        source: Vec::new(),
-        pos: 0,
-        closed: false,
-    });
-    Value::obj(id)
+    crate::json_state::new_reader(rt)
 }
 
 pub(crate) fn is_reader_method(name: &str) -> bool {
-    matches!(crate::ops::lower_name(name).as_str(), "установитьстроку" | "закрыть")
+    crate::json_state::is_reader_method(name)
+}
+
+pub(crate) fn reader_get_property(
+    rt: &mut Runtime,
+    id: ObjId,
+    name: &str,
+) -> Result<Option<Value>, RuntimeError> {
+    crate::json_state::reader_get_property(rt, id, name)
 }
 
 pub(crate) fn call_builtin(
@@ -67,24 +81,8 @@ pub(crate) fn call_builtin(
         "прочитатьjson" => Some(read_json(rt, args)),
         "записатьjson" => Some(write_json(rt, args)),
         "прочитатьдатуjson" => Some(read_date_json(rt, args)),
+        "записатьдатуjson" => Some(crate::json_state::write_date_json(rt, args)),
         _ => None,
-    }
-}
-
-fn writer_id(rt: &Runtime, value: Value) -> Result<ObjId, RuntimeError> {
-    let expected = || {
-        RuntimeError::Bsl(format!(
-            "Ожидался объект ЗаписьJSON, получен {}",
-            ops::type_name(&rt.heap, value)
-        ))
-    };
-    if value.tag() != ValueTag::Obj {
-        return Err(expected());
-    }
-    let id = value.as_obj().ok_or_else(expected)?;
-    match rt.heap.get(id)? {
-        HeapObject::JsonWriter { .. } => Ok(id),
-        _ => Err(expected()),
     }
 }
 
@@ -94,47 +92,7 @@ pub(crate) fn call_writer_method(
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    match crate::ops::lower_name(name).as_str() {
-        "установитьстроку" => {
-            if !args.is_empty() {
-                return Err(RuntimeError::Bsl(
-                    "метод УстановитьСтроку не принимает аргументов".to_string(),
-                ));
-            }
-            match rt.heap.get_mut(id)? {
-                HeapObject::JsonWriter { text, closed } => {
-                    text.clear();
-                    *closed = false;
-                }
-                _ => {
-                    return Err(RuntimeError::Bsl(
-                        "Ожидался объект ЗаписьJSON".to_string(),
-                    ))
-                }
-            }
-            Ok(Value::undefined())
-        }
-        "закрыть" => {
-            if !args.is_empty() {
-                return Err(RuntimeError::Bsl(
-                    "метод Закрыть не принимает аргументов".to_string(),
-                ));
-            }
-            let text = match rt.heap.get_mut(id)? {
-                HeapObject::JsonWriter { text, closed } => {
-                    *closed = true;
-                    std::mem::take(text)
-                }
-                _ => {
-                    return Err(RuntimeError::Bsl(
-                        "Ожидался объект ЗаписьJSON".to_string(),
-                    ))
-                }
-            };
-            Ok(rt.alloc_string_utf16(text))
-        }
-        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
-    }
+    crate::json_state::call_writer_method(rt, id, name, args)
 }
 
 fn write_json(rt: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
@@ -144,209 +102,8 @@ fn write_json(rt: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
             actual: args.len().to_string(),
         });
     }
-    let id = writer_id(rt, args[0])?;
-    let closed = match rt.heap.get(id)? {
-        HeapObject::JsonWriter { closed, .. } => *closed,
-        _ => {
-            return Err(RuntimeError::Bsl(
-                "Ожидался объект ЗаписьJSON".to_string(),
-            ))
-        }
-    };
-    if closed {
-        return Err(RuntimeError::Bsl("ЗаписьJSON закрыт".to_string()));
-    }
-    let mut rendered = String::new();
-    serialize_json_value(&rt.heap, args[1], &mut rendered, 0)?;
-    match rt.heap.get_mut(id)? {
-        HeapObject::JsonWriter { text, .. } => {
-            text.reserve(rendered.len());
-            text.extend(rendered.encode_utf16());
-        }
-        _ => {
-            return Err(RuntimeError::Bsl(
-                "Ожидался объект ЗаписьJSON".to_string(),
-            ))
-        }
-    }
+    crate::json_state::write_json_value(rt, args[0], args[1])?;
     Ok(Value::undefined())
-}
-
-const MAX_WRITER_DEPTH: usize = 256;
-
-fn write_json_quoted_text(text: &str, out: &mut String) {
-    out.push('"');
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            ch if (ch as u32) < 0x20 => {
-                const HEX: &[u8; 16] = b"0123456789abcdef";
-                out.push_str("\\u");
-                let code = ch as u32;
-                for shift in [12u32, 8, 4, 0] {
-                    out.push(HEX[((code >> shift) & 0x0f) as usize] as char);
-                }
-            }
-            ch => out.push(ch),
-        }
-    }
-    out.push('"');
-}
-
-fn write_json_units(units: &[u16], out: &mut String) {
-    out.push('"');
-    let mut index = 0usize;
-    while index < units.len() {
-        let unit = units[index];
-        if unit < 0x80 {
-            index += 1;
-            match unit as u8 {
-                b'"' => out.push_str("\\\""),
-                b'\\' => out.push_str("\\\\"),
-                0x08 => out.push_str("\\b"),
-                0x0C => out.push_str("\\f"),
-                b'\n' => out.push_str("\\n"),
-                b'\r' => out.push_str("\\r"),
-                b'\t' => out.push_str("\\t"),
-                byte if byte < 0x20 => {
-                    const HEX: &[u8; 16] = b"0123456789abcdef";
-                    out.push_str("\\u00");
-                    out.push(HEX[(byte >> 4) as usize] as char);
-                    out.push(HEX[(byte & 0x0f) as usize] as char);
-                }
-                byte => out.push(byte as char),
-            }
-        } else if (0xD800..=0xDBFF).contains(&unit)
-            && index + 1 < units.len()
-            && (0xDC00..=0xDFFF).contains(&units[index + 1])
-        {
-            let code_point = 0x10000
-                + (((unit as u32) - 0xD800) << 10)
-                + ((units[index + 1] as u32) - 0xDC00);
-            out.push(char::from_u32(code_point).unwrap_or('\u{FFFD}'));
-            index += 2;
-        } else {
-            out.push(char::from_u32(unit as u32).unwrap_or('\u{FFFD}'));
-            index += 1;
-        }
-    }
-    out.push('"');
-}
-
-fn write_json_string(heap: &Heap, value: Value, out: &mut String) -> Result<(), RuntimeError> {
-    let units = ops::string_units(heap, value)?;
-    write_json_units(units, out);
-    Ok(())
-}
-
-fn serialize_json_map<'a>(
-    heap: &Heap,
-    entries: impl Iterator<Item = &'a (Value, Value)>,
-    out: &mut String,
-    depth: usize,
-) -> Result<(), RuntimeError> {
-    out.push('{');
-    for (index, (key, item)) in entries.enumerate() {
-        if index > 0 {
-            out.push_str(", ");
-        }
-        if key.tag() == ValueTag::Str {
-            write_json_string(heap, *key, out)?;
-        } else {
-            let key_text = ops::value_to_string(heap, *key)?;
-            write_json_quoted_text(&key_text, out);
-        }
-        out.push_str(": ");
-        serialize_json_value(heap, *item, out, depth + 1)?;
-    }
-    out.push('}');
-    Ok(())
-}
-
-fn serialize_json_value(
-    heap: &Heap,
-    value: Value,
-    out: &mut String,
-    depth: usize,
-) -> Result<(), RuntimeError> {
-    if depth > MAX_WRITER_DEPTH {
-        return Err(RuntimeError::Bsl(
-            "Превышена допустимая глубина вложенности JSON".to_string(),
-        ));
-    }
-    match value.tag() {
-        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => out.push_str("null"),
-        ValueTag::Bool => out.push_str(if value.as_bool().unwrap_or(false) {
-            "true"
-        } else {
-            "false"
-        }),
-        ValueTag::Int => out.push_str(&value.as_int().unwrap_or(0).to_string()),
-        ValueTag::Decimal => {
-            let decimal = ops::decimal_from_value(heap, value)?;
-            out.push_str(&decimal.to_string());
-        }
-        ValueTag::Str => write_json_string(heap, value, out)?,
-        ValueTag::Date => {
-            let ticks = value.as_date_ticks().ok_or(RuntimeError::InvalidHandle)?;
-            write_json_quoted_text(&datetime::format_iso_naive(ticks), out);
-        }
-        ValueTag::EmptyDate => {
-            write_json_quoted_text(&datetime::format_iso_naive(datetime::year_one_ticks()), out);
-        }
-        ValueTag::Obj => {
-            let id = value.as_obj().ok_or(RuntimeError::InvalidHandle)?;
-            match heap.get(id)? {
-                HeapObject::Structure(fields) | HeapObject::FixedStructure(fields) => {
-                    out.push('{');
-                    for (index, (key, item)) in fields.iter().enumerate() {
-                        if index > 0 {
-                            out.push_str(", ");
-                        }
-                        write_json_quoted_text(key, out);
-                        out.push_str(": ");
-                        serialize_json_value(heap, *item, out, depth + 1)?;
-                    }
-                    out.push('}');
-                }
-                HeapObject::Map(state) => {
-                    serialize_json_map(heap, state.live_entries(), out, depth)?;
-                }
-                HeapObject::FixedMap(entries) => {
-                    serialize_json_map(heap, entries.iter(), out, depth)?;
-                }
-                HeapObject::Array(items) | HeapObject::FixedArray(items) => {
-                    out.push('[');
-                    for (index, item) in items.iter().enumerate() {
-                        if index > 0 {
-                            out.push_str(", ");
-                        }
-                        serialize_json_value(heap, *item, out, depth + 1)?;
-                    }
-                    out.push(']');
-                }
-                _ => {
-                    return Err(RuntimeError::Bsl(format!(
-                        "Недопустимый тип значения для записи JSON: {}",
-                        ops::type_name(heap, value)
-                    )))
-                }
-            }
-        }
-        _ => {
-            return Err(RuntimeError::Bsl(format!(
-                "Недопустимый тип значения для записи JSON: {}",
-                ops::type_name(heap, value)
-            )))
-        }
-    }
-    Ok(())
 }
 
 fn validate_date_format(rt: &Runtime, value: Value) -> Result<(), RuntimeError> {
@@ -454,7 +211,7 @@ fn reader_id(rt: &Runtime, value: Value) -> Result<ObjId, RuntimeError> {
     }
     let id = value.as_obj().ok_or_else(expected)?;
     match rt.heap.get(id)? {
-        HeapObject::JsonReader { .. } => Ok(id),
+        HeapObject::JsonReader(_) => Ok(id),
         _ => Err(expected()),
     }
 }
@@ -492,48 +249,30 @@ fn read_json(rt: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
         as_map,
         date_names,
     };
-    // Move the document buffer out of the heap slot for the duration of the
-    // parse instead of cloning the whole UTF-16 source on every call, then
-    // restore it even if parsing raises a BSL error.
-    let (source, start_pos, closed) = match rt.heap.get_mut(id)? {
-        HeapObject::JsonReader {
-            source,
-            pos,
-            closed,
-        } => (std::mem::take(source), *pos, *closed),
+    let state = match rt.heap.get(id)? {
+        HeapObject::JsonReader(state) => (**state).clone(),
         _ => return Err(RuntimeError::Bsl("Ожидался объект ЧтениеJSON".to_string())),
     };
-    let outcome = if closed {
-        Err(RuntimeError::Bsl("ЧтениеJSON закрыто".to_string()))
-    } else {
-        let mut parser = JsonParser {
-            source: &source,
-            pos: start_pos,
-            depth: 0,
-        };
-        (|| {
-            if start_pos > 0 {
-                parser.skip_trivia()?;
-                if parser.peek() == Some(COMMA) {
-                    parser.pos += 1;
-                }
-            }
-            let value = parser.parse_value(rt, &options)?;
-            Ok((value, parser.pos))
-        })()
-    };
-    if let Ok(HeapObject::JsonReader {
-        source: slot,
-        pos,
-        ..
-    }) = rt.heap.get_mut(id)
-    {
-        *slot = source;
-        if let Ok((_, final_pos)) = &outcome {
-            *pos = *final_pos;
-        }
+    if state.closed {
+        return Err(RuntimeError::Bsl("ЧтениеJSON закрыто".to_string()));
     }
-    outcome.map(|(value, _)| value)
+    let mut parser = JsonParser {
+        source: &state.source,
+        pos: state.pos,
+        depth: 0,
+    };
+    parser.skip_trivia()?;
+    if parser.pos > 0 && parser.peek() == Some(COMMA) {
+        parser.pos += 1;
+    }
+    let value = parser.parse_value(rt, &options)?;
+    if let HeapObject::JsonReader(slot) = rt.heap.get_mut(id)? {
+        slot.pos = parser.pos;
+        slot.token_valid = false;
+        slot.current_type = 7;
+        slot.current_value = Value::undefined();
+    }
+    Ok(value)
 }
 
 pub(crate) fn call_reader_method(
@@ -542,58 +281,7 @@ pub(crate) fn call_reader_method(
     name: &str,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    match crate::ops::lower_name(name).as_str() {
-        "установитьстроку" => {
-            if args.len() != 1 {
-                return Err(json_error(
-                    "метод УстановитьСтроку ожидает один аргумент",
-                ));
-            }
-            let argument = rt.deref_value(args[0])?;
-            let units = match argument.tag() {
-                ValueTag::Str => ops::string_units(&rt.heap, argument)?.to_vec(),
-                ValueTag::Undefined | ValueTag::Omitted => Vec::new(),
-                _ => {
-                    return Err(RuntimeError::Bsl(format!(
-                        "Недопустимый тип параметра метода УстановитьСтроку: {}",
-                        ops::type_name(&rt.heap, argument)
-                    )))
-                }
-            };
-            match rt.heap.get_mut(id)? {
-                HeapObject::JsonReader {
-                    source,
-                    pos,
-                    closed,
-                } => {
-                    *source = units;
-                    *pos = 0;
-                    *closed = false;
-                }
-                _ => return Err(RuntimeError::Bsl("Ожидался объект ЧтениеJSON".to_string())),
-            }
-            Ok(Value::undefined())
-        }
-        "закрыть" => {
-            if !args.is_empty() {
-                return Err(json_error("метод Закрыть не принимает аргументов"));
-            }
-            match rt.heap.get_mut(id)? {
-                HeapObject::JsonReader {
-                    source,
-                    pos,
-                    closed,
-                } => {
-                    source.clear();
-                    *pos = 0;
-                    *closed = true;
-                }
-                _ => return Err(RuntimeError::Bsl("Ожидался объект ЧтениеJSON".to_string())),
-            }
-            Ok(Value::undefined())
-        }
-        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
-    }
+    crate::json_state::call_reader_method(rt, id, name, args)
 }
 
 struct JsonReadOptions {
@@ -684,7 +372,7 @@ impl<'a> JsonParser<'a> {
                 self.depth -= 1;
                 result
             }
-            QUOTE => self.parse_string_value(rt),
+            QUOTE | SQUOTE => self.parse_string_value(rt),
             0x74 => self.parse_keyword("true", Value::bool(true)),
             0x66 => self.parse_keyword("false", Value::bool(false)),
             0x6E => self.parse_keyword("null", Value::undefined()),
@@ -758,7 +446,7 @@ impl<'a> JsonParser<'a> {
             self.skip_trivia()?;
             match self.peek() {
                 None => return Err(json_error("незавершённый объект")),
-                Some(QUOTE) => {}
+                Some(QUOTE) | Some(SQUOTE) => {}
                 _ => return Err(json_error("ожидалось имя свойства в кавычках")),
             }
             let key_units = self.parse_string_units()?;
@@ -825,6 +513,7 @@ impl<'a> JsonParser<'a> {
 
     fn parse_string_units(&mut self) -> Result<Vec<u16>, RuntimeError> {
         // Current unit is the opening quote.
+        let delimiter = self.peek().unwrap_or(QUOTE);
         self.pos += 1;
         let mut units = Vec::with_capacity(16);
         loop {
@@ -833,14 +522,14 @@ impl<'a> JsonParser<'a> {
                 .ok_or_else(|| json_error("незавершённая строка"))?;
             self.pos += 1;
             match unit {
-                QUOTE => return Ok(units),
+                unit if unit == delimiter => return Ok(units),
                 BACKSLASH => {
                     let escape = self
                         .peek()
                         .ok_or_else(|| json_error("незавершённая escape-последовательность"))?;
                     self.pos += 1;
                     match escape {
-                        QUOTE => units.push(QUOTE),
+                        QUOTE | SQUOTE => units.push(escape),
                         BACKSLASH => units.push(BACKSLASH),
                         SLASH => units.push(SLASH),
                         0x62 => units.push(0x08),

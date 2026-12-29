@@ -158,6 +158,81 @@ impl PartialEq for MemoryStreamState {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct KeyValueState {
+    pub key: Value,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct JsonWriteParamsState {
+    pub newline: u8,
+    pub indent: String,
+    pub double_quotes: bool,
+    pub escape_mode: u8,
+    pub escape_angle: bool,
+    pub escape_line_sep: bool,
+    pub escape_ampersand: bool,
+    pub escape_single_quote: bool,
+    pub escape_slash: bool,
+}
+
+impl Default for JsonWriteParamsState {
+    fn default() -> Self {
+        Self {
+            newline: 0,
+            indent: String::new(),
+            double_quotes: true,
+            escape_mode: 0,
+            escape_angle: false,
+            escape_line_sep: true,
+            escape_ampersand: false,
+            escape_single_quote: false,
+            escape_slash: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum JsonWriteTargetState {
+    None,
+    Stream(MemoryStreamState),
+    File(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JsonWriteFrameState {
+    pub is_object: bool,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct JsonWriterState {
+    pub text: Vec<u16>,
+    pub params: JsonWriteParamsState,
+    pub target: JsonWriteTargetState,
+    pub closed: bool,
+    pub stack: Vec<JsonWriteFrameState>,
+    pub awaiting_value: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JsonReaderFrameState {
+    pub is_object: bool,
+    pub expect_key: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct JsonReaderState {
+    pub source: Vec<u16>,
+    pub pos: usize,
+    pub closed: bool,
+    pub current_type: u8,
+    pub current_value: Value,
+    pub frames: Vec<JsonReaderFrameState>,
+    pub token_valid: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct BinaryDataState {
     pub data: Vec<u8>,
 }
@@ -573,8 +648,10 @@ pub enum HeapObject {
     Type { name: String },
     Script { source: String },
     Uuid { bytes: [u8; 16] },
-    JsonReader { source: Vec<u16>, pos: usize, closed: bool },
-    JsonWriter { text: Vec<u16>, closed: bool },
+    KeyValue(Box<KeyValueState>),
+    JsonReader(Box<JsonReaderState>),
+    JsonWriter(Box<JsonWriterState>),
+    JsonWriteParams(Box<JsonWriteParamsState>),
     ScriptInstance {
         module: u32,
         type_name: String,
@@ -964,6 +1041,16 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
                 push_value(Value::obj(parent));
             }
         }
+        HeapObject::JsonReader(state) => {
+            if state.token_valid {
+                push_value(state.current_value);
+            }
+        }
+        HeapObject::KeyValue(state) => {
+            push_value(state.key);
+            push_value(state.value);
+        }
+        HeapObject::JsonWriter(_) | HeapObject::JsonWriteParams(_) => {}
         HeapObject::Decimal(_)
         | HeapObject::String(_)
         | HeapObject::Callable(_)
@@ -972,8 +1059,6 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::Type { .. }
         | HeapObject::Script { .. }
         | HeapObject::Uuid { .. }
-        | HeapObject::JsonReader { .. }
-        | HeapObject::JsonWriter { .. }
         | HeapObject::NumberQualifiers(_)
         | HeapObject::StringQualifiers(_)
         | HeapObject::DateQualifiers(_)

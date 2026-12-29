@@ -406,7 +406,10 @@ impl Runtime {
         let stream_position =
             self.alloc_enum_type("ПозицияВПотоке", &["Начало", "Конец", "Текущая"]);
         self.set_named_global("ПозицияВПотоке", stream_position);
-        let date_format = self.alloc_enum_type("ФорматДатыJSON", &["ISO"]);
+        let date_format = self.alloc_enum_type(
+            "ФорматДатыJSON",
+            &["ISO", "JavaScript", "Microsoft"],
+        );
         self.set_named_global("ФорматДатыJSON", date_format);
         let file_open_mode = self.alloc_enum_type(
             "РежимОткрытияФайла",
@@ -425,6 +428,38 @@ impl Runtime {
             &["MD5", "SHA1", "SHA256", "SHA384", "SHA512", "CRC32"],
         );
         self.set_named_global("ХешФункция", hash_function);
+        let date_variant = self.alloc_enum_type(
+            "ВариантЗаписиДатыJSON",
+            &["ЛокальнаяДата", "ЛокальнаяДатаСоСмещением", "УниверсальнаяДата"],
+        );
+        self.set_named_global("ВариантЗаписиДатыJSON", date_variant);
+        let line_break = self.alloc_enum_type(
+            "ПереносСтрокJSON",
+            &["Авто", "Windows", "Unix", "Нет"],
+        );
+        self.set_named_global("ПереносСтрокJSON", line_break);
+        let escape_characters = self.alloc_enum_type(
+            "ЭкранированиеСимволовJSON",
+            &["Нет", "СимволыВнеASCII", "СимволыВнеBMP"],
+        );
+        self.set_named_global("ЭкранированиеСимволовJSON", escape_characters);
+        let json_value_type = self.alloc_enum_type(
+            "ТипЗначенияJSON",
+            &[
+                "Null",
+                "Комментарий",
+                "ИмяСвойства",
+                "КонецМассива",
+                "КонецОбъекта",
+                "НачалоМассива",
+                "НачалоОбъекта",
+                "Ничего",
+                "Строка",
+                "Число",
+                "Булево",
+            ],
+        );
+        self.set_named_global("ТипЗначенияJSON", json_value_type);
     }
 
     pub fn host_roots(&self) -> Vec<Value> {
@@ -531,10 +566,33 @@ impl Runtime {
                 self.member_bound_or_unknown(object, name, collections::is_fixed_map_method(name))
             }
             ObjectKind::JsonReader => {
-                self.member_bound_or_unknown(object, name, crate::json::is_reader_method(name))
+                if let Some(value) =
+                    crate::json::reader_get_property(self, object_id, name)?
+                {
+                    Ok(value)
+                } else {
+                    self.member_bound_or_unknown(object, name, crate::json::is_reader_method(name))
+                }
             }
             ObjectKind::JsonWriter => {
-                self.member_bound_or_unknown(object, name, crate::json::is_writer_method(name))
+                if let Some(value) =
+                    crate::json::writer_get_property(self, object_id, name)?
+                {
+                    Ok(value)
+                } else if crate::json::is_writer_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::JsonWriteParams => {
+                if let Some(value) =
+                    crate::json::write_params_get_property(self, object_id, name)?
+                {
+                    Ok(value)
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
             }
             ObjectKind::ValueList => {
                 if let Some(value) =
@@ -653,6 +711,18 @@ impl Runtime {
                     return Ok(value);
                 }
                 self.member_bound_or_unknown(object, name, tree::is_tree_rows_method(name))
+            }
+            ObjectKind::KeyValue => {
+                if let Some(id) = object.as_obj() {
+                    if let Ok(HeapObject::KeyValue(state)) = self.heap.get(id) {
+                        match crate::ops::lower_name(name).as_str() {
+                            "ключ" | "key" => return Ok(state.key),
+                            "значение" | "value" => return Ok(state.value),
+                            _ => {}
+                        }
+                    }
+                }
+                Err(RuntimeError::UnknownMember(name.to_string()))
             }
             ObjectKind::EnumType => {
                 let (enum_name, found) = match self.heap.get(object_id)? {
@@ -953,6 +1023,7 @@ impl Runtime {
             | ObjectKind::NumberQualifiers
             | ObjectKind::StringQualifiers
             | ObjectKind::DateQualifiers
+            | ObjectKind::KeyValue
             | ObjectKind::EnumType
             | ObjectKind::EnumValue
             | ObjectKind::Reflector
@@ -973,6 +1044,7 @@ impl Runtime {
             | ObjectKind::FixedMap
             | ObjectKind::JsonReader
             | ObjectKind::JsonWriter
+            | ObjectKind::JsonWriteParams
             | ObjectKind::Other => Err(RuntimeError::TypeMismatch {
                 expected: "Структура",
                 actual: ops::type_name(&self.heap, object),
@@ -1073,6 +1145,7 @@ impl Runtime {
                     | ObjectKind::NumberQualifiers
                     | ObjectKind::StringQualifiers
                     | ObjectKind::DateQualifiers
+                    | ObjectKind::KeyValue
                     | ObjectKind::EnumType
                     | ObjectKind::EnumValue
                     | ObjectKind::Reflector
@@ -1089,6 +1162,7 @@ impl Runtime {
                     | ObjectKind::File
                     | ObjectKind::JsonReader
                     | ObjectKind::JsonWriter
+                    | ObjectKind::JsonWriteParams
                     | ObjectKind::ErrorInfo
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
@@ -1187,6 +1261,7 @@ impl Runtime {
                     | ObjectKind::NumberQualifiers
                     | ObjectKind::StringQualifiers
                     | ObjectKind::DateQualifiers
+                    | ObjectKind::KeyValue
                     | ObjectKind::EnumType
                     | ObjectKind::EnumValue
                     | ObjectKind::Reflector
@@ -1203,6 +1278,7 @@ impl Runtime {
                     | ObjectKind::File
                     | ObjectKind::JsonReader
                     | ObjectKind::JsonWriter
+                    | ObjectKind::JsonWriteParams
                     | ObjectKind::ErrorInfo
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
@@ -1256,6 +1332,7 @@ impl Runtime {
             ObjectKind::JsonWriter => {
                 crate::json::call_writer_method(self, object_id, name, args)
             }
+            ObjectKind::JsonWriteParams => Err(RuntimeError::UnknownMethod(name.to_string())),
             ObjectKind::ValueList => {
                 collections::call_value_list_method(self, object_id, name, args)
             }
@@ -1366,7 +1443,8 @@ impl Runtime {
                     Ok(result)
                 }
             }
-            ObjectKind::TypeDescription
+            ObjectKind::KeyValue
+            | ObjectKind::TypeDescription
             | ObjectKind::NumberQualifiers
             | ObjectKind::StringQualifiers
             | ObjectKind::DateQualifiers
@@ -2920,6 +2998,9 @@ impl Runtime {
             "уникальныйидентификатор" | "uuid" => self.new_uuid_object(&args),
             "чтениеjson" | "jsonreader" => Ok(crate::json::new_reader(self)),
             "записьjson" | "jsonwriter" => crate::json::new_writer(self, &args),
+            "параметрызаписиjson" | "jsonwriteparams" => {
+                crate::json::new_write_params(self, &args)
+            }
             "списокзначений" | "valuelist" => {
                 collections::new_value_list_object(self, &args)
             }
@@ -3307,6 +3388,41 @@ impl Runtime {
                 let object_id = collection.as_obj().ok_or(RuntimeError::InvalidHandle)?;
                 match self.heap.get(object_id)? {
                     HeapObject::Array(items) | HeapObject::FixedArray(items) => items.clone(),
+                    HeapObject::Structure(fields) | HeapObject::FixedStructure(fields) => {
+                        let fields = fields.clone();
+                        let mut pairs = Vec::with_capacity(fields.len());
+                        for (key, value) in fields {
+                            let key_value = self.alloc_string(&key);
+                            let id = self.heap.alloc(HeapObject::KeyValue(Box::new(
+                                crate::heap::KeyValueState { key: key_value, value },
+                            )));
+                            pairs.push(Value::obj(id));
+                        }
+                        pairs
+                    }
+                    HeapObject::Map(map) => {
+                        let entries: Vec<(Value, Value)> =
+                            map.live_entries().map(|(key, value)| (*key, *value)).collect();
+                        let mut pairs = Vec::with_capacity(entries.len());
+                        for (key, value) in entries {
+                            let id = self.heap.alloc(HeapObject::KeyValue(Box::new(
+                                crate::heap::KeyValueState { key, value },
+                            )));
+                            pairs.push(Value::obj(id));
+                        }
+                        pairs
+                    }
+                    HeapObject::FixedMap(entries) => {
+                        let entries = entries.clone();
+                        let mut pairs = Vec::with_capacity(entries.len());
+                        for (key, value) in entries {
+                            let id = self.heap.alloc(HeapObject::KeyValue(Box::new(
+                                crate::heap::KeyValueState { key, value },
+                            )));
+                            pairs.push(Value::obj(id));
+                        }
+                        pairs
+                    }
                     HeapObject::EnumType { name, values } => {
                         let name = name.clone();
                         let values = values.clone();
@@ -3337,10 +3453,6 @@ impl Runtime {
                     }
                     HeapObject::Decimal(_)
                     | HeapObject::String(_)
-                    | HeapObject::Structure(_)
-                    | HeapObject::FixedStructure(_)
-                    | HeapObject::Map(_)
-                    | HeapObject::FixedMap(_)
                     | HeapObject::Ref(_)
                     | HeapObject::BoundMethod { .. }
                     | HeapObject::Callable(_)
@@ -3350,8 +3462,10 @@ impl Runtime {
                     | HeapObject::Type { .. }
                     | HeapObject::Script { .. }
                     | HeapObject::Uuid { .. }
-                    | HeapObject::JsonReader { .. }
-                    | HeapObject::JsonWriter { .. }
+                    | HeapObject::KeyValue(_)
+                    | HeapObject::JsonReader(_)
+                    | HeapObject::JsonWriter(_)
+                    | HeapObject::JsonWriteParams(_)
                     | HeapObject::ValueListItem(_)
                     | HeapObject::TypeDescription(_)
                     | HeapObject::NumberQualifiers(_)
@@ -4195,6 +4309,7 @@ enum ObjectKind {
     FixedMap,
     JsonReader,
     JsonWriter,
+    JsonWriteParams,
     ValueList,
     ValueListItem,
     ValueTable,
@@ -4223,6 +4338,7 @@ enum ObjectKind {
     FileStreams,
     DataReader,
     HashingData,
+    KeyValue,
     BinaryData,
     BinaryBuffer,
     DataWriter,
@@ -4250,8 +4366,9 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::FixedStructure(_) => ObjectKind::FixedStructure,
         HeapObject::Map(_) => ObjectKind::Map,
         HeapObject::FixedMap(_) => ObjectKind::FixedMap,
-        HeapObject::JsonReader { .. } => ObjectKind::JsonReader,
-        HeapObject::JsonWriter { .. } => ObjectKind::JsonWriter,
+        HeapObject::JsonReader(_) => ObjectKind::JsonReader,
+        HeapObject::JsonWriter(_) => ObjectKind::JsonWriter,
+        HeapObject::JsonWriteParams(_) => ObjectKind::JsonWriteParams,
         HeapObject::ValueList(_) => ObjectKind::ValueList,
         HeapObject::ValueListItem(_) => ObjectKind::ValueListItem,
         HeapObject::ValueTable(_) => ObjectKind::ValueTable,
@@ -4280,6 +4397,7 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::FileStreams => ObjectKind::FileStreams,
         HeapObject::DataReader(_) => ObjectKind::DataReader,
         HeapObject::HashingData(_) => ObjectKind::HashingData,
+        HeapObject::KeyValue(_) => ObjectKind::KeyValue,
         HeapObject::BinaryData(_) => ObjectKind::BinaryData,
         HeapObject::BinaryBuffer(_) => ObjectKind::BinaryBuffer,
         HeapObject::DataWriter(_) => ObjectKind::DataWriter,
