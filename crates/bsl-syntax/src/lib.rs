@@ -13,12 +13,12 @@ pub use parser::{parse_code_batch, parse_expression, parse_module_tokens, ParseO
 pub use preprocessor::{
     preprocess, preprocess_with_defines, Defines, PreprocessedSource,
 };
-pub use source::{SourceId, SourceText, Span};
+pub use source::{SourceId, SourceText, Span, SyntaxDialect};
 pub use token::{keyword_kind, Token, TokenKind};
 
 pub fn parse_module(source: &SourceText) -> ParseOutput {
     let pre = preprocess(source);
-    let lexed = lex_text(source.id, &pre.text);
+    let lexed = lexer::lex_text_with_dialect(source.id, &pre.text, source.dialect());
     let parsed = parse_module_tokens(source, &lexed.tokens);
     let mut diagnostics = DiagnosticBag::default();
     diagnostics.extend(pre.diagnostics);

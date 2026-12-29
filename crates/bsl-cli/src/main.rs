@@ -195,7 +195,7 @@ fn collect_test_files(path: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
 fn is_os_file(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .map(|ext| ext.eq_ignore_ascii_case("os"))
+        .map(|ext| ext.eq_ignore_ascii_case("os") || ext.eq_ignore_ascii_case("tbsl"))
         .unwrap_or(false)
 }
 
