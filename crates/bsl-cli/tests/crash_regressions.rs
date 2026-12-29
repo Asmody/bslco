@@ -61,7 +61,6 @@ fn stderr_text(output: &std::process::Output) -> String {
 // 1. Unbounded recursion from a function aborts (SIGABRT / segfault in AOT).
 //    Post-fix: BSL exception, exit 1 with a diagnostic.
 #[test]
-#[ignore = "crashes until the VM call-depth limit lands (PR-3)"]
 fn infinite_recursion_returns_bsl_exception() {
     let dir = temp_dir("recur");
     let path = write_script(
@@ -83,7 +82,6 @@ fn infinite_recursion_returns_bsl_exception() {
 
 // 2. The same recursion wrapped in Попытка must be catchable, not abort.
 #[test]
-#[ignore = "crashes until the VM call-depth limit lands (PR-3)"]
 fn infinite_recursion_inside_try_is_caught() {
     let dir = temp_dir("recur_try");
     let path = write_script(

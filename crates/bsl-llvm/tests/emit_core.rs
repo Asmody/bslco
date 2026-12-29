@@ -776,7 +776,7 @@ fn prologue_param_binding_paths() {
     let ir = &emitted.modules[0].ir;
     let function_ir = extract_function(ir, "bsl_fn_m0_f1");
 
-    let push_pos = function_ir.find("call void @bsl_frame_push").unwrap();
+    let push_pos = function_ir.find("call i32 @bsl_frame_push").unwrap();
     let arity_pos = function_ir
         .find("%argc.too_many = icmp ugt i32 %argc, 2")
         .unwrap();

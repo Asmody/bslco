@@ -273,6 +273,12 @@ pub const STATUS_BSL: Status = 1;
 /// Internal runtime error or AOT-unsupported operation; never catchable in BSL.
 pub const STATUS_INTERNAL: Status = 2;
 
+/// Default bound on BSL call depth, shared by the VM and the AOT runtime for
+/// VM/AOT parity. Both honor `BSLCO_MAX_CALL_DEPTH` (clamped to
+/// `32..=1_048_576`); reading the environment stays in the runtime crates,
+/// because this layer must not touch OS services.
+pub const DEFAULT_MAX_CALL_DEPTH: usize = 1024;
+
 /// Describes the `Value` slots of a native shadow frame.
 ///
 /// `slots_offset` is reserved for embedding metadata; M4a emitters always pass
@@ -485,8 +491,12 @@ pub mod helpers {
     };
 
     /// `bsl_frame_push(rt, slots, desc)`.
-    /// Registers a shadow frame covering `desc.slot_count` values at `slots`.
-    /// A null `slots` pointer is allowed when `slot_count == 0`.
+    /// Registers a shadow frame covering `desc.slot_count` values at `slots`
+    /// and counts the BSL call depth: returns [`STATUS_BSL`] with a
+    /// "превышена максимальная глубина вызовов" exception past the limit, so
+    /// unbounded recursion raises a catchable BSL exception instead of
+    /// overflowing the native stack. A null `slots` pointer is allowed when
+    /// `slot_count == 0`.
     pub const FRAME_PUSH: HelperSpec = HelperSpec {
         name: "bsl_frame_push",
         params: &[
@@ -494,7 +504,7 @@ pub mod helpers {
             HelperParam::new("slots", AbiType::PtrMutValue),
             HelperParam::new("desc", AbiType::PtrConstFrameDesc),
         ],
-        ret: AbiType::Void,
+        ret: AbiType::Status,
     };
 
     /// `bsl_frame_pop(rt)`.
@@ -1336,7 +1346,7 @@ mod tests {
             "bsl_rt_print_exception(*mut Rt rt) -> void",
             "bsl_rt_set_script_path(*mut Rt rt, *const u8 path_ptr, u32 path_len) -> Status",
             "bsl_run_test_module(*mut Rt rt, *const NativeExport exports_ptr, u32 exports_len) -> Status",
-            "bsl_frame_push(*mut Rt rt, *mut Value slots, *const FrameDesc desc) -> void",
+            "bsl_frame_push(*mut Rt rt, *mut Value slots, *const FrameDesc desc) -> Status",
             "bsl_frame_pop(*mut Rt rt) -> void",
             "bsl_safepoint(*mut Rt rt) -> void",
             "bsl_local_get(*mut Rt rt, *mut Value slots_base, u32 slot_index, *mut Value out) -> Status",

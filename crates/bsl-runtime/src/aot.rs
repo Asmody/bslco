@@ -49,8 +49,22 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub use bsl_abi::{
-    FrameDesc, NativeEntry, Rt, Status, Value, ValueTag, STATUS_BSL, STATUS_INTERNAL, STATUS_OK,
+    FrameDesc, NativeEntry, Rt, Status, Value, ValueTag, DEFAULT_MAX_CALL_DEPTH, STATUS_BSL,
+    STATUS_INTERNAL, STATUS_OK,
 };
+
+/// Reads the effective call-depth limit; same semantics as the VM's override
+/// in `bsl-vm` so both backends agree on `BSLCO_MAX_CALL_DEPTH`.
+fn max_call_depth_from_env() -> usize {
+    match std::env::var("BSLCO_MAX_CALL_DEPTH") {
+        Ok(value) => value
+            .trim()
+            .parse::<usize>()
+            .map(|depth| depth.clamp(32, 1_048_576))
+            .unwrap_or(DEFAULT_MAX_CALL_DEPTH),
+        Err(_) => DEFAULT_MAX_CALL_DEPTH,
+    }
+}
 
 use crate::error::RuntimeError;
 use crate::error_info::{self, ErrorLocation};
@@ -84,6 +98,11 @@ pub struct AotRuntime {
     pub module_globals: Vec<Vec<Value>>,
     pub module_entries: Vec<Option<NativeEntry>>,
     pub frames: Vec<AotFrame>,
+    /// Current BSL call depth; each `bsl_frame_push` counts once. Kept in
+    /// lockstep with the VM's `call_depth` for VM/AOT parity.
+    pub call_depth: usize,
+    /// Maximum BSL call depth (shared default with the VM; see `bsl-abi`).
+    pub max_call_depth: usize,
     pub script_path: Option<PathBuf>,
     pub(crate) test_roots: Vec<Value>,
     pub current_exception: Option<Value>,
@@ -179,6 +198,8 @@ impl AotRuntime {
             module_globals: vec![Vec::new(); module_count],
             module_entries: vec![None; module_count],
             frames: Vec::new(),
+            call_depth: 0,
+            max_call_depth: max_call_depth_from_env(),
             script_path: None,
             test_roots: Vec::new(),
             current_exception: None,
@@ -529,6 +550,18 @@ fn record_panic(rt: *mut Rt) {
     aot.internal_error = Some("Паника во время выполнения AOT-хелпера".to_string());
 }
 
+/// Drops shadow frames pushed above `depth` and restores the call-depth
+/// counter after a panic unwound through generated frames (`bsl_frame_pop`
+/// never ran on that path).
+fn truncate_frames_after_panic(rt: *mut Rt, depth: usize) {
+    if rt.is_null() {
+        return;
+    }
+    let aot = unsafe { &mut *rt.cast::<AotRuntime>() };
+    aot.frames.truncate(depth);
+    aot.call_depth = aot.call_depth.min(depth);
+}
+
 /// Fast path for helpers called from generated native code. Panics (if any)
 /// unwind through `C-unwind` helpers to the guarded module/test boundary.
 fn with_rt_status<F>(rt: *mut Rt, f: F) -> Status
@@ -780,11 +813,13 @@ pub extern "C-unwind" fn bsl_ensure_module(rt: *mut Rt, module_id: u32) -> Statu
     match action {
         EnsureAction::Return(status) => status,
         EnsureAction::Invoke(entry) => {
+            let entry_frame_depth = unsafe { (&mut *rt.cast::<AotRuntime>()).frames.len() };
             let status = match catch_unwind(AssertUnwindSafe(|| {
                 entry(rt, std::ptr::null(), 0, std::ptr::null_mut())
             })) {
                 Ok(status) => status,
                 Err(_) => {
+                    truncate_frames_after_panic(rt, entry_frame_depth);
                     record_panic(rt);
                     STATUS_INTERNAL
                 }
@@ -871,21 +906,33 @@ pub extern "C-unwind" fn bsl_fail_internal(
 
 /// Registers a shadow frame covering `desc.slot_count` values at `slots`.
 #[no_mangle]
-pub extern "C-unwind" fn bsl_frame_push(rt: *mut Rt, slots: *mut Value, desc: *const FrameDesc) {
-    with_rt_void(rt, |aot| {
+pub extern "C-unwind" fn bsl_frame_push(
+    rt: *mut Rt,
+    slots: *mut Value,
+    desc: *const FrameDesc,
+) -> Status {
+    with_rt_status(rt, |aot| {
+        if aot.call_depth >= aot.max_call_depth {
+            return aot.fail_bsl_message(format!(
+                "Превышена максимальная глубина вызовов ({})",
+                aot.max_call_depth
+            ));
+        }
         if desc.is_null() {
-            return;
+            return STATUS_OK;
         }
         let desc = unsafe { *desc };
         if slots.is_null() && desc.slot_count > 0 {
-            return;
+            return STATUS_OK;
         }
         aot.frames.push(AotFrame {
             slots,
             slot_count: desc.slot_count,
             caught: Vec::new(),
         });
-    });
+        aot.call_depth += 1;
+        STATUS_OK
+    })
 }
 
 /// Removes the most recently pushed shadow frame.
@@ -893,6 +940,7 @@ pub extern "C-unwind" fn bsl_frame_push(rt: *mut Rt, slots: *mut Value, desc: *c
 pub extern "C-unwind" fn bsl_frame_pop(rt: *mut Rt) {
     with_rt_void(rt, |aot| {
         aot.frames.pop();
+        aot.call_depth = aot.call_depth.saturating_sub(1);
     });
 }
 

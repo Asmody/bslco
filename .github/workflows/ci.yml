@@ -44,6 +44,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld
+      # AOT tests skip silently without clang; on Windows the runner image
+      # must provide it in a standard location, otherwise this job lies.
+      - name: Verify Windows AOT toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $clang = @(
+            'C:\Program Files\LLVM\bin\clang.exe',
+            'C:\Program Files (x86)\LLVM\bin\clang.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $clang) {
+            throw 'clang.exe not found in standard locations; AOT tests would skip silently'
+          }
+          Write-Host "AOT toolchain: $clang"
       - run: cargo build -p bsl-runtime
       - run: cargo build --release --workspace
       - run: cargo test --workspace

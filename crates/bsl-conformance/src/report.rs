@@ -12,6 +12,27 @@ use crate::compile::{compile_file, CompileError};
 use crate::harness::{AssertRootHost, UnitTestHost, UnitTestState};
 use crate::session::{new_runtime, new_vm, VmSessionConfig};
 
+/// Stack for the thread the VM runs on. Debug builds use several KiB of Rust
+/// stack per BSL call frame, and the default call-depth limit (1024) must be
+/// reachable with a catchable BSL exception instead of a stack overflow.
+/// Reserved address space is cheap; pages are committed on demand.
+const VM_THREAD_STACK_SIZE: usize = 256 * 1024 * 1024;
+
+/// Runs VM work on a dedicated thread with a large stack. VM data (`Rc`
+/// graphs) is not `Send`, so the whole compile+run stays inside the closure;
+/// `R: Send` keeps the returned report/panic boundary explicit.
+fn run_on_vm_thread<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -> R {
+    let handle = std::thread::Builder::new()
+        .name("bslco-vm".to_string())
+        .stack_size(VM_THREAD_STACK_SIZE)
+        .spawn(work)
+        .expect("spawn bslco VM thread");
+    match handle.join() {
+        Ok(result) => result,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
 /// A single assertion failure or uncaught BSL exception.
 ///
 /// `test` is the test method name, or `"<setup>"` for failures raised while
@@ -111,9 +132,17 @@ pub fn run_script_file_with_args(path: &Path, args: &[String]) -> Result<ScriptR
         })?;
     }
 
+    let script_args = args.to_vec();
+    run_on_vm_thread(move || run_script_vm_work(canonical_path, script_args))
+}
+
+/// Compile-and-run body of [`run_script_file_with_args`]; runs on the VM
+/// thread so deep BSL recursion is bounded by the call-depth exception, not
+/// by the host thread's stack.
+fn run_script_vm_work(canonical_path: PathBuf, args: Vec<String>) -> Result<ScriptRun, RunError> {
     let program = compile_file(&canonical_path).map_err(RunError::Compile)?;
     let runtime = new_runtime(&VmSessionConfig {
-        command_line_args: args,
+        command_line_args: &args,
         ..VmSessionConfig::default()
     });
     let mut vm = new_vm(program, runtime, Some(canonical_path.clone()));
@@ -202,6 +231,20 @@ fn run_test_file_inner(
             )))
         })?;
     }
+    let report_path = path.to_path_buf();
+    run_on_vm_thread(move || run_test_vm_work(canonical_path, module_name, report_path, gc_stress))
+}
+
+/// Compile-and-run body of [`run_test_file_inner`]; runs on the VM thread so
+/// deep BSL recursion is bounded by the call-depth exception, not by the host
+/// thread's stack.
+fn run_test_vm_work(
+    canonical_path: PathBuf,
+    module_name: String,
+    report_path: PathBuf,
+    gc_stress: bool,
+) -> Result<TestReport, RunError> {
+    let path = report_path;
     let program = compile_file(&canonical_path).map_err(RunError::Compile)?;
     let start_script_path = canonical_path
         .parent()

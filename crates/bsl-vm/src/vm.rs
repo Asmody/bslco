@@ -18,6 +18,23 @@ use crate::dynamic::{compile_file_unit, compile_source_unit, CompiledUnit};
 use crate::error::{TraceFrame, VmError};
 use crate::program::{VmExportKind, VmProgram};
 
+/// Default bound on BSL call depth; shared with the AOT runtime for VM/AOT
+/// parity (see `bsl-abi`). Rust recursion per BSL call overflows an 8 MB
+/// stack in debug builds around depth 500-1000, so hosts run the VM on a
+/// thread with a larger stack and the limit raises a catchable BSL exception.
+pub use bsl_abi::DEFAULT_MAX_CALL_DEPTH;
+
+fn max_call_depth_from_env() -> usize {
+    match std::env::var("BSLCO_MAX_CALL_DEPTH") {
+        Ok(value) => value
+            .trim()
+            .parse::<usize>()
+            .map(|depth| depth.clamp(32, 1_048_576))
+            .unwrap_or(DEFAULT_MAX_CALL_DEPTH),
+        Err(_) => DEFAULT_MAX_CALL_DEPTH,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ModuleState {
     Uninitialized,
@@ -167,6 +184,10 @@ pub struct Vm {
     /// arrays and call targets) on every dispatched instruction.
     instr_cache: Vec<Vec<Vec<Rc<BytecodeInstr>>>>,
     start_script_path: Option<PathBuf>,
+    /// Current BSL call depth; each `call_function_with_this` counts once.
+    call_depth: usize,
+    /// Maximum BSL call depth. Overrides: `BSLCO_MAX_CALL_DEPTH`.
+    max_call_depth: usize,
 }
 
 impl Vm {
@@ -250,6 +271,8 @@ impl Vm {
             frame_pool: Vec::new(),
             instr_cache,
             start_script_path,
+            call_depth: 0,
+            max_call_depth: max_call_depth_from_env(),
         }
     }
 
@@ -425,6 +448,25 @@ impl Vm {
     }
 
     pub(crate) fn call_function_with_this(
+        &mut self,
+        module: ModuleId,
+        func_id: FuncId,
+        args: &[Value],
+        this: Option<Value>,
+    ) -> Result<Value, StepError> {
+        if self.call_depth >= self.max_call_depth {
+            return Err(self.bsl_message_error(format!(
+                "Превышена максимальная глубина вызовов ({})",
+                self.max_call_depth
+            )));
+        }
+        self.call_depth += 1;
+        let result = self.call_function_with_this_inner(module, func_id, args, this);
+        self.call_depth -= 1;
+        result
+    }
+
+    fn call_function_with_this_inner(
         &mut self,
         module: ModuleId,
         func_id: FuncId,

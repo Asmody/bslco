@@ -310,9 +310,15 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
         }
         if self.plan.needs_frame {
             let frame_desc = self.frame_desc_symbol();
-            self.emit_line(&format!(
-                "call void @bsl_frame_push(ptr %rt, ptr %slots, ptr @{frame_desc})"
-            ));
+            // `bsl_frame_push` enforces the shared BSL call-depth limit and
+            // returns a `Status`; nonzero routes through the standard exit
+            // paths (BSL exception or internal failure).
+            self.emit_status_invoke(
+                "@bsl_frame_push",
+                &format!("ptr %rt, ptr %slots, ptr @{frame_desc}"),
+                None,
+                false,
+            );
         }
         self.emit_prologue_binding();
         for block in &self.function.blocks {

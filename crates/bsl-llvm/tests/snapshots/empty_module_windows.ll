@@ -15,7 +15,7 @@ declare void @bsl_rt_flush_output(ptr)
 declare void @bsl_rt_print_exception(ptr)
 declare i32 @bsl_rt_set_script_path(ptr, ptr, i32)
 declare i32 @bsl_run_test_module(ptr, ptr, i32)
-declare void @bsl_frame_push(ptr, ptr, ptr)
+declare i32 @bsl_frame_push(ptr, ptr, ptr)
 declare void @bsl_frame_pop(ptr)
 declare void @bsl_safepoint(ptr)
 declare i32 @bsl_local_get(ptr, ptr, i32, ptr)
@@ -65,22 +65,24 @@ entry:
   %bsl.retval = alloca %bsl.Value, align 8
   %slotp.0 = getelementptr inbounds %bsl.Value, ptr %slots, i64 0
   store %bsl.Value { i8 0, [7 x i8] zeroinitializer, i64 0 }, ptr %slotp.0, align 8
-  call void @bsl_frame_push(ptr %rt, ptr %slots, ptr @bsl.frame.m0.f0)
+  %st.1 = call i32 @bsl_frame_push(ptr %rt, ptr %slots, ptr @bsl.frame.m0.f0)
+  switch i32 %st.1, label %bsl.exit.internal [ i32 0, label %air.cont.0 i32 1, label %bsl.exit.bsl ]
+air.cont.0:
   %argc.too_many = icmp ugt i32 %argc, 0
   br i1 %argc.too_many, label %bsl.bind.too_many, label %air.b0
 bsl.bind.too_many:
-  %st.1 = call i32 @bsl_raise_message(ptr %rt, ptr @bsl.str.m0.0, i32 69)
-  switch i32 %st.1, label %bsl.exit.internal [ i32 1, label %bsl.exit.bsl ]
+  %st.2 = call i32 @bsl_raise_message(ptr %rt, ptr @bsl.str.m0.0, i32 69)
+  switch i32 %st.2, label %bsl.exit.internal [ i32 1, label %bsl.exit.bsl ]
 air.b0:
   store %bsl.Value { i8 0, [7 x i8] zeroinitializer, i64 0 }, ptr %bsl.retval, align 8
   br label %bsl.exit.ok
 bsl.exit.ok:
   call void @bsl_safepoint(ptr %rt)
-  %outnull.2 = icmp eq ptr %out, null
-  br i1 %outnull.2, label %bsl.exit.ok.ret, label %bsl.exit.ok.write
+  %outnull.3 = icmp eq ptr %out, null
+  br i1 %outnull.3, label %bsl.exit.ok.ret, label %bsl.exit.ok.write
 bsl.exit.ok.write:
-  %ret.3 = load %bsl.Value, ptr %bsl.retval, align 8
-  store %bsl.Value %ret.3, ptr %out, align 8
+  %ret.4 = load %bsl.Value, ptr %bsl.retval, align 8
+  store %bsl.Value %ret.4, ptr %out, align 8
   br label %bsl.exit.ok.ret
 bsl.exit.ok.ret:
   call void @bsl_frame_pop(ptr %rt)

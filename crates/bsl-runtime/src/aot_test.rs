@@ -292,6 +292,9 @@ pub extern "C" fn bsl_run_test_module(
     if rt.is_null() {
         return STATUS_INTERNAL;
     }
+    // SAFETY: `rt` is non-null; shadow frames present before the runner run
+    // belong to the caller and must survive a panic unwind above them.
+    let entry_frame_depth = unsafe { (&mut *rt.cast::<AotRuntime>()).frames.len() };
     let result = catch_unwind(AssertUnwindSafe(|| {
         if exports_len > 0 {
             if exports_ptr.is_null() {
@@ -321,6 +324,8 @@ pub extern "C" fn bsl_run_test_module(
             // up on unwind, and this final pass clears roots defensively.
             unsafe {
                 let aot = &mut *rt.cast::<AotRuntime>();
+                aot.frames.truncate(entry_frame_depth);
+                aot.call_depth = aot.call_depth.min(entry_frame_depth);
                 aot.test_roots.clear();
                 aot.internal_error =
                     Some("Паника во время выполнения AOT-тест-раннера".to_string());
