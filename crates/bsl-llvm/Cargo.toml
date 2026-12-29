@@ -13,13 +13,13 @@ publish.workspace = true
 
 [dependencies]
 bsl-abi = { path = "../bsl-abi" }
-bsl-conformance = { path = "../bsl-conformance" }
+bsl-frontend = { path = "../bsl-frontend" }
 bsl-ir = { path = "../bsl-ir" }
 bsl-semantics = { path = "../bsl-semantics" }
 bsl-stdlib = { path = "../bsl-stdlib" }
 bsl-syntax = { path = "../bsl-syntax" }
 
 [dev-dependencies]
-bsl-frontend = { path = "../bsl-frontend" }
+bsl-conformance = { path = "../bsl-conformance" }
 bsl-runtime = { path = "../bsl-runtime" }
 bsl-vm = { path = "../bsl-vm" }
