@@ -493,16 +493,28 @@ fn map_key_text(rt: &Runtime, key: Value) -> Result<String, RuntimeError> {
     }
 }
 
+/// Matches the reader-side nesting limit (`MAX_NESTING_DEPTH` in `json.rs`).
+const MAX_JSON_WRITE_DEPTH: usize = 256;
+
+/// The current container path for cycle detection while writing JSON.
+type WritePath = Vec<ObjId>;
+
+fn write_cycle_error() -> RuntimeError {
+    bsl_error("Циклическая ссылка в записываемых данных: объект содержит сам себя")
+}
+
 fn emit_map_entries(
     rt: &mut Runtime,
     state: &mut JsonWriterState,
     entries: Vec<(Value, Value)>,
+    depth: usize,
+    path: &mut WritePath,
 ) -> Result<(), RuntimeError> {
     start_container(state, true)?;
     for (key, item) in entries {
         let key_text = map_key_text(rt, key)?;
         write_property_name(state, &key_text);
-        emit_value(rt, state, item)?;
+        emit_value(rt, state, item, depth, path)?;
     }
     end_container(state, true)
 }
@@ -511,38 +523,73 @@ fn emit_value(
     rt: &mut Runtime,
     state: &mut JsonWriterState,
     value: Value,
+    depth: usize,
+    path: &mut WritePath,
 ) -> Result<(), RuntimeError> {
+    if depth >= MAX_JSON_WRITE_DEPTH {
+        return Err(bsl_error(
+            "Превышена допустимая глубина вложенности при записи JSON",
+        ));
+    }
     match value.tag() {
         ValueTag::Obj => {
             let id = value.as_obj().ok_or(RuntimeError::InvalidHandle)?;
             match rt.heap.get(id)? {
                 HeapObject::Structure(fields) | HeapObject::FixedStructure(fields) => {
                     let fields = fields.clone();
-                    start_container(state, true)?;
-                    for (key, item) in fields {
-                        write_property_name(state, &key);
-                        emit_value(rt, state, item)?;
+                    if path.contains(&id) {
+                        return Err(write_cycle_error());
                     }
-                    end_container(state, true)
+                    path.push(id);
+                    let result = (|| -> Result<(), RuntimeError> {
+                        start_container(state, true)?;
+                        for (key, item) in fields {
+                            write_property_name(state, &key);
+                            emit_value(rt, state, item, depth + 1, path)?;
+                        }
+                        end_container(state, true)
+                    })();
+                    path.pop();
+                    result
                 }
                 HeapObject::Array(items) | HeapObject::FixedArray(items) => {
                     let items = items.clone();
-                    start_container(state, false)?;
-                    for item in items {
-                        emit_value(rt, state, item)?;
+                    if path.contains(&id) {
+                        return Err(write_cycle_error());
                     }
-                    end_container(state, false)
+                    path.push(id);
+                    let result = (|| -> Result<(), RuntimeError> {
+                        start_container(state, false)?;
+                        for item in items {
+                            emit_value(rt, state, item, depth + 1, path)?;
+                        }
+                        end_container(state, false)
+                    })();
+                    path.pop();
+                    result
                 }
                 HeapObject::Map(map) => {
+                    if path.contains(&id) {
+                        return Err(write_cycle_error());
+                    }
+                    path.push(id);
                     let entries: Vec<(Value, Value)> = map
                         .live_entries()
                         .map(|(key, value)| (*key, *value))
                         .collect();
-                    emit_map_entries(rt, state, entries)
+                    let result = emit_map_entries(rt, state, entries, depth + 1, path);
+                    path.pop();
+                    result
                 }
                 HeapObject::FixedMap(entries) => {
+                    if path.contains(&id) {
+                        return Err(write_cycle_error());
+                    }
+                    path.push(id);
                     let entries = entries.clone();
-                    emit_map_entries(rt, state, entries)
+                    let result = emit_map_entries(rt, state, entries, depth + 1, path);
+                    path.pop();
+                    result
                 }
                 _ => emit_scalar(rt, state, value, false),
             }
@@ -860,7 +907,8 @@ pub(crate) fn write_json_value(
     }
     let mut state = writer_state(rt, id)?;
     ensure_writer_open(&state)?;
-    emit_value(rt, &mut state, value)?;
+    let mut path = WritePath::new();
+    emit_value(rt, &mut state, value, 0, &mut path)?;
     store_writer_state(rt, id, state)
 }
 

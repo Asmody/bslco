@@ -308,7 +308,9 @@ mod staticlib_discovery_tests {
         let name = runtime_staticlib_name(AotTarget::host());
         let candidates = runtime_staticlib_candidates(name, true);
         let cwd = std::env::current_dir().unwrap();
-        let covered = candidates.iter().any(|candidate| candidate.starts_with(&cwd));
+        let covered = candidates
+            .iter()
+            .any(|candidate| candidate.starts_with(&cwd));
         assert!(
             covered,
             "development build must search the current directory tree"

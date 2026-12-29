@@ -13,6 +13,16 @@ const PREC_MUL: u8 = 6;
 const PREC_UNARY: u8 = 7;
 const MAX_EXPRESSION_DEPTH: usize = 256;
 const MAX_STATEMENT_DEPTH: usize = 64;
+/// Nested annotations (`&A(&A(...))`) have no legitimate deep use; the parser
+/// must report a diagnostic instead of overflowing the stack.
+const MAX_ANNOTATION_DEPTH: usize = 100;
+/// Left-associative chains (`1 + 1 + ...`) are parsed iteratively and don't
+/// consume parser stack, but the recursive AST drop overflows a debug-mode
+/// 8 MB stack around 5-8k nodes, so the chain must be bounded well below
+/// that on every profile. OneScript accepts chains of 1000 terms and
+/// overflows on 10 000; past the limit we report a diagnostic instead of
+/// dying like the oracle does.
+const MAX_INFIX_CHAIN: usize = 1000;
 
 pub struct Parser<'a> {
     source: &'a SourceText,
@@ -27,6 +37,7 @@ pub struct Parser<'a> {
     region_stack: Vec<usize>,
     expr_depth: usize,
     stmt_depth: usize,
+    annotation_depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -48,6 +59,7 @@ impl<'a> Parser<'a> {
             region_stack: Vec::new(),
             expr_depth: 0,
             stmt_depth: 0,
+            annotation_depth: 0,
         }
     }
 
@@ -193,11 +205,19 @@ impl<'a> Parser<'a> {
     }
 
     fn continue_infix(&mut self, mut lhs: Expr, min_bp: u8) -> Expr {
+        // One left-associative spine; nested `parse_bp` calls start their own.
+        let mut chain_len = 0usize;
         loop {
             let Some((op, prec)) = infix_op(self.peek()) else {
                 break;
             };
             if prec < min_bp {
+                break;
+            }
+            chain_len += 1;
+            if chain_len > MAX_INFIX_CHAIN {
+                let span = self.peek_span();
+                self.abort_nesting(span, "Превышена допустимая длина цепочки операторов");
                 break;
             }
             self.bump();
@@ -1164,6 +1184,25 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_annotation(&mut self) -> Annotation {
+        if self.annotation_depth >= MAX_ANNOTATION_DEPTH {
+            let span = self.peek_span();
+            self.abort_nesting(span, "Превышена допустимая глубина вложенности аннотаций");
+            return Annotation {
+                name: Ident {
+                    name: String::new(),
+                    span,
+                },
+                params: Vec::new(),
+                span,
+            };
+        }
+        self.annotation_depth += 1;
+        let annotation = self.parse_annotation_inner();
+        self.annotation_depth -= 1;
+        annotation
+    }
+
+    fn parse_annotation_inner(&mut self) -> Annotation {
         let start = self.bump().span; // '&'
         let name = match self.bump_word() {
             Some(name) => name,

@@ -1188,18 +1188,7 @@ impl<'a> FunctionLowerer<'a> {
                 op, left, right, ..
             } => match op {
                 BinaryOp::And | BinaryOp::Or => self.lower_short_circuit(*op, left, right),
-                _ => {
-                    let left = self.lower_expr(left);
-                    let right = self.lower_expr(right);
-                    let dest = self.alloc_value();
-                    self.push(AirInstr::Binary {
-                        dest,
-                        op: *op,
-                        left,
-                        right,
-                    });
-                    dest
-                }
+                _ => self.lower_binary_chain(expr),
             },
             HirExpr::ArrayLiteral {
                 array_type, items, ..
@@ -1358,6 +1347,34 @@ impl<'a> FunctionLowerer<'a> {
             slot: result_slot,
         });
         dest
+    }
+
+    /// Lowers a non-short-circuit binary expression by walking its left
+    /// spine iteratively, so long left-associative chains (`a + b + c + ...`)
+    /// don't recurse once per operand and don't count as expression nesting.
+    fn lower_binary_chain(&mut self, root: &HirExpr) -> ValueId {
+        let mut spine: Vec<(BinaryOp, &HirExpr)> = Vec::new();
+        let mut cursor: &HirExpr = root;
+        while let HirExpr::Binary {
+            op, left, right, ..
+        } = cursor
+        {
+            spine.push((*op, right.as_ref()));
+            cursor = left.as_ref();
+        }
+        let mut left_value = self.lower_expr(cursor);
+        for (op, right) in spine.into_iter().rev() {
+            let right_value = self.lower_expr(right);
+            let dest = self.alloc_value();
+            self.push(AirInstr::Binary {
+                dest,
+                op,
+                left: left_value,
+                right: right_value,
+            });
+            left_value = dest;
+        }
+        left_value
     }
 
     fn lower_short_circuit(&mut self, op: BinaryOp, left: &HirExpr, right: &HirExpr) -> ValueId {

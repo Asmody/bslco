@@ -90,6 +90,9 @@ fn check_reports_semantic_errors_like_run() {
         stdout.contains("error[sem.unknown_identifier]"),
         "check must report the same bind error run fails on: {stdout}"
     );
-    assert!(stdout.contains("1 files checked, 2 errors"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("1 files checked, 2 errors"),
+        "stdout: {stdout}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -558,17 +558,35 @@ impl<'a> Binder<'a> {
                 operand: Box::new(self.bind_expr(operand, locals)),
                 span: *span,
             },
-            Expr::Binary {
-                op,
-                left,
-                right,
-                span,
-            } => HirExpr::Binary {
-                op: *op,
-                left: Box::new(self.bind_expr(left, locals)),
-                right: Box::new(self.bind_expr(right, locals)),
-                span: *span,
-            },
+            Expr::Binary { .. } => {
+                // Bind the left spine iteratively: long left-associative
+                // chains (`a + b + c + ...`) must not recurse once per
+                // operand nor count as expression nesting, so 256-deep
+                // chains like OneScript's remain valid.
+                let mut spine = Vec::new();
+                let mut cursor = expr;
+                while let Expr::Binary {
+                    op,
+                    left,
+                    right,
+                    span,
+                } = cursor
+                {
+                    spine.push((*op, right, *span));
+                    cursor = left.as_ref();
+                }
+                let mut left_hir = self.bind_expr(cursor, locals);
+                for (op, right, span) in spine.into_iter().rev() {
+                    let right_hir = self.bind_expr(right, locals);
+                    left_hir = HirExpr::Binary {
+                        op,
+                        left: Box::new(left_hir),
+                        right: Box::new(right_hir),
+                        span,
+                    };
+                }
+                left_hir
+            }
             Expr::ArrayLiteral { items, span } => {
                 let array_type = self.literal_type_id("Массив", *span);
                 let items = items

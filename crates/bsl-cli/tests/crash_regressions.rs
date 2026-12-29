@@ -111,7 +111,6 @@ fn infinite_recursion_inside_try_is_caught() {
 // 3. ЗаписатьJSON of a self-referencing array aborts (VM and AOT alike).
 //    Post-fix: BSL exception, exit 1.
 #[test]
-#[ignore = "crashes until JSON cycle detection lands (PR-2)"]
 fn json_write_of_self_referencing_array_returns_bsl_exception() {
     let dir = temp_dir("json_cycle");
     let out_path = dir.join("out.json");
@@ -130,7 +129,6 @@ fn json_write_of_self_referencing_array_returns_bsl_exception() {
 // 4. Nested annotations (&A( × 5000) overflow the parser stack.
 //    Post-fix: parse diagnostic via check, exit 1.
 #[test]
-#[ignore = "crashes until the parser annotation depth guard lands (PR-2)"]
 fn nested_annotations_check_reports_parse_error() {
     let dir = temp_dir("annot");
     let content = "&A(".repeat(5000) + "1" + &")".repeat(5000);
@@ -145,7 +143,6 @@ fn nested_annotations_check_reports_parse_error() {
 // 5. A 100k-term left-associative chain aborts `check` on recursive AST drop.
 //    Post-fix: parser-level chain diagnostic, exit 1.
 #[test]
-#[ignore = "crashes until the parser infix-chain limit lands (PR-2)"]
 fn long_infix_chain_check_reports_error_without_abort() {
     let dir = temp_dir("chain");
     let expr = "1 + ".repeat(100_000) + "1";
@@ -162,7 +159,6 @@ fn long_infix_chain_check_reports_error_without_abort() {
 //    Post-fix: bounded behavior (either a BSL exception or a clean result),
 //    never a signal death.
 #[test]
-#[ignore = "crashes until the parser infix-chain limit lands (PR-2)"]
 fn eval_long_infix_chain_does_not_abort() {
     let dir = temp_dir("chain_eval");
     let expr = "1 + ".repeat(100_000) + "1";
