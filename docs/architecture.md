@@ -1,6 +1,6 @@
-# Архитектура bslco (v1.1.0)
+# Архитектура bslco (v1.2.0)
 
-Документ фиксирует архитектуру и границы релизов v1.0.0/v1.1.0. Политика динамического кода — в [docs/decisions/2026-12-27-aot-dynamic-code-policy.md](decisions/2026-12-27-aot-dynamic-code-policy.md), история изменений — в [CHANGELOG.md](../CHANGELOG.md), версионирование — в [docs/versioning.md](versioning.md).
+Документ фиксирует архитектуру и границы релизов v1.0.0/v1.1.0/v1.2.0. Политика динамического кода — в [docs/decisions/2026-12-27-aot-dynamic-code-policy.md](decisions/2026-12-27-aot-dynamic-code-policy.md), история изменений — в [CHANGELOG.md](../CHANGELOG.md), версионирование — в [docs/versioning.md](versioning.md).
 
 ## Назначение и границы v1
 
@@ -8,16 +8,17 @@
 
 Замороженный объём v1 и расширение v1.1:
 
-- **VM (полный исполнитель и эталон семантики):** 54 эталонных файла / 742 теста на Windows — 36 файлов / 505 тестов замороженного набора v1.0 (502 на Linux; `formatting.os` — 16 на Windows / 13 на Linux) и 18 файлов / 237 тестов набора `reference_v11_stdlib`. Прогон normal и `BSLCO_GC_STRESS=1`.
+- **VM (полный исполнитель и эталон семантики):** 54 эталонных файла / 742 теста на Windows — 36 файлов / 505 тестов замороженного набора v1.0 (502 на Linux; `formatting.os` — 16 на Windows / 13 на Linux) и 18 файлов / 237 тестов набора `reference_v11_stdlib`. Прогон normal и `BSLCO_GC_STRESS=1`; в v1.2 добавлены собственные conformance-наборы `v12_*` и эталонные цели `reference_v12_script` (переменные среды, процессы, системная информация/диски, часовые пояса).
 - **Расширение StdLib v1.1:** двоичные буферы и преобразования, `ПотокВПамяти`/`ФайловыйПоток`/`ФайловыеПотоки`/`ЧтениеДанных`, `ХешированиеДанных`, потоковые `ЧтениеJSON`/`ЗаписьJSON` и даты JSON, `ОписаниеТипов`/квалификаторы, потоковые `ЧтениеXML`/`ЗаписьXML` с пространствами имён, `ГенераторСлучайныхЧисел`, `Действие`/`Action`, `СтатусСообщения`.
+- **Script runtime v1.2:** переменные среды и `АргументыКоманднойСтроки`/`ЗавершитьРаботу`, `Консоль` и процессы, `СистемнаяИнформация`/специальные папки/`ИнформацияОДиске`, часовые пояса и границы недели, события VM (`ДобавитьОбработчик`/`УдалитьОбработчик`/`ВызватьСобытие`, в AOT остаются запрещёнными), HTTP `http://` с потоковыми телами, `ИнтернетПрокси` и gzip.
 - **Статический AOT:** 26 эталонных файлов / 297 тестов на Windows (294 на Linux; `formatting.os` — 16/13). Совпадение `total/passed/failed/checks`, пустой stderr и идентичный stdout с VM в обычном режиме и при GC-stress.
 - **Статическая политика AOT:** обычная AOT-сборка (`bslco build`, `bslco aot-test`) не содержит встроенной VM, интерпретатора или runtime-компилятора; статически известные динамические конструкции отклоняются на этапе эмиссии, value-зависимые — дают `STATUS_INTERNAL` (код выхода 2). M4c/full-profile (опциональный VM-fallback/полная совместимость) явно отложен за пределы v1.
 
 Явно вне v1 (не реализовано или остаётся VM-only):
 
-- `events.os` и диспетчеризация событий/обработчиков (`AddHandler`/`RemoveHandler`), фоновые задания (`ФоновыеЗадания`);
-- полный `http.os` (поддерживается минимальный HTTP-клиент только для `http://`, без HTTPS/TLS и прокси; есть редиректы и потоковая загрузка в файл);
-- `timezones.os`, `tasks.os`, `process.os`, `source-licensing.os`;
+- фоновые задания (`ФоновыеЗадания`), `tasks.os`, `ТекущийПоток`/блокировки/очереди, полный `console.os` и фоновый тест `events.os`;
+- полный `http.os` с `StreamEvent`/`ВебСервером` и HTTPS/TLS/реальное прокси-туннелирование (поддерживаются `http://`, объект `ИнтернетПрокси`, gzip и потоковые тела);
+- `source-licensing.os`;
 - `Рефлектор` и динамические эталонные файлы, требующие `Выполнить`/`Вычислить`, динамической загрузки сценариев, классов/экземпляров и пользовательских итераторов — они остаются VM-only;
 - NativeApi/COM, `XMLSchema`/XDTO/XSLT/ZIP (потоковые `ЧтениеXML`/`ЗаписьXML` поддержаны в v1.1), JIT/WASM/JS-бэкенды;
 - **Препроцессор и события:** синтаксис препроцессора (frontend/compile-time) и краевые случаи покрыты `parse_all`/edge-тестами; runtime-диспетчеризация событий не входит в runtime-срез v1.
@@ -86,7 +87,7 @@
 ## Конформность, тесты и бенчмарки
 
 - **Правила оракула:** эталонное поведение — внешний корпус OneScript `tests/*.os`; файлы только читаются, не изменяются и не вендорятся. `BSLCO_REFERENCE_TESTS` указывает на каталог корпуса; reference-тесты помечены `#[ignore]` и запускаются явно. Внутренние workspace-тесты не зависят от внешнего корпуса.
-- **VM reference-наборы:** `reference_m2`, `reference_m3`, `reference_m3b`, `reference_m3b2`, `reference_m3b3`, `reference_m3c1`, `reference_m3c2`, `reference_m3c3` покрывают 36 файлов / 505 тестов на Windows (502 на Linux) и проверяют normal- и GC-stress-прогоны (включая паритет отчётов). `reference_v11_stdlib` добавляет 18 файлов / 237 тестов v1.1 (`ValueTableIndex`, `StrGetLine`, `binarydata`, `BinaryData-global`, `binary-objects`, `hash`, `datahashing-from-stream`, JSON extensions, `typedescription`, `xmlread`, `xmlwrite`, `global-new`, `random`, `delegate-action`, `customToString`, `message-output`) — всего 54 файла / 742 теста. `parse_all` разбирает весь корпус `.os` (с ожидаемыми ошибками препроцессора `preprocessor/use-fail.os`, `preprocessor/multiline-fail.os`); edge-тесты в `corpus_edge_cases.rs` покрывают краевые синтаксические случаи. `reference_m3c3` поднимает локальный std-only HTTP-фикстур на `127.0.0.1:0` и не требует интернета.
+- **VM reference-наборы:** `reference_m2`, `reference_m3`, `reference_m3b`, `reference_m3b2`, `reference_m3b3`, `reference_m3c1`, `reference_m3c2`, `reference_m3c3` покрывают 36 файлов / 505 тестов на Windows (502 на Linux) и проверяют normal- и GC-stress-прогоны (включая паритет отчётов). `reference_v11_stdlib` добавляет 18 файлов / 237 тестов v1.1 (`ValueTableIndex`, `StrGetLine`, `binarydata`, `BinaryData-global`, `binary-objects`, `hash`, `datahashing-from-stream`, JSON extensions, `typedescription`, `xmlread`, `xmlwrite`, `global-new`, `random`, `delegate-action`, `customToString`, `message-output`) — всего 54 файла / 742 теста. `reference_v12_script` добавляет 5 файлов / 59 тестов на Windows (38 на Linux) v1.2: `environment-variables.os`, `process.os`, `sysinfo.os`, `driveinfo.os`, `timezones.os`; `events.os` проверяется 9/10 (фоновый тест отложен), `http.os` и `console.os` с фоновыми заданиями отложены в v1.3 и покрыты собственными `v12_events`/`v12_http_ext`/`v12_process` тестами. `parse_all` разбирает весь корпус `.os` (с ожидаемыми ошибками препроцессора `preprocessor/use-fail.os`, `preprocessor/multiline-fail.os`); edge-тесты в `corpus_edge_cases.rs` покрывают краевые синтаксические случаи. `reference_m3c3` и `v12_http_ext` поднимают локальный std-only HTTP-фикстур на `127.0.0.1:0` и не требуют интернета.
 - **Статический AOT reference-набор:** `reference_m4b` (gated `BSLCO_REFERENCE_TESTS`) прогоняет 26 файлов / 297 тестов на Windows (294 на Linux; `formatting.os` — 16/13) на VM (normal и GC-stress) и в статическом AOT, требуя совпадения `total/passed/failed/checks`, пустого stderr, отсутствия `AOT-FAIL` и идентичного stdout. Инструментальные тесты `aot_e2e`/`build_cli`/`reference_m4b` пропускаются только при недоступности LLVM/clang/линковщика/MSVC/Windows SDK; отсутствие собранной `bsl-runtime` staticlib — громкая ошибка.
 - **Workspace-тесты:** полный `cargo test --workspace` проходит без предупреждений (внешние reference-тесты помечены `#[ignore]`). В CI (`.github/workflows/ci.yml`) на `ubuntu-latest` и `windows-latest` выполняются `cargo build -p bsl-runtime`, `cargo build --release --workspace` и `cargo test --workspace`; эталонный корпус в CI не подключается.
 - **Бенчмарки:**
