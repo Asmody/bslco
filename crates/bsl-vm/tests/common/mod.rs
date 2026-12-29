@@ -337,8 +337,7 @@ fn build_vm_internal(files: &[(&str, &str)], keep_dir: bool) -> (Vm, PathBuf) {
     }
     let mut runtime = Runtime::new();
     runtime.install_standard_globals();
-    let mut vm = Vm::new(program, runtime);
-    vm.set_registry(registry);
+    let vm = Vm::new(program, runtime, registry);
     if !keep_dir {
         let _ = fs::remove_dir_all(&dir);
     }

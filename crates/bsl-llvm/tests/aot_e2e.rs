@@ -120,8 +120,7 @@ fn run_vm(main_path: &Path, gc_stress: bool) -> VmOutcome {
         runtime.heap.set_gc_stress(true);
     }
     runtime.install_standard_globals();
-    let mut vm = Vm::new(program, runtime);
-    vm.set_registry(standard_registry());
+    let mut vm = Vm::new(program, runtime, standard_registry());
     vm.set_search_paths(vec![stdlib_dir()]);
     let result = vm.run_module_body();
     let stdout = vm.runtime().output().to_string();
@@ -925,8 +924,7 @@ fn e2e_arity_error_caught_by_caller() {
             runtime.heap.set_gc_stress(true);
         }
         runtime.install_standard_globals();
-        let mut vm = Vm::new(program, runtime);
-        vm.set_registry(standard_registry());
+        let mut vm = Vm::new(program, runtime, standard_registry());
         let result = vm.run_module_body();
         let stdout = vm.runtime().output().to_string();
         match result {

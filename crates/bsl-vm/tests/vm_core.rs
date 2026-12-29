@@ -78,7 +78,7 @@ fn build_vm(files: &[(&str, &str)]) -> Vm {
     }
     let program = VmProgram::from_linked(&linked, bytecodes).expect("build vm program");
     let _ = fs::remove_dir_all(&dir);
-    Vm::new(program, Runtime::new())
+    Vm::new(program, Runtime::new(), ContextRegistry::new())
 }
 
 fn run_export_vm(

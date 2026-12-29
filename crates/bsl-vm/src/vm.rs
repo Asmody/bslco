@@ -170,7 +170,12 @@ pub struct Vm {
 }
 
 impl Vm {
-    pub fn new(program: VmProgram, runtime: Runtime) -> Vm {
+    pub fn new(program: VmProgram, runtime: Runtime, registry: ContextRegistry) -> Vm {
+        let global_lower_names = registry
+            .global_functions()
+            .iter()
+            .map(|info| Some(Rc::<str>::from(info.name.to_lowercase())))
+            .collect();
         let globals = program
             .modules
             .iter()
@@ -230,8 +235,8 @@ impl Vm {
             frames: Vec::new(),
             globals,
             module_states,
-            registry: ContextRegistry::new(),
-            global_lower_names: Vec::new(),
+            registry,
+            global_lower_names,
             search_paths: Vec::new(),
             class_registry: HashMap::new(),
             default_instances,
@@ -250,15 +255,6 @@ impl Vm {
     /// path.
     pub fn set_start_script_path(&mut self, path: Option<PathBuf>) {
         self.start_script_path = path;
-    }
-
-    pub fn set_registry(&mut self, registry: ContextRegistry) {
-        self.global_lower_names = registry
-            .global_functions()
-            .iter()
-            .map(|info| Some(Rc::<str>::from(info.name.to_lowercase())))
-            .collect();
-        self.registry = registry;
     }
 
     pub fn set_search_paths(&mut self, paths: Vec<PathBuf>) {

@@ -115,8 +115,7 @@ pub fn run_script_file_with_args(path: &Path, args: &[String]) -> Result<ScriptR
     let mut runtime = Runtime::new();
     runtime.install_standard_globals();
     runtime.set_command_line_args(args.to_vec());
-    let mut vm = Vm::new(program, runtime);
-    vm.set_registry(crate::registry::standard_registry());
+    let mut vm = Vm::new(program, runtime, crate::registry::standard_registry());
     vm.set_search_paths(vec![bsl_frontend::stdlib_path()]);
     vm.set_start_script_path(Some(canonical_path.clone()));
 
@@ -225,8 +224,7 @@ fn run_test_file_inner(path: &Path, gc_stress: bool, cwd: Option<&Path>) -> Resu
     }));
     let assert_value = runtime.add_host(Box::new(AssertRootHost::new(state.clone())));
     runtime.set_named_global("Ожидаем", assert_value);
-    let mut vm = Vm::new(program, runtime);
-    vm.set_registry(crate::registry::standard_registry());
+    let mut vm = Vm::new(program, runtime, crate::registry::standard_registry());
     vm.set_search_paths(vec![bsl_frontend::stdlib_path()]);
     vm.set_start_script_path(Some(start_script_path));
 
@@ -394,8 +392,7 @@ fn check_code_error(code: &str, expected: &str) -> Result<(), String> {
         Ok(program) => {
             let mut runtime = Runtime::new();
             runtime.install_standard_globals();
-            let mut vm = Vm::new(program, runtime);
-            vm.set_registry(crate::registry::standard_registry());
+            let mut vm = Vm::new(program, runtime, crate::registry::standard_registry());
             vm.set_search_paths(vec![bsl_frontend::stdlib_path()]);
             match vm.run_module_body() {
                 Ok(_) => Err(format!(
