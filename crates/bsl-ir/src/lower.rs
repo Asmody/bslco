@@ -2,8 +2,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use bsl_semantics::{
-    HirArgMode, HirCallTarget, HirExpr, HirModule, HirNewType, HirStmt, LinkedProgram, ModuleId,
-    SymbolId,
+    HirArgMode, HirArrayItem, HirCallTarget, HirExpr, HirModule, HirNewType, HirStmt,
+    HirStructField, LinkedProgram, ModuleId, SymbolId, TypeId,
 };
 use bsl_syntax::{Annotation, BinaryOp, Diagnostic, DiagnosticBag, Span, UnaryOp};
 
@@ -742,6 +742,196 @@ impl<'a> FunctionLowerer<'a> {
         }
     }
 
+    fn emit_dynamic_member_call(
+        &mut self,
+        receiver: ValueId,
+        method: &str,
+        args: Vec<ValueId>,
+    ) -> ValueId {
+        let bound = self.alloc_value();
+        self.push(AirInstr::MemberGet {
+            dest: bound,
+            object: receiver,
+            name: method.to_string(),
+        });
+        let dest = self.alloc_value();
+        self.push(AirInstr::Call {
+            dest: Some(dest),
+            target: AirCallTarget::Dynamic(bound),
+            args,
+        });
+        dest
+    }
+
+    fn lower_array_literal(&mut self, array_type: TypeId, items: &[HirArrayItem]) -> ValueId {
+        let result_slot = self.temp_slot("array_literal");
+        let array = self.alloc_value();
+        self.push(AirInstr::New {
+            dest: array,
+            type_ref: AirNewType::Resolved {
+                id: array_type,
+                name: "Массив".to_string(),
+            },
+            args: Vec::new(),
+        });
+        self.push(AirInstr::SlotSet {
+            slot: result_slot.clone(),
+            value: array,
+        });
+        for item in items {
+            if item.spread {
+                let source = self.lower_expr(&item.value);
+                self.lower_spread_iteration(result_slot.clone(), source, item.span, false);
+            } else {
+                let value = self.lower_expr(&item.value);
+                let receiver = self.alloc_value();
+                self.push(AirInstr::SlotGet {
+                    dest: receiver,
+                    slot: result_slot.clone(),
+                });
+                self.emit_dynamic_member_call(receiver, "Добавить", vec![value]);
+            }
+        }
+        let dest = self.alloc_value();
+        self.push(AirInstr::SlotGet {
+            dest,
+            slot: result_slot,
+        });
+        dest
+    }
+
+    fn lower_struct_literal(
+        &mut self,
+        struct_type: TypeId,
+        fields: &[HirStructField],
+    ) -> ValueId {
+        let result_slot = self.temp_slot("struct_literal");
+        let structure = self.alloc_value();
+        self.push(AirInstr::New {
+            dest: structure,
+            type_ref: AirNewType::Resolved {
+                id: struct_type,
+                name: "Структура".to_string(),
+            },
+            args: Vec::new(),
+        });
+        self.push(AirInstr::SlotSet {
+            slot: result_slot.clone(),
+            value: structure,
+        });
+        let has_spread = fields.iter().any(|field| field.spread);
+        for field in fields {
+            if field.spread {
+                let source = self.lower_expr(&field.value);
+                self.lower_spread_iteration(result_slot.clone(), source, field.span, true);
+            } else {
+                let key = self.emit_const(AirConst::String(field.key.clone()));
+                let value = self.lower_expr(&field.value);
+                let receiver = self.alloc_value();
+                self.push(AirInstr::SlotGet {
+                    dest: receiver,
+                    slot: result_slot.clone(),
+                });
+                if has_spread {
+                    self.emit_dynamic_member_call(receiver, "Удалить", vec![key]);
+                }
+                self.emit_dynamic_member_call(receiver, "Вставить", vec![key, value]);
+            }
+        }
+        let dest = self.alloc_value();
+        self.push(AirInstr::SlotGet {
+            dest,
+            slot: result_slot,
+        });
+        dest
+    }
+
+    fn lower_spread_iteration(
+        &mut self,
+        target_slot: SlotRef,
+        source: ValueId,
+        span: Span,
+        struct_pairs: bool,
+    ) {
+        let stmt_span = self.current_span;
+        let iterator = self.alloc_value();
+        self.push(AirInstr::IteratorCreate {
+            dest: iterator,
+            collection: source,
+        });
+        let entry_block = self.current_block();
+        let outer_unwind = self.effective_unwind_target();
+        let header = self.new_block();
+        let body_block = self.new_block();
+        let exit_close = self.new_block();
+        let after = self.new_block();
+        let cleanup = self.new_handler_block();
+
+        self.switch_to(cleanup);
+        self.current_span = span;
+        self.push(AirInstr::IteratorClose { iterator });
+        self.set_terminator(AirTerminator::Raise {
+            value: None,
+            unwind: outer_unwind,
+            span,
+        });
+        self.switch_to(entry_block);
+        self.current_span = span;
+
+        self.cleanup_stack.push(CleanupScope {
+            iterator,
+            exception_cleanup: cleanup,
+        });
+        self.set_terminator(AirTerminator::Jump(header));
+        self.switch_to(header);
+        let value_dest = self.alloc_value();
+        let done_dest = self.alloc_value();
+        self.push(AirInstr::IteratorNext {
+            value_dest,
+            done_dest,
+            iterator,
+        });
+        self.set_terminator(AirTerminator::Branch {
+            condition: done_dest,
+            then_block: exit_close,
+            else_block: body_block,
+        });
+        self.switch_to(body_block);
+        let receiver = self.alloc_value();
+        self.push(AirInstr::SlotGet {
+            dest: receiver,
+            slot: target_slot,
+        });
+        if struct_pairs {
+            let key = self.alloc_value();
+            self.push(AirInstr::MemberGet {
+                dest: key,
+                object: value_dest,
+                name: "Ключ".to_string(),
+            });
+            let value = self.alloc_value();
+            self.push(AirInstr::MemberGet {
+                dest: value,
+                object: value_dest,
+                name: "Значение".to_string(),
+            });
+            self.emit_dynamic_member_call(receiver, "Удалить", vec![key]);
+            self.emit_dynamic_member_call(receiver, "Вставить", vec![key, value]);
+        } else {
+            self.emit_dynamic_member_call(receiver, "Добавить", vec![value_dest]);
+        }
+        if self.current.is_some() {
+            self.set_terminator(AirTerminator::Jump(header));
+        }
+        self.cleanup_stack.pop();
+        self.switch_to(exit_close);
+        self.current_span = span;
+        self.push(AirInstr::IteratorClose { iterator });
+        self.set_terminator(AirTerminator::Jump(after));
+        self.switch_to(after);
+        self.current_span = stmt_span;
+    }
+
     fn lower_expr(&mut self, expr: &HirExpr) -> ValueId {
         if self.expr_depth >= MAX_EXPRESSION_DEPTH {
             self.diag(
@@ -965,14 +1155,12 @@ impl<'a> FunctionLowerer<'a> {
                     dest
                 }
             },
-            HirExpr::ArrayLiteral { span, .. } | HirExpr::StructLiteral { span, .. } => {
-                self.diag(
-                    *span,
-                    "air.unsupported_tbsl_literal",
-                    "Литералы TypedBSL требуют реализации lowering",
-                );
-                self.emit_const(AirConst::Undefined)
-            }
+            HirExpr::ArrayLiteral {
+                array_type, items, ..
+            } => self.lower_array_literal(*array_type, items),
+            HirExpr::StructLiteral {
+                struct_type, fields, ..
+            } => self.lower_struct_literal(*struct_type, fields),
         }
     }
 
