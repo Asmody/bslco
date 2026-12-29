@@ -537,3 +537,60 @@ fn utf16_round_trip() {
     assert_eq!(decode_utf16(&encode_utf16(text)), text);
     assert_eq!(decode_utf16(&[]), "");
 }
+
+#[test]
+fn gc_collects_during_growth_not_only_after_it() {
+    // Regression for the audit finding: the old threshold compared
+    // allocations against the CURRENT live count, which grows in lockstep
+    // with allocations, so GC never ran while the heap grew and
+    // `р = р + "а"` at 60k+ iterations died by OOM.
+    let mut heap = Heap::new();
+    let mut root: Option<Value> = None;
+    for _ in 0..60_000 {
+        let id = heap.alloc(HeapObject::String(encode_utf16(
+            "аааааааааааааааа",
+        )));
+        root = Some(Value::string(id));
+        if heap.should_collect() {
+            heap.collect(&[root.unwrap()]);
+        }
+    }
+    heap.collect(&[root.unwrap()]);
+    assert!(
+        heap.collections() > 1,
+        "GC must run during growth, collections={}",
+        heap.collections()
+    );
+    assert!(
+        heap.live_count() < 100,
+        "live heap must stay small, live={}",
+        heap.live_count()
+    );
+}
+
+#[test]
+fn gc_byte_threshold_collects_few_but_large_objects() {
+    // Few live objects with huge payloads: the object-count threshold alone
+    // would let hundreds of megabytes accumulate.
+    let mut heap = Heap::new();
+    let mut roots: Vec<Value> = Vec::new();
+    let mut collections = 0;
+    for _ in 0..200 {
+        let id = heap.alloc(HeapObject::String(vec![0x61; 1 << 16]));
+        roots.push(Value::string(id));
+        if heap.should_collect() {
+            heap.collect(&roots);
+            collections = heap.collections();
+        }
+    }
+    heap.collect(&roots);
+    assert!(
+        collections > 1,
+        "byte threshold must trigger collections, collections={collections}"
+    );
+    assert!(
+        heap.live_count() >= 200,
+        "rooted objects must survive, live={}",
+        heap.live_count()
+    );
+}
