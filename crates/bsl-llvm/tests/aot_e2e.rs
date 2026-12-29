@@ -102,7 +102,7 @@ fn write_script(dir: &Path, name: &str, content: &str) -> PathBuf {
 fn stdlib_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
-        .join("bsl-conformance")
+        .join("bsl-frontend")
         .join("stdlib")
 }
 

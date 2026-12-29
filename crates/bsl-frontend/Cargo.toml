@@ -15,7 +15,3 @@ publish.workspace = true
 bsl-ir = { path = "../bsl-ir" }
 bsl-semantics = { path = "../bsl-semantics" }
 bsl-syntax = { path = "../bsl-syntax" }
-
-# bsl-ir is the planned lowering backend of the frontend pipeline.
-[lints.cargo]
-unused_dependencies = "allow"

@@ -117,7 +117,7 @@ pub fn run_script_file_with_args(path: &Path, args: &[String]) -> Result<ScriptR
     runtime.set_command_line_args(args.to_vec());
     let mut vm = Vm::new(program, runtime);
     vm.set_registry(crate::registry::standard_registry());
-    vm.set_search_paths(vec![crate::compile::stdlib_path()]);
+    vm.set_search_paths(vec![bsl_frontend::stdlib_path()]);
     vm.set_start_script_path(Some(canonical_path.clone()));
 
     let result = vm.run_module_body();
@@ -227,7 +227,7 @@ fn run_test_file_inner(path: &Path, gc_stress: bool, cwd: Option<&Path>) -> Resu
     runtime.set_named_global("Ожидаем", assert_value);
     let mut vm = Vm::new(program, runtime);
     vm.set_registry(crate::registry::standard_registry());
-    vm.set_search_paths(vec![crate::compile::stdlib_path()]);
+    vm.set_search_paths(vec![bsl_frontend::stdlib_path()]);
     vm.set_start_script_path(Some(start_script_path));
 
     let names_value = vm
@@ -396,7 +396,7 @@ fn check_code_error(code: &str, expected: &str) -> Result<(), String> {
             runtime.install_standard_globals();
             let mut vm = Vm::new(program, runtime);
             vm.set_registry(crate::registry::standard_registry());
-            vm.set_search_paths(vec![crate::compile::stdlib_path()]);
+            vm.set_search_paths(vec![bsl_frontend::stdlib_path()]);
             match vm.run_module_body() {
                 Ok(_) => Err(format!(
                     "Ожидалась ошибка с текстом '{expected}', но исходный код выполнен без ошибок"
