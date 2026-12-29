@@ -11,6 +11,7 @@ use bsl_conformance::{
 
 const TARGETS: &[(&str, usize, bool)] = &[
     ("environment-variables.os", 4, true),
+    ("process.os", 11, true),
 ];
 
 fn format_report(report: &TestReport) -> String {
@@ -45,8 +46,29 @@ fn run_vm_pair(path: &Path, file: &str, expected_tests: usize, require_checks: b
         .ancestors()
         .nth(file.matches('/').count() + 1)
         .unwrap_or_else(|| Path::new("."));
+    let previous_program_dir = std::env::var_os("BSLCO_PROGRAM_DIR");
+    let mut set_program_dir = false;
+    if file == "process.os" {
+        let candidate = std::env::var_os("BSLCO_OSCRIPT_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                root.parent()
+                    .map(|parent| parent.join("src/oscript/bin/Release/net8.0"))
+                    .unwrap_or_default()
+            });
+        if candidate.join("oscript.dll").is_file() {
+            std::env::set_var("BSLCO_PROGRAM_DIR", &candidate);
+            set_program_dir = true;
+        }
+    }
     let normal = run_test_file_from(path, root);
     let stress = run_test_file_with_gc_stress_from(path, root);
+    if set_program_dir {
+        match previous_program_dir {
+            Some(value) => std::env::set_var("BSLCO_PROGRAM_DIR", value),
+            None => std::env::remove_var("BSLCO_PROGRAM_DIR"),
+        }
+    }
     let context = format!(
         "normal:\n{}\nstress:\n{}",
         format_outcome(file, &normal),
@@ -73,7 +95,7 @@ fn v12_script_reference_tests_pass_on_vm_normal_and_gc_stress() {
     let root = std::env::var("BSLCO_REFERENCE_TESTS").expect("BSLCO_REFERENCE_TESTS");
     let root = Path::new(&root);
     let expected_total: usize = TARGETS.iter().map(|(_, count, _)| *count).sum();
-    assert_eq!(expected_total, 4, "v1.2 target table must total 4 tests");
+    assert_eq!(expected_total, 15, "v1.2 target table must total 15 tests");
     let mut total = 0usize;
     for (file, expected_tests, require_checks) in TARGETS {
         run_vm_pair(&root.join(file), file, *expected_tests, *require_checks);

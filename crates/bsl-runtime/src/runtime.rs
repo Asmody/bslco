@@ -57,6 +57,8 @@ pub struct Runtime {
     pub named_globals: HashMap<String, Value>,
     pub(crate) script_presentations: HashMap<ObjId, String>,
     pub(crate) file_locks: filesystem::FileLocks,
+    pub(crate) console_input_encoding: crate::heap::TextEncoding,
+    pub(crate) console_output_encoding: crate::heap::TextEncoding,
     /// Interned `Type` objects keyed by canonical name; cached handles are GC
     /// roots returned by [`Runtime::type_cache_roots`].
     type_cache: HashMap<String, ObjId>,
@@ -80,6 +82,8 @@ impl Runtime {
             named_globals: HashMap::new(),
             script_presentations: HashMap::new(),
             file_locks: filesystem::FileLocks::default(),
+            console_input_encoding: crate::heap::TextEncoding::Utf8NoBom,
+            console_output_encoding: crate::heap::TextEncoding::Utf8NoBom,
             type_cache: HashMap::new(),
             output: String::new(),
             command_line_args: Vec::new(),
@@ -119,6 +123,11 @@ impl Runtime {
     /// Returns the output captured by `Сообщить` so far.
     pub fn output(&self) -> &str {
         &self.output
+    }
+
+    /// Appends text to the captured standard output buffer.
+    pub fn write_output(&mut self, text: &str) {
+        self.output.push_str(text);
     }
 
     /// Takes the captured `Сообщить` output, leaving the buffer empty.
@@ -541,6 +550,31 @@ impl Runtime {
             ],
         );
         self.set_named_global("ТипЗначенияJSON", json_value_type);
+        let console_colors = self.alloc_enum_type(
+            "ЦветКонсоли",
+            &[
+                "Черный",
+                "ТемноСиний",
+                "ТемноЗеленый",
+                "ТемноБирюзовый",
+                "ТемноКрасный",
+                "ТемноМалиновый",
+                "ТемноЖелтый",
+                "Серый",
+                "ТемноСерый",
+                "Синий",
+                "Зеленый",
+                "Бирюзовый",
+                "Красный",
+                "Малиновый",
+                "Желтый",
+                "Белый",
+            ],
+        );
+        self.set_named_global("ЦветКонсоли", console_colors);
+        let console_id = self.heap.alloc(HeapObject::Console);
+        self.set_named_global("Консоль", Value::obj(console_id));
+        self.set_named_global("Console", Value::obj(console_id));
     }
 
     pub fn host_roots(&self) -> Vec<Value> {
@@ -864,6 +898,48 @@ impl Runtime {
                 );
                 self.member_bound_or_unknown(object, name, supported)
             }
+            ObjectKind::Process => {
+                if let Some(value) =
+                    crate::process::process_get_property(self, object_id, name)?
+                {
+                    Ok(value)
+                } else if crate::process::is_process_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::ProcessStream => {
+                if let Some(value) =
+                    crate::process::stream_get_property(self, object_id, name)?
+                {
+                    Ok(value)
+                } else if crate::process::is_stream_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::Console => {
+                if let Some(value) = crate::console::console_get_property(self, name)? {
+                    Ok(value)
+                } else if crate::console::is_console_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::ConsoleStream => {
+                if let Some(value) =
+                    crate::process::stream_get_property(self, object_id, name)?
+                {
+                    Ok(value)
+                } else if crate::process::is_stream_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
             ObjectKind::KeyValue => {
                 if let Some(id) = object.as_obj() {
                     if let Ok(HeapObject::KeyValue(state)) = self.heap.get(id) {
@@ -1115,6 +1191,15 @@ impl Runtime {
             ObjectKind::XmlReader => {
                 crate::xml_stream::set_reader_property(self, object_id, name, value)
             }
+            ObjectKind::Process => {
+                crate::process::process_set_property(self, object_id, name, value)
+            }
+            ObjectKind::ProcessStream | ObjectKind::ConsoleStream => {
+                crate::process::stream_set_property(self, object_id, name, value)
+            }
+            ObjectKind::Console => {
+                crate::console::console_set_property(self, name, value)
+            }
             ObjectKind::FixedStructure => Err(collections::read_only_error()),
             ObjectKind::ValueList => {
                 collections::value_list_member_set(self, object_id, name, value)
@@ -1329,6 +1414,10 @@ impl Runtime {
                     | ObjectKind::XmlContext { .. }
                     | ObjectKind::RandomGenerator
                     | ObjectKind::Action
+                    | ObjectKind::Process
+                    | ObjectKind::ProcessStream
+                    | ObjectKind::Console
+                    | ObjectKind::ConsoleStream
                     | ObjectKind::ErrorInfo
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
@@ -1451,6 +1540,10 @@ impl Runtime {
                     | ObjectKind::XmlContext { .. }
                     | ObjectKind::RandomGenerator
                     | ObjectKind::Action
+                    | ObjectKind::Process
+                    | ObjectKind::ProcessStream
+                    | ObjectKind::Console
+                    | ObjectKind::ConsoleStream
                     | ObjectKind::ErrorInfo
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
@@ -1633,6 +1726,13 @@ impl Runtime {
             ObjectKind::Action => Err(RuntimeError::Unsupported(
                 "Выполнение действия".to_string(),
             )),
+            ObjectKind::Process => {
+                crate::process::call_process_method(self, object_id, name, args)
+            }
+            ObjectKind::ProcessStream | ObjectKind::ConsoleStream => {
+                crate::process::call_stream_method(self, object_id, name, args)
+            }
+            ObjectKind::Console => crate::console::call_console_method(self, name, args),
             ObjectKind::KeyValue
             | ObjectKind::NumberQualifiers
             | ObjectKind::StringQualifiers
@@ -2169,6 +2269,15 @@ impl Runtime {
             "приостановить" => self.builtin_pause(name, &args),
             "подключитьвнешнююкомпоненту" => {
                 self.builtin_connect_component(name, &args)
+            }
+            "создатьпроцесс" | "createprocess" => crate::process::new_process_object(self, &args),
+            "запуститьприложение" | "runapp" => crate::process::run_application(self, &args),
+            "текущийпроцесс" | "currentprocess" => crate::process::current_process(self, &args),
+            "найтипроцессыпоимени" | "findprocessesbyname" => {
+                crate::process::find_processes_by_name(self, &args)
+            }
+            "найтипроцесспоидентификатору" | "findprocessbyid" => {
+                crate::process::find_process_by_id(self, &args)
             }
             _ => Err(RuntimeError::UnknownMethod(name.to_string())),
         }
@@ -3184,10 +3293,12 @@ impl Runtime {
             "linux" => "Linux",
             other => other,
         };
-        let version = self.alloc_string(os_name);
+        let os_version = self.alloc_string(os_name);
+        let version = self.alloc_string("2.0.0");
         let disks = self.alloc_array(Vec::new());
         let id = self.heap.alloc(HeapObject::Structure(vec![
-            ("ВерсияОС".to_string(), version),
+            ("Версия".to_string(), version),
+            ("ВерсияОС".to_string(), os_version),
             ("ИменаЛогическихДисков".to_string(), disks),
         ]));
         Ok(Value::obj(id))
@@ -3926,6 +4037,10 @@ impl Runtime {
                     | HeapObject::KeyValue(_)
                     | HeapObject::RandomGenerator(_)
                     | HeapObject::Action(_)
+                    | HeapObject::Process(_)
+                    | HeapObject::ProcessStream(_)
+                    | HeapObject::Console
+                    | HeapObject::ConsoleStream(_)
                     | HeapObject::JsonReader(_)
                     | HeapObject::JsonWriter(_)
                     | HeapObject::JsonWriteParams(_)
@@ -4811,6 +4926,10 @@ enum ObjectKind {
     KeyValue,
     RandomGenerator,
     Action,
+    Process,
+    ProcessStream,
+    Console,
+    ConsoleStream,
     BinaryData,
     BinaryBuffer,
     DataWriter,
@@ -4879,6 +4998,10 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::KeyValue(_) => ObjectKind::KeyValue,
         HeapObject::RandomGenerator(_) => ObjectKind::RandomGenerator,
         HeapObject::Action(_) => ObjectKind::Action,
+        HeapObject::Process(_) => ObjectKind::Process,
+        HeapObject::ProcessStream(_) => ObjectKind::ProcessStream,
+        HeapObject::Console => ObjectKind::Console,
+        HeapObject::ConsoleStream(_) => ObjectKind::ConsoleStream,
         HeapObject::BinaryData(_) => ObjectKind::BinaryData,
         HeapObject::BinaryBuffer(_) => ObjectKind::BinaryBuffer,
         HeapObject::DataWriter(_) => ObjectKind::DataWriter,

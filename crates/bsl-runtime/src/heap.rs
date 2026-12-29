@@ -714,6 +714,10 @@ pub enum HeapObject {
     FileStreams,
     DataReader(DataReaderState),
     HashingData(HashingDataState),
+    Process(Box<crate::process::ProcessState>),
+    ProcessStream(Box<crate::process::ProcessStreamState>),
+    Console,
+    ConsoleStream(crate::process::ConsoleStreamState),
     RegexPattern(Box<RegexPatternState>),
     RegexMatchCollection(RegexMatchCollectionState),
     RegexMatch(Box<RegexMatchState>),
@@ -1106,6 +1110,10 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::FileStreams
         | HeapObject::DataReader(_)
         | HeapObject::HashingData(_)
+        | HeapObject::Process(_)
+        | HeapObject::ProcessStream(_)
+        | HeapObject::Console
+        | HeapObject::ConsoleStream(_)
         | HeapObject::RegexPattern(_)
         | HeapObject::RegexMatchCollection(_)
         | HeapObject::RegexMatch(_)

@@ -40,6 +40,11 @@ fn build_standard_registry() -> ContextRegistry {
         ("ЧтениеXML", &[][..]),
         ("Действие", &["Action"][..]),
         ("ГенераторСлучайныхЧисел", &[][..]),
+        ("Процесс", &["Process"][..]),
+        ("Поток", &["Stream"][..]),
+        ("Консоль", &["Console"][..]),
+        ("НажатиеКлавиши", &["KeyPress"][..]),
+        ("ЦветКонсоли", &["ConsoleColor"][..]),
         ("ПараметрыЧтенияXML", &[][..]),
         ("КонтекстПространствИменXML", &[][..]),
         ("ПараметрыЗаписиXML", &[][..]),
@@ -122,11 +127,13 @@ fn build_standard_registry() -> ContextRegistry {
         "ПробельныеСимволыXML",
         "ТипПроверкиXML",
         "РасположениеПеременнойСреды",
+        "ЦветКонсоли",
     ] {
         registry.register_global_property(name, &[]);
     }
     registry.register_global_property("Символы", &["Chars"]);
     registry.register_global_property("АргументыКоманднойСтроки", &[]);
+    registry.register_global_property("Консоль", &["Console"]);
     registry.register_global_property("ФоновыеЗадания", &["BackgroundJobs"]);
 
     registry.register_global_function(
@@ -264,6 +271,11 @@ fn build_standard_registry() -> ContextRegistry {
     register("ПеременныеСреды", &["EnvironmentVariables"], 0, 0);
     register("УстановитьПеременнуюСреды", &["SetEnvironmentVariable"], 2, 1);
     register("ЗавершитьРаботу", &["Exit"], 0, 1);
+    register("СоздатьПроцесс", &["CreateProcess"], 1, 5);
+    register("ЗапуститьПриложение", &["RunApp"], 1, 3);
+    register("ТекущийПроцесс", &["CurrentProcess"], 0, 0);
+    register("НайтиПроцессыПоИмени", &["FindProcessesByName"], 1, 0);
+    register("НайтиПроцессПоИдентификатору", &["FindProcessById"], 1, 0);
     register(
         "ПолучитьДвоичныеДанныеИзСтроки",
         &["GetBinaryDataFromString"],

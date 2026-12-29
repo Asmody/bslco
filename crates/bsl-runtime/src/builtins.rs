@@ -148,6 +148,11 @@ pub enum BuiltinId {
     Peremennyesredy,
     Ustanovitperemennuyusredy,
     Zavershitrabotu,
+    Sozdatprotsess,
+    Zapustitprilozhenie,
+    Tekuschiiprotes,
+    Naytiprotsessypoimeni,
+    Naytiprotsesspoidientifikatoru,
 }
 
 impl BuiltinId {
@@ -281,6 +286,11 @@ impl BuiltinId {
         BuiltinId::Peremennyesredy,
         BuiltinId::Ustanovitperemennuyusredy,
         BuiltinId::Zavershitrabotu,
+        BuiltinId::Sozdatprotsess,
+        BuiltinId::Zapustitprilozhenie,
+        BuiltinId::Tekuschiiprotes,
+        BuiltinId::Naytiprotsessypoimeni,
+        BuiltinId::Naytiprotsesspoidientifikatoru,
     ];
 
     pub const fn kind(self) -> BuiltinKind {
@@ -414,6 +424,11 @@ impl BuiltinId {
             BuiltinId::Peremennyesredy => BuiltinKind::Core,
             BuiltinId::Ustanovitperemennuyusredy => BuiltinKind::Core,
             BuiltinId::Zavershitrabotu => BuiltinKind::Core,
+            BuiltinId::Sozdatprotsess => BuiltinKind::Core,
+            BuiltinId::Zapustitprilozhenie => BuiltinKind::Core,
+            BuiltinId::Tekuschiiprotes => BuiltinKind::Core,
+            BuiltinId::Naytiprotsessypoimeni => BuiltinKind::Core,
+            BuiltinId::Naytiprotsesspoidientifikatoru => BuiltinKind::Core,
         }
     }
 
@@ -556,6 +571,11 @@ impl BuiltinId {
             BuiltinId::Peremennyesredy => "переменныесреды",
             BuiltinId::Ustanovitperemennuyusredy => "установитьпеременнуюсреды",
             BuiltinId::Zavershitrabotu => "завершитьработу",
+            BuiltinId::Sozdatprotsess => "создатьпроцесс",
+            BuiltinId::Zapustitprilozhenie => "запуститьприложение",
+            BuiltinId::Tekuschiiprotes => "текущийпроцесс",
+            BuiltinId::Naytiprotsessypoimeni => "найтипроцессыпоимени",
+            BuiltinId::Naytiprotsesspoidientifikatoru => "найтипроцесспоидентификатору",
         }
     }
 }
@@ -701,6 +721,15 @@ pub fn lookup_builtin(name: &str) -> Option<BuiltinId> {
             Some(BuiltinId::Ustanovitperemennuyusredy)
         }
         "завершитьработу" | "exit" => Some(BuiltinId::Zavershitrabotu),
+        "создатьпроцесс" | "createprocess" => Some(BuiltinId::Sozdatprotsess),
+        "запуститьприложение" | "runapp" => Some(BuiltinId::Zapustitprilozhenie),
+        "текущийпроцесс" | "currentprocess" => Some(BuiltinId::Tekuschiiprotes),
+        "найтипроцессыпоимени" | "findprocessesbyname" => {
+            Some(BuiltinId::Naytiprotsessypoimeni)
+        }
+        "найтипроцесспоидентификатору" | "findprocessbyid" => {
+            Some(BuiltinId::Naytiprotsesspoidientifikatoru)
+        }
         _ => None,
     }
 }

@@ -228,6 +228,9 @@ pub(crate) fn canonical_type_name_ref(name: &str) -> std::borrow::Cow<'_, str> {
             Some("КвалификаторыДвоичныхДанных")
         }
         "xmlwriter" | "записьxml" => Some("ЗаписьXML"),
+        "process" | "процесс" => Some("Процесс"),
+        "поток" | "stream" => Some("Поток"),
+        "консоль" | "console" => Some("Консоль"),
         "xmlreader" | "чтениеxml" => Some("ЧтениеXML"),
         "action" | "действие" => Some("Действие"),
         "генераторслучайныхчисел" | "randomnumbergenerator"
@@ -558,6 +561,10 @@ pub(crate) fn type_name_static(heap: &Heap, value: Value) -> Option<&'static str
                 Ok(HeapObject::XmlWriter(_)) => Some("ЗаписьXML"),
                 Ok(HeapObject::XmlReader(_)) => Some("ЧтениеXML"),
                 Ok(HeapObject::XmlContext { .. }) => Some("КонтекстПространствИменXML"),
+                Ok(HeapObject::Process(_)) => Some("Процесс"),
+                Ok(HeapObject::ProcessStream(_)) => Some("Поток"),
+                Ok(HeapObject::Console) => Some("Консоль"),
+                Ok(HeapObject::ConsoleStream(_)) => Some("Поток"),
                 Ok(HeapObject::Action(_)) => Some("Действие"),
                 Ok(HeapObject::RandomGenerator(_)) => Some("ГенераторСлучайныхЧисел"),
                 Ok(HeapObject::ValueTable(_)) => Some("ТаблицаЗначений"),
@@ -697,6 +704,10 @@ fn value_to_string_at(
                 HeapObject::XmlWriter(_) => Ok("ЗаписьXML".to_string()),
                 HeapObject::XmlReader(_) => Ok("ЧтениеXML".to_string()),
                 HeapObject::XmlContext { .. } => Ok("КонтекстПространствИменXML".to_string()),
+                HeapObject::Process(_) => Ok("Процесс".to_string()),
+                HeapObject::ProcessStream(_) => Ok("Поток".to_string()),
+                HeapObject::Console => Ok("Консоль".to_string()),
+                HeapObject::ConsoleStream(_) => Ok("Поток".to_string()),
                 HeapObject::Action(_) => Ok("Действие".to_string()),
                 HeapObject::RandomGenerator(_) => {
                     Ok("ГенераторСлучайныхЧисел".to_string())

@@ -1322,6 +1322,12 @@ pub(crate) fn set_current_directory(raw: &str) -> Result<(), RuntimeError> {
 }
 
 pub(crate) fn program_directory() -> Result<String, RuntimeError> {
+    if let Ok(directory) = std::env::var("BSLCO_PROGRAM_DIR") {
+        if !directory.trim().is_empty() {
+            let text = sanitize_path(directory.trim());
+            return Ok(strip_trailing_separators(&text));
+        }
+    }
     let executable = std::env::current_exe().map_err(|error| {
         RuntimeError::Bsl(format!("Ошибка определения каталога программы: {error}"))
     })?;
