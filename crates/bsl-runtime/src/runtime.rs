@@ -615,6 +615,17 @@ impl Runtime {
                     collections::type_description_get_property(&self.heap, object_id, name)?
                 {
                     Ok(value)
+                } else if collections::is_type_description_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
+            ObjectKind::BinaryQualifiers => {
+                if let Some(value) =
+                    collections::binary_qualifiers_get_property(self, object_id, name)?
+                {
+                    Ok(value)
                 } else {
                     Err(RuntimeError::UnknownMember(name.to_string()))
                 }
@@ -1019,8 +1030,9 @@ impl Runtime {
                 crate::text_document::set_property(self, object_id, name, value)
             }
             ObjectKind::ErrorInfo => Err(RuntimeError::UnknownMember(name.to_string())),
-            ObjectKind::TypeDescription
-            | ObjectKind::NumberQualifiers
+            ObjectKind::NumberQualifiers
+            | ObjectKind::BinaryQualifiers
+            | ObjectKind::TypeDescription
             | ObjectKind::StringQualifiers
             | ObjectKind::DateQualifiers
             | ObjectKind::KeyValue
@@ -1145,6 +1157,7 @@ impl Runtime {
                     | ObjectKind::NumberQualifiers
                     | ObjectKind::StringQualifiers
                     | ObjectKind::DateQualifiers
+                    | ObjectKind::BinaryQualifiers
                     | ObjectKind::KeyValue
                     | ObjectKind::EnumType
                     | ObjectKind::EnumValue
@@ -1261,6 +1274,7 @@ impl Runtime {
                     | ObjectKind::NumberQualifiers
                     | ObjectKind::StringQualifiers
                     | ObjectKind::DateQualifiers
+                    | ObjectKind::BinaryQualifiers
                     | ObjectKind::KeyValue
                     | ObjectKind::EnumType
                     | ObjectKind::EnumValue
@@ -1333,6 +1347,9 @@ impl Runtime {
                 crate::json::call_writer_method(self, object_id, name, args)
             }
             ObjectKind::JsonWriteParams => Err(RuntimeError::UnknownMethod(name.to_string())),
+            ObjectKind::TypeDescription => {
+                collections::call_type_description_method(self, object_id, name, args)
+            }
             ObjectKind::ValueList => {
                 collections::call_value_list_method(self, object_id, name, args)
             }
@@ -1444,10 +1461,10 @@ impl Runtime {
                 }
             }
             ObjectKind::KeyValue
-            | ObjectKind::TypeDescription
             | ObjectKind::NumberQualifiers
             | ObjectKind::StringQualifiers
             | ObjectKind::DateQualifiers
+            | ObjectKind::BinaryQualifiers
             | ObjectKind::EnumType
             | ObjectKind::EnumValue
             | ObjectKind::Reflector
@@ -3019,6 +3036,9 @@ impl Runtime {
             "квалификаторыдаты" | "datequalifiers" => {
                 collections::new_date_qualifiers(self, &args)
             }
+            "квалификаторыдвоичныхданных" | "binaryqualifiers" => {
+                collections::new_binary_qualifiers(self, &args)
+            }
             "записьxml" | "xmlwriter" => {
                 let id = self.heap.alloc(HeapObject::XmlWriter);
                 Ok(Value::obj(id))
@@ -3471,6 +3491,7 @@ impl Runtime {
                     | HeapObject::NumberQualifiers(_)
                     | HeapObject::StringQualifiers(_)
                     | HeapObject::DateQualifiers(_)
+                    | HeapObject::BinaryQualifiers(_)
                     | HeapObject::TableColumns(_)
                     | HeapObject::TableColumn(_)
                     | HeapObject::TableRow(_)
@@ -4327,6 +4348,7 @@ enum ObjectKind {
     NumberQualifiers,
     StringQualifiers,
     DateQualifiers,
+    BinaryQualifiers,
     EnumType,
     EnumValue,
     Reflector,
@@ -4386,6 +4408,7 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::NumberQualifiers(_) => ObjectKind::NumberQualifiers,
         HeapObject::StringQualifiers(_) => ObjectKind::StringQualifiers,
         HeapObject::DateQualifiers(_) => ObjectKind::DateQualifiers,
+        HeapObject::BinaryQualifiers(_) => ObjectKind::BinaryQualifiers,
         HeapObject::EnumType { .. } => ObjectKind::EnumType,
         HeapObject::EnumValue { .. } => ObjectKind::EnumValue,
         HeapObject::Reflector => ObjectKind::Reflector,

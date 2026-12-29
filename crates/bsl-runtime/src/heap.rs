@@ -80,6 +80,12 @@ pub struct DateQualifiersState {
     pub mode: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BinaryQualifiersState {
+    pub length: u32,
+    pub length_mode: i64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextEncoding {
     Utf8NoBom,
@@ -342,6 +348,7 @@ pub struct TypeDescriptionState {
     pub number_qualifiers: Value,
     pub string_qualifiers: Value,
     pub date_qualifiers: Value,
+    pub binary_qualifiers: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -663,6 +670,7 @@ pub enum HeapObject {
     NumberQualifiers(NumberQualifiersState),
     StringQualifiers(StringQualifiersState),
     DateQualifiers(DateQualifiersState),
+    BinaryQualifiers(BinaryQualifiersState),
     ValueTable(Box<ValueTableState>),
     TableColumns(TableColumnsState),
     TableColumn(Box<TableColumnState>),
@@ -954,6 +962,7 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
             push_value(state.number_qualifiers);
             push_value(state.string_qualifiers);
             push_value(state.date_qualifiers);
+            push_value(state.binary_qualifiers);
         }
         HeapObject::ValueTable(state) => {
             for column in &state.columns {
@@ -1062,6 +1071,7 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::NumberQualifiers(_)
         | HeapObject::StringQualifiers(_)
         | HeapObject::DateQualifiers(_)
+        | HeapObject::BinaryQualifiers(_)
         | HeapObject::XmlWriter
         | HeapObject::EnumType { .. }
         | HeapObject::EnumValue { .. }

@@ -21,6 +21,7 @@ const TARGETS: &[(&str, usize, bool)] = &[
     ("json/test-json_date.os", 19, true),
     ("json/test-json_reader.os", 21, true),
     ("json/test-json_writer.os", 17, true),
+    ("typedescription.os", 27, true),
 ];
 
 fn format_report(report: &TestReport) -> String {
@@ -119,7 +120,7 @@ fn v11_stdlib_reference_tests_pass_on_vm_normal_and_gc_stress() {
     let root = std::env::var("BSLCO_REFERENCE_TESTS").expect("BSLCO_REFERENCE_TESTS");
     let root = Path::new(&root);
     let expected_total: usize = TARGETS.iter().map(|(_, count, _)| *count).sum();
-    assert_eq!(expected_total, 128, "v1.1 target table must total 128 tests");
+    assert_eq!(expected_total, 155, "v1.1 target table must total 155 tests");
 
     let mut total = 0usize;
     for (file, expected_tests, require_checks) in TARGETS {

@@ -224,6 +224,9 @@ pub(crate) fn canonical_type_name_ref(name: &str) -> std::borrow::Cow<'_, str> {
         "numberqualifiers" | "квалификаторычисла" => Some("КвалификаторыЧисла"),
         "stringqualifiers" | "квалификаторыстроки" => Some("КвалификаторыСтроки"),
         "datequalifiers" | "квалификаторыдаты" => Some("КвалификаторыДаты"),
+        "binaryqualifiers" | "квалификаторыдвоичныхданных" => {
+            Some("КвалификаторыДвоичныхДанных")
+        }
         "xmlwriter" | "записьxml" => Some("ЗаписьXML"),
         "textwriter" | "записьтекста" => Some("ЗаписьТекста"),
         "textreader" | "чтениетекста" => Some("ЧтениеТекста"),
@@ -547,6 +550,7 @@ pub(crate) fn type_name_static(heap: &Heap, value: Value) -> Option<&'static str
                 Ok(HeapObject::NumberQualifiers(_)) => Some("КвалификаторыЧисла"),
                 Ok(HeapObject::StringQualifiers(_)) => Some("КвалификаторыСтроки"),
                 Ok(HeapObject::DateQualifiers(_)) => Some("КвалификаторыДаты"),
+                Ok(HeapObject::BinaryQualifiers(_)) => Some("КвалификаторыДвоичныхДанных"),
                 Ok(HeapObject::XmlWriter) => Some("ЗаписьXML"),
                 Ok(HeapObject::ValueTable(_)) => Some("ТаблицаЗначений"),
                 Ok(HeapObject::TableColumns(_)) => Some("КолонкиТаблицыЗначений"),
@@ -645,7 +649,11 @@ fn value_to_string_at(
         ValueTag::Str => decode_string(heap, value),
         ValueTag::Date => {
             let ticks = value.as_date_ticks().ok_or(RuntimeError::InvalidHandle)?;
-            Ok(datetime::format_naive_display(ticks))
+            let parts = datetime::ticks_to_parts(ticks);
+            Ok(format!(
+                "{:02}.{:02}.{:04} {}:{:02}:{:02}",
+                parts.day, parts.month, parts.year, parts.hour, parts.minute, parts.second
+            ))
         }
         ValueTag::EmptyDate => Ok(String::new()),
         ValueTag::Obj => {
@@ -675,6 +683,9 @@ fn value_to_string_at(
                 HeapObject::NumberQualifiers(_) => Ok("КвалификаторыЧисла".to_string()),
                 HeapObject::StringQualifiers(_) => Ok("КвалификаторыСтроки".to_string()),
                 HeapObject::DateQualifiers(_) => Ok("КвалификаторыДаты".to_string()),
+                HeapObject::BinaryQualifiers(_) => {
+                    Ok("КвалификаторыДвоичныхДанных".to_string())
+                }
                 HeapObject::XmlWriter => Ok("ЗаписьXML".to_string()),
                 HeapObject::ValueTable(_) => Ok("ТаблицаЗначений".to_string()),
                 HeapObject::TableColumns(_) => Ok("КолонкиТаблицыЗначений".to_string()),
@@ -835,6 +846,52 @@ pub fn values_equal(heap: &Heap, a: Value, b: Value) -> Result<bool, RuntimeErro
                 (left_object, right_object)
             {
                 return Ok(left.data == right.data);
+            }
+            if let (
+                HeapObject::NumberQualifiers(left),
+                HeapObject::NumberQualifiers(right),
+            ) = (left_object, right_object)
+            {
+                return Ok(left == right);
+            }
+            if let (
+                HeapObject::StringQualifiers(left),
+                HeapObject::StringQualifiers(right),
+            ) = (left_object, right_object)
+            {
+                return Ok(left == right);
+            }
+            if let (HeapObject::DateQualifiers(left), HeapObject::DateQualifiers(right)) =
+                (left_object, right_object)
+            {
+                return Ok(left == right);
+            }
+            if let (
+                HeapObject::BinaryQualifiers(left),
+                HeapObject::BinaryQualifiers(right),
+            ) = (left_object, right_object)
+            {
+                return Ok(left == right);
+            }
+            if let (
+                HeapObject::TypeDescription(left),
+                HeapObject::TypeDescription(right),
+            ) = (left_object, right_object)
+            {
+                if left.types.len() != right.types.len() {
+                    return Ok(false);
+                }
+                for (left_type, right_type) in left.types.iter().zip(right.types.iter()) {
+                    if !names_equal_ci(left_type, right_type) {
+                        return Ok(false);
+                    }
+                }
+                return Ok(
+                    values_equal(heap, left.number_qualifiers, right.number_qualifiers)?
+                        && values_equal(heap, left.string_qualifiers, right.string_qualifiers)?
+                        && values_equal(heap, left.date_qualifiers, right.date_qualifiers)?
+                        && values_equal(heap, left.binary_qualifiers, right.binary_qualifiers)?
+                );
             }
             if let (
                 HeapObject::EnumValue {

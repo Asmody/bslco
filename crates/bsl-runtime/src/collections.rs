@@ -1940,6 +1940,15 @@ pub(crate) fn new_string_qualifiers(
         ) {
             continue;
         }
+        if index == 1 {
+            if let Some(mode) = enum_value_name(runtime, arg, "ДопустимаяДлина") {
+                length_mode = match mode.as_str() {
+                    "фиксированная" | "fixed" => 1,
+                    _ => 0,
+                };
+                continue;
+            }
+        }
         let number = qualifier_number_arg(&runtime.heap, arg, index)?;
         match index {
             0 => length = qualifier_u32(number, index, MAX_STRING_QUALIFIER_LENGTH)?,
@@ -1954,6 +1963,44 @@ pub(crate) fn new_string_qualifiers(
             length_mode,
         },
     ))
+}
+
+pub(crate) fn new_binary_qualifiers(
+    runtime: &mut Runtime,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let mut length = 0u32;
+    let mut length_mode = 0i64;
+    for (index, arg) in args.iter().copied().enumerate() {
+        if matches!(
+            arg.tag(),
+            ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+        ) {
+            continue;
+        }
+        if index == 1 {
+            if let Some(mode) = enum_value_name(runtime, arg, "ДопустимаяДлина") {
+                length_mode = match mode.as_str() {
+                    "фиксированная" | "fixed" => 1,
+                    _ => 0,
+                };
+                continue;
+            }
+        }
+        let number = qualifier_number_arg(&runtime.heap, arg, index)?;
+        match index {
+            0 => length = qualifier_u32(number, index, MAX_STRING_QUALIFIER_LENGTH)?,
+            1 => length_mode = number,
+            _ => {}
+        }
+    }
+    let id = runtime.heap.alloc(HeapObject::BinaryQualifiers(
+        crate::heap::BinaryQualifiersState {
+            length,
+            length_mode,
+        },
+    ));
+    Ok(Value::obj(id))
 }
 
 pub(crate) fn new_date_qualifiers(
@@ -1976,144 +2023,400 @@ pub(crate) fn new_date_qualifiers(
     Ok(alloc_date_qualifiers(runtime, DateQualifiersState { mode }))
 }
 
+pub(crate) fn binary_qualifiers_get_property(
+    runtime: &mut Runtime,
+    id: ObjId,
+    name: &str,
+) -> Result<Option<Value>, RuntimeError> {
+    let state = match runtime.heap.get(id)? {
+        HeapObject::BinaryQualifiers(state) => *state,
+        _ => {
+            return Err(RuntimeError::InvalidOperand(
+                "Ожидались квалификаторы двоичных данных".to_string(),
+            ))
+        }
+    };
+    match crate::ops::lower_name(name).as_str() {
+        "длина" | "length" => Ok(Some(Value::int(i64::from(state.length)))),
+        "допустимаядлина" | "allowedlength" => {
+            let value_name = if state.length_mode == 1 {
+                "Фиксированная"
+            } else {
+                "Переменная"
+            };
+            Ok(Some(
+                runtime.alloc_enum_value("ДопустимаяДлина", value_name),
+            ))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn enum_value_name(runtime: &Runtime, value: Value, expected: &str) -> Option<String> {
+    if let Some(id) = value.as_obj() {
+        if let Ok(HeapObject::EnumValue {
+            enum_name,
+            value_name,
+        }) = runtime.heap.get(id)
+        {
+            if enum_name.eq_ignore_ascii_case(expected) {
+                return Some(crate::ops::lower_name(value_name).into_owned());
+            }
+        }
+    }
+    None
+}
+
 fn push_unique_type(types: &mut Vec<String>, name: &str) {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return;
     }
-    let candidate = canonical_type_name(trimmed);
     if !types
         .iter()
-        .any(|existing| crate::ops::names_equal_ci(existing, &candidate))
+        .any(|existing| crate::ops::names_equal_ci(existing, trimmed))
     {
-        types.push(candidate);
+        types.push(trimmed.to_string());
     }
 }
 
-fn parse_type_list(types: &mut Vec<String>, text: &str) {
-    for segment in text.split(',') {
-        let trimmed = segment.trim();
-        if !trimmed.is_empty() {
-            push_unique_type(types, trimmed);
-        }
-    }
+const KNOWN_DESCRIPTION_TYPES: &[&str] = &[
+    "Булево",
+    "ДвоичныеДанные",
+    "Строка",
+    "Дата",
+    "Null",
+    "Число",
+    "Тип",
+    "Массив",
+    "ФиксированныйМассив",
+    "Структура",
+    "ФиксированнаяСтруктура",
+    "Соответствие",
+    "ФиксированноеСоответствие",
+    "Неопределено",
+    "СписокЗначений",
+    "ЭлементСпискаЗначений",
+    "ОписаниеТипов",
+    "КвалификаторыЧисла",
+    "КвалификаторыСтроки",
+    "КвалификаторыДаты",
+    "КвалификаторыДвоичныхДанных",
+    "ТаблицаЗначений",
+    "ДеревоЗначений",
+    "Файл",
+    "ПотокВПамяти",
+    "Поток",
+    "ФайловыйПоток",
+    "ЗаписьДанных",
+    "ЧтениеДанных",
+    "ЧтениеJSON",
+    "ЗаписьJSON",
+    "ПараметрыЗаписиJSON",
+    "РегулярноеВыражение",
+    "УникальныйИдентификатор",
+    "HTTPСоединение",
+    "HTTPЗапрос",
+    "HTTPОтвет",
+    "Рефлектор",
+    "СистемнаяИнформация",
+    "ТекстовыйДокумент",
+    "ЗаписьТекста",
+    "ЧтениеТекста",
+    "Объект",
+    "Ссылка",
+    "Сценарий",
+    "ИнформацияОбОшибке",
+    "КлючИЗначение",
+    "БуферДвоичныхДанных",
+    "ХешированиеДанных",
+];
+
+fn known_type_name(raw: &str) -> Option<String> {
+    let canonical = canonical_type_name_ref(raw.trim());
+    KNOWN_DESCRIPTION_TYPES
+        .iter()
+        .find(|known| crate::ops::names_equal_ci(known, canonical.as_ref()))
+        .map(|known| (*known).to_string())
 }
 
-fn add_type_value(heap: &Heap, types: &mut Vec<String>, value: Value) {
+fn parse_type_list(
+    runtime: &Runtime,
+    value: Value,
+    arg_number: usize,
+    allow_null: bool,
+) -> Result<Vec<String>, RuntimeError> {
+    let invalid_type = || {
+        RuntimeError::Bsl(format!("Неверный тип аргумента номер {arg_number}"))
+    };
     match value.tag() {
-        ValueTag::Str => {
-            if let Ok(text) = decode_string(heap, value) {
-                parse_type_list(types, &text);
+        ValueTag::Undefined | ValueTag::Omitted => Ok(Vec::new()),
+        ValueTag::Null => {
+            if allow_null {
+                Ok(Vec::new())
+            } else {
+                Err(invalid_type())
             }
+        }
+        ValueTag::Str => {
+            let text = decode_string(&runtime.heap, value)?;
+            let mut types = Vec::new();
+            for segment in text.split(',') {
+                let trimmed = segment.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let lower = crate::ops::lower_name(trimmed);
+                if lower.as_str() == "неопределено" || lower.as_str() == "undefined" {
+                    continue;
+                }
+                let canonical = known_type_name(trimmed).ok_or_else(|| {
+                    RuntimeError::Bsl(format!("Тип не зарегистрирован ({trimmed})"))
+                })?;
+                push_unique_type(&mut types, &canonical);
+            }
+            Ok(types)
         }
         ValueTag::Obj => {
-            if let Some(object_id) = value.as_obj() {
-                if let Ok(HeapObject::Type { name }) = heap.get(object_id) {
-                    push_unique_type(types, name);
+            let id = value.as_obj().ok_or(RuntimeError::InvalidHandle)?;
+            match runtime.heap.get(id)? {
+                HeapObject::Type { name } => {
+                    let lower = crate::ops::lower_name(name);
+                    if lower.as_str() == "неопределено" || lower.as_str() == "undefined" {
+                        return Ok(Vec::new());
+                    }
+                    let canonical = known_type_name(name).ok_or_else(|| {
+                        RuntimeError::Bsl(format!("Тип не зарегистрирован ({name})"))
+                    })?;
+                    Ok(vec![canonical])
                 }
+                HeapObject::Array(items) | HeapObject::FixedArray(items) => {
+                    let items = items.clone();
+                    let mut types = Vec::new();
+                    for item in items {
+                        match item.tag() {
+                            ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => continue,
+                            ValueTag::Str => {
+                                let text = decode_string(&runtime.heap, item)?;
+                                let trimmed = text.trim();
+                                if trimmed.is_empty() {
+                                    continue;
+                                }
+                                let lower = crate::ops::lower_name(trimmed);
+                                if lower.as_str() == "неопределено"
+                                    || lower.as_str() == "undefined"
+                                {
+                                    continue;
+                                }
+                                let canonical = known_type_name(trimmed).ok_or_else(|| {
+                                    RuntimeError::Bsl(format!(
+                                        "Тип не зарегистрирован ({trimmed})"
+                                    ))
+                                })?;
+                                push_unique_type(&mut types, &canonical);
+                            }
+                            ValueTag::Obj => {
+                                if let Some(item_id) = item.as_obj() {
+                                    if let HeapObject::Type { name } = runtime.heap.get(item_id)? {
+                                        let lower = crate::ops::lower_name(name);
+                                        if lower.as_str() == "неопределено"
+                                            || lower.as_str() == "undefined"
+                                        {
+                                            continue;
+                                        }
+                                        let canonical = known_type_name(name).ok_or_else(|| {
+                                            RuntimeError::Bsl(format!(
+                                                "Тип не зарегистрирован ({name})"
+                                            ))
+                                        })?;
+                                        push_unique_type(&mut types, &canonical);
+                                        continue;
+                                    }
+                                }
+                                return Err(invalid_type());
+                            }
+                            _ => return Err(invalid_type()),
+                        }
+                    }
+                    Ok(types)
+                }
+                _ => Err(invalid_type()),
             }
         }
-        _ => {}
+        _ => Err(invalid_type()),
     }
+}
+
+fn type_rank(name: &str) -> u8 {
+    match crate::ops::lower_name(name).as_str() {
+        "булево" => 0,
+        "двоичныеданные" => 1,
+        "строка" => 2,
+        "дата" => 3,
+        "null" => 4,
+        "число" => 5,
+        "тип" => 6,
+        _ => 100,
+    }
+}
+
+fn sort_type_names(types: &mut Vec<String>) {
+    types.sort_by_key(|name| type_rank(name));
+}
+
+fn has_type(types: &[String], target_lower: &str) -> bool {
+    types
+        .iter()
+        .any(|name| crate::ops::lower_name(name).as_str() == target_lower)
 }
 
 pub(crate) fn new_type_description(
     runtime: &mut Runtime,
     args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    enum TypeArg {
-        Number,
-        String,
-        Date,
-        Description(Vec<String>),
-        ArrayTypes(Vec<Value>),
-        TypeName(String),
-        Other,
-    }
     let mut types: Vec<String> = Vec::new();
-    let mut number_qualifiers = None;
-    let mut string_qualifiers = None;
-    let mut date_qualifiers = None;
-    for (index, arg) in args.iter().copied().enumerate() {
-        match arg.tag() {
-            ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => continue,
-            ValueTag::Str => {
-                let text = decode_string(&runtime.heap, arg)?;
-                parse_type_list(&mut types, &text);
+    let mut number_qualifiers: Option<Value> = None;
+    let mut string_qualifiers: Option<Value> = None;
+    let mut date_qualifiers: Option<Value> = None;
+    let mut binary_qualifiers: Option<Value> = None;
+
+    let first = args.first().copied();
+    let basis = first.and_then(|value| {
+        value
+            .as_obj()
+            .and_then(|id| match runtime.heap.get(id) {
+                Ok(HeapObject::TypeDescription(state)) => Some((**state).clone()),
+                _ => None,
+            })
+    });
+
+    if let Some(basis_state) = basis {
+        types = (*basis_state.types).clone();
+        number_qualifiers = Some(basis_state.number_qualifiers);
+        string_qualifiers = Some(basis_state.string_qualifiers);
+        date_qualifiers = Some(basis_state.date_qualifiers);
+        binary_qualifiers = Some(basis_state.binary_qualifiers);
+        let add = match args.get(1).copied() {
+            Some(value) => parse_type_list(runtime, value, 2, false)?,
+            None => Vec::new(),
+        };
+        let remove = match args.get(2).copied() {
+            Some(value) => parse_type_list(runtime, value, 3, false)?,
+            None => Vec::new(),
+        };
+        for name in add {
+            push_unique_type(&mut types, &name);
+        }
+        types.retain(|existing| {
+            !remove
+                .iter()
+                .any(|removed| crate::ops::names_equal_ci(existing, removed))
+        });
+        for arg in args.iter().skip(3).copied() {
+            if matches!(
+                arg.tag(),
+                ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+            ) {
+                continue;
             }
-            ValueTag::Obj => {
-                let Some(object_id) = arg.as_obj() else {
-                    return Err(invalid_argument_type_number_error(index));
-                };
-                let kind = match runtime.heap.get(object_id)? {
-                    HeapObject::NumberQualifiers(_) => TypeArg::Number,
-                    HeapObject::StringQualifiers(_) => TypeArg::String,
-                    HeapObject::DateQualifiers(_) => TypeArg::Date,
-                    HeapObject::TypeDescription(state) => {
-                        TypeArg::Description(state.types.as_ref().clone())
+            if let Some(id) = arg.as_obj() {
+                match runtime.heap.get(id)? {
+                    HeapObject::NumberQualifiers(_) => number_qualifiers = Some(arg),
+                    HeapObject::StringQualifiers(_) => string_qualifiers = Some(arg),
+                    HeapObject::DateQualifiers(_) => date_qualifiers = Some(arg),
+                    HeapObject::BinaryQualifiers(_) => binary_qualifiers = Some(arg),
+                    _ => {
+                        return Err(RuntimeError::Bsl(
+                            "Неверный тип аргумента в конструкторе ОписаниеТипов".to_string(),
+                        ))
                     }
-                    HeapObject::Array(items) | HeapObject::FixedArray(items) => {
-                        TypeArg::ArrayTypes(items.clone())
-                    }
-                    HeapObject::Type { name } => TypeArg::TypeName(name.clone()),
-                    _ => TypeArg::Other,
-                };
-                match kind {
-                    TypeArg::Number => number_qualifiers = Some(arg),
-                    TypeArg::String => string_qualifiers = Some(arg),
-                    TypeArg::Date => date_qualifiers = Some(arg),
-                    TypeArg::Description(existing) => {
-                        for name in existing {
-                            push_unique_type(&mut types, &name);
-                        }
-                    }
-                    TypeArg::ArrayTypes(items) => {
-                        for item in items {
-                            add_type_value(&runtime.heap, &mut types, item);
-                        }
-                    }
-                    TypeArg::TypeName(name) => push_unique_type(&mut types, &name),
-                    TypeArg::Other => return Err(invalid_argument_type_number_error(index)),
+                }
+            } else {
+                return Err(RuntimeError::Bsl(
+                    "Неверный тип аргумента в конструкторе ОписаниеТипов".to_string(),
+                ));
+            }
+        }
+    } else if let Some(first_value) = first {
+        match first_value.tag() {
+            ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => {}
+            _ => {
+                types = parse_type_list(runtime, first_value, 1, false)?;
+            }
+        }
+        for arg in args.iter().skip(1).copied() {
+            if matches!(
+                arg.tag(),
+                ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+            ) {
+                continue;
+            }
+            if let Some(id) = arg.as_obj() {
+                match runtime.heap.get(id)? {
+                    HeapObject::NumberQualifiers(_) => number_qualifiers = Some(arg),
+                    HeapObject::StringQualifiers(_) => string_qualifiers = Some(arg),
+                    HeapObject::DateQualifiers(_) => date_qualifiers = Some(arg),
+                    HeapObject::BinaryQualifiers(_) => binary_qualifiers = Some(arg),
+                    _ => {}
                 }
             }
-            _ => return Err(invalid_argument_type_number_error(index)),
         }
     }
-    let number_qualifiers = match number_qualifiers {
-        Some(value) => value,
-        None => alloc_number_qualifiers(
-            runtime,
-            NumberQualifiersState {
-                digits: 0,
-                fraction: 0,
-                sign: 0,
-            },
-        ),
+
+    sort_type_names(&mut types);
+    let default_number = alloc_number_qualifiers(
+        runtime,
+        NumberQualifiersState {
+            digits: 0,
+            fraction: 0,
+            sign: 0,
+        },
+    );
+    let default_string = alloc_string_qualifiers(
+        runtime,
+        StringQualifiersState {
+            length: 0,
+            length_mode: 0,
+        },
+    );
+    let default_date = alloc_date_qualifiers(
+        runtime,
+        DateQualifiersState {
+            mode: DATE_PART_DATETIME,
+        },
+    );
+    let default_binary = Value::obj(runtime.heap.alloc(HeapObject::BinaryQualifiers(
+        crate::heap::BinaryQualifiersState {
+            length: 0,
+            length_mode: 0,
+        },
+    )));
+    let number_qualifiers = if has_type(&types, "число") {
+        number_qualifiers.unwrap_or(default_number)
+    } else {
+        default_number
     };
-    let string_qualifiers = match string_qualifiers {
-        Some(value) => value,
-        None => alloc_string_qualifiers(
-            runtime,
-            StringQualifiersState {
-                length: 0,
-                length_mode: 0,
-            },
-        ),
+    let string_qualifiers = if has_type(&types, "строка") {
+        string_qualifiers.unwrap_or(default_string)
+    } else {
+        default_string
     };
-    let date_qualifiers = match date_qualifiers {
-        Some(value) => value,
-        None => alloc_date_qualifiers(
-            runtime,
-            DateQualifiersState {
-                mode: DATE_PART_DATETIME,
-            },
-        ),
+    let date_qualifiers = if has_type(&types, "дата") {
+        date_qualifiers.unwrap_or(default_date)
+    } else {
+        default_date
+    };
+    let binary_qualifiers = if has_type(&types, "двоичныеданные") {
+        binary_qualifiers.unwrap_or(default_binary)
+    } else {
+        default_binary
     };
     let id = runtime.heap.alloc(HeapObject::TypeDescription(Box::new(TypeDescriptionState {
         types: std::rc::Rc::new(types),
         number_qualifiers,
         string_qualifiers,
         date_qualifiers,
+        binary_qualifiers,
     })));
     Ok(Value::obj(id))
 }
@@ -2128,11 +2431,100 @@ pub(crate) fn type_description_get_property(
             "квалификаторычисла" => Ok(Some(state.number_qualifiers)),
             "квалификаторыстроки" => Ok(Some(state.string_qualifiers)),
             "квалификаторыдаты" => Ok(Some(state.date_qualifiers)),
+            "квалификаторыдвоичныхданных" => Ok(Some(state.binary_qualifiers)),
             _ => Ok(None),
         },
         _ => Err(RuntimeError::InvalidOperand(
             "Ожидалось описание типов".to_string(),
         )),
+    }
+}
+
+pub(crate) fn is_type_description_method(name: &str) -> bool {
+    matches!(
+        crate::ops::lower_name(name).as_str(),
+        "типы" | "types" | "содержиттип" | "containstype" | "привестизначение" | "castvalue"
+    )
+}
+
+pub(crate) fn call_type_description_method(
+    runtime: &mut Runtime,
+    id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let args = runtime.deref_args(args)?;
+    let state = match runtime.heap.get(id)? {
+        HeapObject::TypeDescription(state) => (**state).clone(),
+        _ => {
+            return Err(RuntimeError::InvalidOperand(
+                "Ожидалось описание типов".to_string(),
+            ))
+        }
+    };
+    match crate::ops::lower_name(name).as_str() {
+        "типы" | "types" => {
+            if !args.is_empty() {
+                return Err(RuntimeError::Bsl("Метод Типы не принимает аргументов".into()));
+            }
+            let mut values = Vec::with_capacity(state.types.len());
+            for type_name in state.types.iter() {
+                let type_id = runtime.heap.alloc(HeapObject::Type {
+                    name: type_name.clone(),
+                });
+                values.push(Value::obj(type_id));
+            }
+            Ok(runtime.alloc_array(values))
+        }
+        "содержиттип" | "containstype" => {
+            if args.len() != 1 {
+                return Err(RuntimeError::Bsl("Метод СодержитТип ожидает 1 аргумент".into()));
+            }
+            let type_name = if let Some(type_id) = args[0].as_obj() {
+                match runtime.heap.get(type_id)? {
+                    HeapObject::Type { name } => name.clone(),
+                    _ => {
+                        return Err(RuntimeError::TypeMismatch {
+                            expected: "Тип",
+                            actual: value_type_name(&runtime.heap, args[0]),
+                        })
+                    }
+                }
+            } else {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "Тип",
+                    actual: value_type_name(&runtime.heap, args[0]),
+                });
+            };
+            if state.types.is_empty() {
+                return Ok(Value::bool(false));
+            }
+            let lower = crate::ops::lower_name(&type_name);
+            if lower.as_str() == "неопределено" || lower.as_str() == "undefined" {
+                return Ok(Value::bool(true));
+            }
+            let contains = state
+                .types
+                .iter()
+                .any(|existing| crate::ops::names_equal_ci(existing, &type_name));
+            Ok(Value::bool(contains))
+        }
+        "привестизначение" | "castvalue" => {
+            if args.len() > 1 {
+                return Err(RuntimeError::Bsl(
+                    "Метод ПривестиЗначение ожидает 0 или 1 аргумент".into(),
+                ));
+            }
+            let value = args.first().copied().unwrap_or_else(Value::undefined);
+            let description = TypeDescriptionData {
+                types: state.types.clone(),
+                number: read_number_qualifiers(&runtime.heap, state.number_qualifiers),
+                string: read_string_qualifiers(&runtime.heap, state.string_qualifiers),
+                date: read_date_qualifiers(&runtime.heap, state.date_qualifiers),
+            };
+            coerce_to_description(runtime, &description, value)
+        }
+        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
     }
 }
 
