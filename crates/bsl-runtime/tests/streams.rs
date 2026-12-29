@@ -89,8 +89,8 @@ fn memory_stream_binary_data_and_data_writer_handle_raw_bytes_and_positions() {
     let stream = rt
         .new_object("ПотокВПамяти", &[])
         .expect("Новый ПотокВПамяти");
-    assert_eq!(type_name(&rt.heap, stream), "ПотокВПамяти");
-    assert_eq!(text_of(&rt, stream), "ПотокВПамяти");
+    assert_eq!(type_name(&rt.heap, stream), "Поток");
+    assert_eq!(text_of(&rt, stream), "Поток");
     assert_eq!(
         rt.call_method(stream, "Размер", &[]).unwrap().as_int(),
         Some(0)
@@ -176,7 +176,7 @@ fn memory_stream_binary_data_and_data_writer_handle_raw_bytes_and_positions() {
     let view = rt
         .call_method(stream, "ПолучитьПотокТолькоДляЧтения", &[])
         .unwrap();
-    assert_eq!(type_name(&rt.heap, view), "ПотокВПамяти");
+    assert_eq!(type_name(&rt.heap, view), "Поток");
     rt.call_method(stream, "Закрыть", &[]).unwrap();
     let _ = fs::remove_dir_all(&dir);
 }
@@ -200,7 +200,7 @@ fn memory_stream_read_only_view_shares_position_closed_state_and_errors() {
     let view = rt
         .call_method(stream, "ПолучитьПотокТолькоДляЧтения", &[])
         .expect("view");
-    assert_eq!(type_name(&rt.heap, view), "ПотокВПамяти");
+    assert_eq!(type_name(&rt.heap, view), "Поток");
     assert_ne!(stream.as_obj(), view.as_obj(), "view is a distinct object");
 
     let position = rt.global_property("ПозицияВПотоке").unwrap();

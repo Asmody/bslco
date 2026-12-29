@@ -592,8 +592,22 @@ pub struct HttpConnectionState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HttpRequestState {
     pub path: String,
-    pub body: Option<Rc<[u8]>>,
+    pub body: Option<MemoryStreamState>,
     pub headers: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProxyEntryState {
+    pub server: String,
+    pub port: u16,
+    pub user: Option<String>,
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InternetProxyState {
+    pub use_default: bool,
+    pub entries: HashMap<String, ProxyEntryState>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -730,6 +744,7 @@ pub enum HeapObject {
     HttpConnection(Box<HttpConnectionState>),
     HttpRequest(Box<HttpRequestState>),
     HttpResponse(HttpResponseState),
+    InternetProxy(Box<InternetProxyState>),
 }
 
 struct Slot {
@@ -1128,6 +1143,7 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::HttpConnection(_)
         | HeapObject::HttpRequest(_)
         | HeapObject::HttpResponse(_)
+        | HeapObject::InternetProxy(_)
         | HeapObject::ScriptInstance { fields: None, .. } => {}
     }
 }

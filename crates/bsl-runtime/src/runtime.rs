@@ -1172,6 +1172,17 @@ impl Runtime {
                     Err(RuntimeError::UnknownMember(name.to_string()))
                 }
             }
+            ObjectKind::InternetProxy => {
+                if let Some(value) =
+                    crate::http::proxy_member_get(self, object_id, name)?
+                {
+                    Ok(value)
+                } else if crate::http::is_proxy_method(name) {
+                    Ok(self.make_bound_method(object, name))
+                } else {
+                    Err(RuntimeError::UnknownMember(name.to_string()))
+                }
+            }
             ObjectKind::HttpRequest => {
                 if let Some(value) = crate::http::request_member_get(self, object_id, name)? {
                     Ok(value)
@@ -1256,7 +1267,7 @@ impl Runtime {
             ObjectKind::Console => {
                 crate::console::console_set_property(self, name, value)
             }
-            ObjectKind::SystemInfo | ObjectKind::DriveInfo => {
+            ObjectKind::SystemInfo | ObjectKind::DriveInfo | ObjectKind::InternetProxy => {
                 Err(RuntimeError::UnknownMember(name.to_string()))
             }
             ObjectKind::FixedStructure => Err(collections::read_only_error()),
@@ -1479,6 +1490,7 @@ impl Runtime {
                     | ObjectKind::ConsoleStream
                     | ObjectKind::SystemInfo
                     | ObjectKind::DriveInfo
+                    | ObjectKind::InternetProxy
                     | ObjectKind::ErrorInfo
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
@@ -1607,6 +1619,7 @@ impl Runtime {
                     | ObjectKind::ConsoleStream
                     | ObjectKind::SystemInfo
                     | ObjectKind::DriveInfo
+                    | ObjectKind::InternetProxy
                     | ObjectKind::ErrorInfo
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
@@ -1759,6 +1772,9 @@ impl Runtime {
             }
             ObjectKind::HttpConnection => {
                 crate::http::call_connection_method(self, object_id, name, args)
+            }
+            ObjectKind::InternetProxy => {
+                crate::http::call_proxy_method(self, object_id, name, args)
             }
             ObjectKind::HttpRequest => {
                 crate::http::call_request_method(self, object_id, name, args)
@@ -3636,6 +3652,9 @@ impl Runtime {
             }
             "информацияобошибке" | "errorinfo" => self.new_error_info_object(&args),
             "регулярноевыражение" | "regex" => crate::regex::new_pattern_object(self, &args),
+            "интернетпрокси" | "internetproxy" => {
+                crate::http::new_proxy_object(self, &args)
+            }
             "httpсоединение" | "httpconnection" => {
                 crate::http::new_connection_object(self, &args)
             }
@@ -4251,6 +4270,7 @@ impl Runtime {
                     | HeapObject::HttpConnection(_)
                     | HeapObject::HttpRequest(_)
                     | HeapObject::HttpResponse(_)
+                    | HeapObject::InternetProxy(_)
                     | HeapObject::ErrorInfo(_)
                     | HeapObject::ScriptInstance { .. } => {
                         return Err(RuntimeError::Unsupported(format!(
@@ -5115,6 +5135,7 @@ enum ObjectKind {
     HttpConnection,
     HttpRequest,
     HttpResponse,
+    InternetProxy,
     ErrorInfo,
     Host(HostId),
     Other,
@@ -5189,6 +5210,7 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::HttpConnection(_) => ObjectKind::HttpConnection,
         HeapObject::HttpRequest(_) => ObjectKind::HttpRequest,
         HeapObject::HttpResponse(_) => ObjectKind::HttpResponse,
+        HeapObject::InternetProxy(_) => ObjectKind::InternetProxy,
         HeapObject::ErrorInfo(_) => ObjectKind::ErrorInfo,
         HeapObject::Host { id, .. } => ObjectKind::Host(*id),
         HeapObject::Decimal(_)

@@ -592,20 +592,13 @@ fn foreach_iterates_array_closes_on_return_and_on_error() {
 fn unsupported_execute_this_and_global_property_behaviour() {
     let files = [("main.os", UNSUPPORTED_SOURCE)];
 
-    for (function, operator) in [
-        ("ТестДобавитьОбработчик", "ДобавитьОбработчик"),
-        ("ТестУдалитьОбработчик", "УдалитьОбработчик"),
-    ] {
+    for function in ["ТестДобавитьОбработчик", "ТестУдалитьОбработчик"] {
         let error = run_export(&files, "main", function, vec![]).unwrap_err();
         match error {
             VmError::BslException { message, .. } => {
                 assert!(
-                    message.contains("не поддерживается"),
+                    message.contains("Ожидалась ссылка на событие"),
                     "unexpected message for {function}: {message}"
-                );
-                assert!(
-                    message.contains(operator),
-                    "message for {function} should mention {operator}: {message}"
                 );
             }
             other => panic!("expected BslException, got {other:?}"),

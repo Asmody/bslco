@@ -228,6 +228,7 @@ pub(crate) fn canonical_type_name_ref(name: &str) -> std::borrow::Cow<'_, str> {
             Some("КвалификаторыДвоичныхДанных")
         }
         "xmlwriter" | "записьxml" => Some("ЗаписьXML"),
+        "internetproxy" | "интернетпрокси" => Some("ИнтернетПрокси"),
         "process" | "процесс" => Some("Процесс"),
         "поток" | "stream" => Some("Поток"),
         "консоль" | "console" => Some("Консоль"),
@@ -570,6 +571,7 @@ pub(crate) fn type_name_static(heap: &Heap, value: Value) -> Option<&'static str
                 Ok(HeapObject::ConsoleStream(_)) => Some("Поток"),
                 Ok(HeapObject::SystemInfo) => Some("СистемнаяИнформация"),
                 Ok(HeapObject::DriveInfo(_)) => Some("ИнформацияОДиске"),
+                Ok(HeapObject::InternetProxy(_)) => Some("ИнтернетПрокси"),
                 Ok(HeapObject::Action(_)) => Some("Действие"),
                 Ok(HeapObject::RandomGenerator(_)) => Some("ГенераторСлучайныхЧисел"),
                 Ok(HeapObject::ValueTable(_)) => Some("ТаблицаЗначений"),
@@ -588,8 +590,8 @@ pub(crate) fn type_name_static(heap: &Heap, value: Value) -> Option<&'static str
                 Ok(HeapObject::TextReader(_)) => Some("ЧтениеТекста"),
                 Ok(HeapObject::TextDocument(_)) => Some("ТекстовыйДокумент"),
                 Ok(HeapObject::File(_)) => Some("Файл"),
-                Ok(HeapObject::MemoryStream(_)) => Some("ПотокВПамяти"),
-                Ok(HeapObject::FileStream(_)) => Some("ФайловыйПоток"),
+                Ok(HeapObject::MemoryStream(_)) => Some("Поток"),
+                Ok(HeapObject::FileStream(_)) => Some("Поток"),
                 Ok(HeapObject::FileStreams) => Some("ФайловыеПотоки"),
                 Ok(HeapObject::DataReader(_)) => Some("ЧтениеДанных"),
                 Ok(HeapObject::KeyValue(_)) => Some("КлючИЗначение"),
@@ -715,6 +717,7 @@ fn value_to_string_at(
                 HeapObject::ConsoleStream(_) => Ok("Поток".to_string()),
                 HeapObject::SystemInfo => Ok("СистемнаяИнформация".to_string()),
                 HeapObject::DriveInfo(_) => Ok("ИнформацияОДиске".to_string()),
+                HeapObject::InternetProxy(_) => Ok("ИнтернетПрокси".to_string()),
                 HeapObject::Action(_) => Ok("Действие".to_string()),
                 HeapObject::RandomGenerator(_) => {
                     Ok("ГенераторСлучайныхЧисел".to_string())
@@ -737,8 +740,8 @@ fn value_to_string_at(
                 HeapObject::TextReader(_) => Ok("ЧтениеТекста".to_string()),
                 HeapObject::TextDocument(_) => Ok("ТекстовыйДокумент".to_string()),
                 HeapObject::File(_) => Ok("Файл".to_string()),
-                HeapObject::MemoryStream(_) => Ok("ПотокВПамяти".to_string()),
-                HeapObject::FileStream(_) => Ok("ФайловыйПоток".to_string()),
+                HeapObject::MemoryStream(_) => Ok("Поток".to_string()),
+                HeapObject::FileStream(_) => Ok("Поток".to_string()),
                 HeapObject::FileStreams => Ok("ФайловыеПотоки".to_string()),
                 HeapObject::DataReader(_) => Ok("ЧтениеДанных".to_string()),
                 HeapObject::KeyValue(_) => Ok("КлючИЗначение".to_string()),
