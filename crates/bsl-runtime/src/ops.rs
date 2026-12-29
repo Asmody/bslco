@@ -228,6 +228,10 @@ pub(crate) fn canonical_type_name_ref(name: &str) -> std::borrow::Cow<'_, str> {
             Some("КвалификаторыДвоичныхДанных")
         }
         "xmlwriter" | "записьxml" => Some("ЗаписьXML"),
+        "xmlreader" | "чтениеxml" => Some("ЧтениеXML"),
+        "action" | "действие" => Some("Действие"),
+        "генераторслучайныхчисел" | "randomnumbergenerator"
+        | "randomgenerator" => Some("ГенераторСлучайныхЧисел"),
         "textwriter" | "записьтекста" => Some("ЗаписьТекста"),
         "textreader" | "чтениетекста" => Some("ЧтениеТекста"),
         "textdocument" | "текстовыйдокумент" => Some("ТекстовыйДокумент"),
@@ -554,6 +558,8 @@ pub(crate) fn type_name_static(heap: &Heap, value: Value) -> Option<&'static str
                 Ok(HeapObject::XmlWriter(_)) => Some("ЗаписьXML"),
                 Ok(HeapObject::XmlReader(_)) => Some("ЧтениеXML"),
                 Ok(HeapObject::XmlContext { .. }) => Some("КонтекстПространствИменXML"),
+                Ok(HeapObject::Action(_)) => Some("Действие"),
+                Ok(HeapObject::RandomGenerator(_)) => Some("ГенераторСлучайныхЧисел"),
                 Ok(HeapObject::ValueTable(_)) => Some("ТаблицаЗначений"),
                 Ok(HeapObject::TableColumns(_)) => Some("КолонкиТаблицыЗначений"),
                 Ok(HeapObject::TableColumn(_)) => Some("КолонкаТаблицыЗначений"),
@@ -691,6 +697,10 @@ fn value_to_string_at(
                 HeapObject::XmlWriter(_) => Ok("ЗаписьXML".to_string()),
                 HeapObject::XmlReader(_) => Ok("ЧтениеXML".to_string()),
                 HeapObject::XmlContext { .. } => Ok("КонтекстПространствИменXML".to_string()),
+                HeapObject::Action(_) => Ok("Действие".to_string()),
+                HeapObject::RandomGenerator(_) => {
+                    Ok("ГенераторСлучайныхЧисел".to_string())
+                }
                 HeapObject::ValueTable(_) => Ok("ТаблицаЗначений".to_string()),
                 HeapObject::TableColumns(_) => Ok("КолонкиТаблицыЗначений".to_string()),
                 HeapObject::TableColumn(_) => Ok("КолонкаТаблицыЗначений".to_string()),

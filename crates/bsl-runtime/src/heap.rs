@@ -164,6 +164,17 @@ impl PartialEq for MemoryStreamState {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct RandomGeneratorState {
+    pub state: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActionState {
+    pub receiver: Value,
+    pub method_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct KeyValueState {
     pub key: Value,
     pub value: Value,
@@ -656,6 +667,8 @@ pub enum HeapObject {
     Script { source: String },
     Uuid { bytes: [u8; 16] },
     KeyValue(Box<KeyValueState>),
+    RandomGenerator(Box<RandomGeneratorState>),
+    Action(Box<ActionState>),
     JsonReader(Box<JsonReaderState>),
     JsonWriter(Box<JsonWriterState>),
     JsonWriteParams(Box<JsonWriteParamsState>),
@@ -1061,6 +1074,8 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
             push_value(state.key);
             push_value(state.value);
         }
+        HeapObject::Action(state) => push_value(state.receiver),
+        HeapObject::RandomGenerator(_) => {}
         HeapObject::JsonWriter(_) | HeapObject::JsonWriteParams(_) => {}
         HeapObject::XmlWriter(_) | HeapObject::XmlReader(_) | HeapObject::XmlContext { .. } => {}
         HeapObject::Decimal(_)

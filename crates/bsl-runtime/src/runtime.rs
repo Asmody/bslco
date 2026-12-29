@@ -411,6 +411,18 @@ impl Runtime {
             &["ISO", "JavaScript", "Microsoft"],
         );
         self.set_named_global("ФорматДатыJSON", date_format);
+        let message_status = self.alloc_enum_type(
+            "СтатусСообщения",
+            &[
+                "БезСтатуса",
+                "Обычное",
+                "Информация",
+                "Внимание",
+                "Важное",
+                "ОченьВажное",
+            ],
+        );
+        self.set_named_global("СтатусСообщения", message_status);
         let xml_node_type = self.alloc_enum_type(
             "ТипУзлаXML",
             &[
@@ -793,6 +805,24 @@ impl Runtime {
                 }
                 self.member_bound_or_unknown(object, name, tree::is_tree_rows_method(name))
             }
+            ObjectKind::RandomGenerator => {
+                let supported = matches!(
+                    crate::ops::lower_name(name).as_str(),
+                    "случайноечисло"
+                        | "случайноечисел"
+                        | "randomnumber"
+                        | "nextrandom"
+                        | "random"
+                );
+                self.member_bound_or_unknown(object, name, supported)
+            }
+            ObjectKind::Action => {
+                let supported = matches!(
+                    crate::ops::lower_name(name).as_str(),
+                    "выполнить" | "execute"
+                );
+                self.member_bound_or_unknown(object, name, supported)
+            }
             ObjectKind::KeyValue => {
                 if let Some(id) = object.as_obj() {
                     if let Ok(HeapObject::KeyValue(state)) = self.heap.get(id) {
@@ -1132,6 +1162,8 @@ impl Runtime {
             | ObjectKind::JsonWriteParams
             | ObjectKind::XmlWriter
             | ObjectKind::XmlContext { .. }
+            | ObjectKind::RandomGenerator
+            | ObjectKind::Action
             | ObjectKind::Other => Err(RuntimeError::TypeMismatch {
                 expected: "Структура",
                 actual: ops::type_name(&self.heap, object),
@@ -1254,6 +1286,8 @@ impl Runtime {
                     | ObjectKind::XmlWriter
                     | ObjectKind::XmlReader
                     | ObjectKind::XmlContext { .. }
+                    | ObjectKind::RandomGenerator
+                    | ObjectKind::Action
                     | ObjectKind::ErrorInfo
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
@@ -1374,6 +1408,8 @@ impl Runtime {
                     | ObjectKind::XmlWriter
                     | ObjectKind::XmlReader
                     | ObjectKind::XmlContext { .. }
+                    | ObjectKind::RandomGenerator
+                    | ObjectKind::Action
                     | ObjectKind::ErrorInfo
                     | ObjectKind::Host(_)
                     | ObjectKind::Other => {
@@ -1550,6 +1586,12 @@ impl Runtime {
                     Ok(result)
                 }
             }
+            ObjectKind::RandomGenerator => {
+                self.call_random_generator_method(object_id, name, args)
+            }
+            ObjectKind::Action => Err(RuntimeError::Unsupported(
+                "Выполнение действия".to_string(),
+            )),
             ObjectKind::KeyValue
             | ObjectKind::NumberQualifiers
             | ObjectKind::StringQualifiers
@@ -1746,7 +1788,7 @@ impl Runtime {
                 let text = error_info::short_description(&self.heap, arg);
                 Ok(self.alloc_string(&text))
             }
-            "сокрлп" => {
+            "сокрлп" | "сокрп" => {
                 let arg = single_builtin_arg(name, &args)?;
                 let text = match arg.tag() {
                     ValueTag::Str => ops::decode_string(&self.heap, arg)?,
@@ -3152,6 +3194,10 @@ impl Runtime {
             "хешированиеданных" | "hashingdata" => crate::hashing::new_hashing_data(self, &args),
             "двоичныеданные" | "binarydata" => crate::streams::new_binary_data(self, &args),
             "буфердвоичныхданных" | "binarybuffer" => crate::binary_buffer::new_buffer(self, &args),
+            "генераторслучайныхчисел" | "randomnumbergenerator" | "randomgenerator" => {
+                self.new_random_generator_object(&args)
+            }
+            "действие" | "action" => self.new_action_object(&args),
             "записьданных" | "datawriter" => crate::streams::new_data_writer(self, &args),
             "таблицазначений" | "valuetable" => Ok(table::new_value_table(self)),
             "деревозначений" | "valuetree" => Ok(tree::new_value_tree(self)),
@@ -3165,6 +3211,154 @@ impl Runtime {
             "httpзапрос" | "httprequest" => crate::http::new_request_object(self, &args),
             _ => Err(RuntimeError::UnknownType(type_name.to_string())),
         }
+    }
+
+    fn new_random_generator_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
+        if args.len() > 1 {
+            return Err(RuntimeError::Bsl(
+                "Слишком много фактических параметров для конструктора ГенераторСлучайныхЧисел"
+                    .to_string(),
+            ));
+        }
+        let seed_bytes: [u8; 16] = if let Some(arg) = args.first().copied() {
+            match arg.tag() {
+                ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => [0u8; 16],
+                ValueTag::Int | ValueTag::Decimal => {
+                    let decimal = ops::decimal_from_value(&self.heap, arg)?;
+                    let (mantissa, scale) = decimal.normalized_parts();
+                    let mut bytes = [0u8; 16];
+                    bytes[..8].copy_from_slice(&(mantissa as u128 as u64).to_le_bytes());
+                    bytes[8..].copy_from_slice(
+                        &(((mantissa as u128) >> 64) as u64 ^ (scale as u64)).to_le_bytes(),
+                    );
+                    bytes
+                }
+                ValueTag::Str => {
+                    let text = ops::decode_string(&self.heap, arg)?;
+                    let mut bytes = [0u8; 16];
+                    for (index, ch) in text.chars().take(16).enumerate() {
+                        bytes[index] = ch as u8;
+                    }
+                    bytes
+                }
+                _ => {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "Число",
+                        actual: ops::type_name(&self.heap, arg),
+                    })
+                }
+            }
+        } else {
+            [0x4f, 0x53, 0x2e, 0x52, 0x61, 0x6e, 0x64, 0x21, 0, 0, 0, 0, 0, 0, 0, 0]
+        };
+        let mut state = 0u64;
+        for chunk in seed_bytes.chunks_exact(8) {
+            let value = u64::from_le_bytes(chunk.try_into().unwrap_or([0u8; 8]));
+            state = state.rotate_left(13) ^ value;
+            state = state
+                .wrapping_mul(0x9E3779B97F4A7C15)
+                .wrapping_add(0xBF58476D1CE4E5B9);
+        }
+        // SplitMix64 finalizer to mix all seed bits.
+        let mut z = state.wrapping_add(0x9E3779B97F4A7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        z ^= z >> 31;
+        if z == 0 {
+            z = 0x9E3779B97F4A7C15;
+        }
+        let id = self
+            .heap
+            .alloc(HeapObject::RandomGenerator(Box::new(
+                crate::heap::RandomGeneratorState { state: z },
+            )));
+        Ok(Value::obj(id))
+    }
+
+    fn new_action_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
+        if args.len() != 2 {
+            return Err(RuntimeError::Bsl(
+                "Конструктор Действие ожидает 2 аргумента".to_string(),
+            ));
+        }
+        let receiver = args[0];
+        if receiver.tag() != ValueTag::Obj {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Объект",
+                actual: ops::type_name(&self.heap, receiver),
+            });
+        }
+        let method_name = if args[1].tag() == ValueTag::Str {
+            ops::decode_string(&self.heap, args[1])?
+        } else {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Строка",
+                actual: ops::type_name(&self.heap, args[1]),
+            });
+        };
+        if method_name.is_empty() {
+            return Err(RuntimeError::Bsl(
+                "Имя метода действия не должно быть пустым".to_string(),
+            ));
+        }
+        let id = self.heap.alloc(HeapObject::Action(Box::new(
+            crate::heap::ActionState {
+                receiver,
+                method_name,
+            },
+        )));
+        Ok(Value::obj(id))
+    }
+
+    fn call_random_generator_method(
+        &mut self,
+        id: ObjId,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        let lower = ops::lower_name(name);
+        if !matches!(
+            lower.as_str(),
+            "случайноечисло" | "случайноечисел" | "randomnumber" | "nextrandom" | "random"
+        ) {
+            return Err(RuntimeError::UnknownMethod(name.to_string()));
+        }
+        let args = self.deref_args(args)?;
+        let (min, max) = match args.as_slice() {
+            [] => (0i64, 4_294_967_295i64),
+            [min, max] => {
+                let min = ops::index_to_i64(&self.heap, *min)?;
+                let max = ops::index_to_i64(&self.heap, *max)?;
+                (min, max)
+            }
+            _ => {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "0 или 2 аргумента",
+                    actual: args.len().to_string(),
+                })
+            }
+        };
+        if min < 0 || max > 4_294_967_295 || min > max {
+            return Err(RuntimeError::Bsl(
+                "Недопустимые границы диапазона случайного числа".to_string(),
+            ));
+        }
+        let mut state = match self.heap.get(id)? {
+            HeapObject::RandomGenerator(state) => state.state,
+            _ => return Err(RuntimeError::Bsl("Ожидался генератор случайных чисел".to_string())),
+        };
+        // SplitMix64 generator.
+        state = state.wrapping_add(0x9E3779B97F4A7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        z ^= z >> 31;
+        if let HeapObject::RandomGenerator(slot) = self.heap.get_mut(id)? {
+            slot.state = state;
+        }
+        let span = (max - min + 1) as u64;
+        let value = min + (z % span) as i64;
+        Ok(Value::int(value))
     }
 
     fn new_error_info_object(&mut self, args: &[Value]) -> Result<Value, RuntimeError> {
@@ -3577,6 +3771,8 @@ impl Runtime {
                     | HeapObject::Script { .. }
                     | HeapObject::Uuid { .. }
                     | HeapObject::KeyValue(_)
+                    | HeapObject::RandomGenerator(_)
+                    | HeapObject::Action(_)
                     | HeapObject::JsonReader(_)
                     | HeapObject::JsonWriter(_)
                     | HeapObject::JsonWriteParams(_)
@@ -4460,6 +4656,8 @@ enum ObjectKind {
     DataReader,
     HashingData,
     KeyValue,
+    RandomGenerator,
+    Action,
     BinaryData,
     BinaryBuffer,
     DataWriter,
@@ -4526,6 +4724,8 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::DataReader(_) => ObjectKind::DataReader,
         HeapObject::HashingData(_) => ObjectKind::HashingData,
         HeapObject::KeyValue(_) => ObjectKind::KeyValue,
+        HeapObject::RandomGenerator(_) => ObjectKind::RandomGenerator,
+        HeapObject::Action(_) => ObjectKind::Action,
         HeapObject::BinaryData(_) => ObjectKind::BinaryData,
         HeapObject::BinaryBuffer(_) => ObjectKind::BinaryBuffer,
         HeapObject::DataWriter(_) => ObjectKind::DataWriter,

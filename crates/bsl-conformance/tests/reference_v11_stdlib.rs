@@ -24,6 +24,11 @@ const TARGETS: &[(&str, usize, bool)] = &[
     ("typedescription.os", 27, true),
     ("xmlread.os", 21, true),
     ("xmlwrite.os", 32, true),
+    ("global-new.os", 17, true),
+    ("random.os", 3, true),
+    ("delegate-action.os", 6, true),
+    ("customToString.os", 2, true),
+    ("message-output.os", 1, false),
 ];
 
 fn format_report(report: &TestReport) -> String {
@@ -122,7 +127,7 @@ fn v11_stdlib_reference_tests_pass_on_vm_normal_and_gc_stress() {
     let root = std::env::var("BSLCO_REFERENCE_TESTS").expect("BSLCO_REFERENCE_TESTS");
     let root = Path::new(&root);
     let expected_total: usize = TARGETS.iter().map(|(_, count, _)| *count).sum();
-    assert_eq!(expected_total, 208, "v1.1 target table must total 208 tests");
+    assert_eq!(expected_total, 237, "v1.1 target table must total 237 tests");
 
     let mut total = 0usize;
     for (file, expected_tests, require_checks) in TARGETS {
