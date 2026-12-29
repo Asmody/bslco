@@ -159,6 +159,7 @@ pub enum BuiltinId {
     Poluchitdopustimyechasovyepoyasa,
     Predstavleniechasovogopoyasa,
     Smescheniestandartnogovremeni,
+    Vyizvatssobytie,
 }
 
 impl BuiltinId {
@@ -303,6 +304,7 @@ impl BuiltinId {
         BuiltinId::Poluchitdopustimyechasovyepoyasa,
         BuiltinId::Predstavleniechasovogopoyasa,
         BuiltinId::Smescheniestandartnogovremeni,
+        BuiltinId::Vyizvatssobytie,
     ];
 
     pub const fn kind(self) -> BuiltinKind {
@@ -447,6 +449,7 @@ impl BuiltinId {
             BuiltinId::Poluchitdopustimyechasovyepoyasa => BuiltinKind::Core,
             BuiltinId::Predstavleniechasovogopoyasa => BuiltinKind::Core,
             BuiltinId::Smescheniestandartnogovremeni => BuiltinKind::Core,
+            BuiltinId::Vyizvatssobytie => BuiltinKind::Core,
         }
     }
 
@@ -600,6 +603,7 @@ impl BuiltinId {
             BuiltinId::Poluchitdopustimyechasovyepoyasa => "получитьдопустимыечасовыепояса",
             BuiltinId::Predstavleniechasovogopoyasa => "представлениечасовогопояса",
             BuiltinId::Smescheniestandartnogovremeni => "смещениестандартноговремени",
+            BuiltinId::Vyizvatssobytie => "вызватьсобытие",
         }
     }
 }
@@ -766,6 +770,7 @@ pub fn lookup_builtin(name: &str) -> Option<BuiltinId> {
         "смещениестандартноговремени" | "standardtimeoffset" => {
             Some(BuiltinId::Smescheniestandartnogovremeni)
         }
+        "вызватьсобытие" | "raiseevent" => Some(BuiltinId::Vyizvatssobytie),
         _ => None,
     }
 }

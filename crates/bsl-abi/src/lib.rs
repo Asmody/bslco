@@ -298,6 +298,7 @@ pub const AOT_VM_ONLY_GLOBALS: &[&str] = &[
     "загрузитьсценарийизстроки",
     "подключитьсценарий",
     "рефлектор",
+    "вызватьсобытие",
 ];
 
 /// AOT unary-operation discriminator; discriminants match
@@ -1245,6 +1246,7 @@ mod tests {
             "загрузитьсценарийизстроки",
             "подключитьсценарий",
             "рефлектор",
+            "вызватьсобытие",
         ];
         assert_eq!(AOT_VM_ONLY_GLOBALS, expected);
         assert!(!AOT_VM_ONLY_GLOBALS.contains(&"текущийсценарий"));

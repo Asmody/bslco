@@ -283,6 +283,12 @@ struct LabelTarget {
     catch_depth: usize,
 }
 
+fn quote_string_literal(value: &str) -> String {
+    let escaped = value.replace('"', "\"\"");
+    let with_continuations = escaped.replace('\n', "\n|");
+    format!("\"{}\"", with_continuations)
+}
+
 fn lower_label_key(name: &str) -> Cow<'_, str> {
     if name.chars().all(|character| !character.is_uppercase()) {
         Cow::Borrowed(name)
@@ -730,12 +736,12 @@ impl<'a> FunctionLowerer<'a> {
                 self.push(AirInstr::Execute { code: value });
             }
             HirStmt::AddHandler { event, handler, .. } => {
-                let event = self.lower_expr(event);
+                let event = self.lower_event_ref(event);
                 let handler = self.lower_expr(handler);
                 self.push(AirInstr::AddHandler { event, handler });
             }
             HirStmt::RemoveHandler { event, handler, .. } => {
-                let event = self.lower_expr(event);
+                let event = self.lower_event_ref(event);
                 let handler = self.lower_expr(handler);
                 self.push(AirInstr::RemoveHandler { event, handler });
             }
@@ -825,7 +831,7 @@ impl<'a> FunctionLowerer<'a> {
                 let source = self.lower_expr(&field.value);
                 self.lower_spread_iteration(result_slot.clone(), source, field.span, true);
             } else {
-                let key = self.emit_const(AirConst::String(field.key.clone()));
+                let key = self.emit_const(AirConst::String(quote_string_literal(&field.key)));
                 let value = self.lower_expr(&field.value);
                 let receiver = self.alloc_value();
                 self.push(AirInstr::SlotGet {
@@ -930,6 +936,29 @@ impl<'a> FunctionLowerer<'a> {
         self.set_terminator(AirTerminator::Jump(after));
         self.switch_to(after);
         self.current_span = stmt_span;
+    }
+
+    fn lower_event_ref(&mut self, expr: &HirExpr) -> ValueId {
+        let (source, name) = match expr {
+            HirExpr::Member { object, name, .. } => (
+                self.lower_expr(object),
+                self.emit_const(AirConst::String(quote_string_literal(name))),
+            ),
+            HirExpr::Index { object, index, .. } => {
+                (self.lower_expr(object), self.lower_expr(index))
+            }
+            _ => return self.lower_expr(expr),
+        };
+        let keys = self.emit_const(AirConst::String(quote_string_literal("Источник,Имя")));
+        let dest = self.alloc_value();
+        self.push(AirInstr::New {
+            dest,
+            type_ref: AirNewType::Unresolved {
+                name: "Структура".to_string(),
+            },
+            args: vec![keys, source, name],
+        });
+        dest
     }
 
     fn lower_expr(&mut self, expr: &HirExpr) -> ValueId {

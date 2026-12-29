@@ -60,6 +60,7 @@ pub struct Runtime {
     pub(crate) console_input_encoding: crate::heap::TextEncoding,
     pub(crate) console_output_encoding: crate::heap::TextEncoding,
     pub(crate) start_script_path: Option<String>,
+    pub(crate) event_subscriptions: HashMap<(ObjId, String), Vec<Value>>,
     /// Interned `Type` objects keyed by canonical name; cached handles are GC
     /// roots returned by [`Runtime::type_cache_roots`].
     type_cache: HashMap<String, ObjId>,
@@ -86,6 +87,7 @@ impl Runtime {
             console_input_encoding: crate::heap::TextEncoding::Utf8NoBom,
             console_output_encoding: crate::heap::TextEncoding::Utf8NoBom,
             start_script_path: None,
+            event_subscriptions: HashMap::new(),
             type_cache: HashMap::new(),
             output: String::new(),
             command_line_args: Vec::new(),
@@ -360,6 +362,10 @@ impl Runtime {
 
     pub fn named_global_roots(&self) -> Vec<Value> {
         self.named_globals.values().copied().collect()
+    }
+
+    pub fn event_roots(&self) -> Vec<Value> {
+        crate::events::event_roots(self)
     }
 
     pub fn clear_script_presentations(&mut self) {

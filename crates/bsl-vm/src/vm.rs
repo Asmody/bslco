@@ -334,6 +334,13 @@ impl Vm {
         &mut self.runtime
     }
 
+    pub fn export_exists(&self, module_name: &str, function_name: &str) -> bool {
+        let Some(module_id) = self.program.module_by_name(module_name) else {
+            return false;
+        };
+        self.program.export_by_name(module_id, function_name).is_some()
+    }
+
     pub fn program(&self) -> &VmProgram {
         &self.program
     }
@@ -1162,9 +1169,16 @@ impl Vm {
             } => {
                 let object_value = self.frames[frame_index].regs[*object as usize];
                 let index_value = self.frames[frame_index].regs[*index as usize];
-                let value = match self.runtime.index_get(object_value, index_value) {
-                    Ok(value) => value,
-                    Err(error) => return Err(self.runtime_step_error(error)),
+                let value = if self.is_script_instance(object_value)
+                    && index_value.tag() == ValueTag::Str
+                {
+                    let key = self.decode_string_value(index_value, "Индекс")?;
+                    self.get_member_value(frame_index, object_value, &key)?
+                } else {
+                    match self.runtime.index_get(object_value, index_value) {
+                        Ok(value) => value,
+                        Err(error) => return Err(self.runtime_step_error(error)),
+                    }
                 };
                 self.frames[frame_index].regs[*dest as usize] = value;
                 self.advance(frame_index, pc);
@@ -1213,12 +1227,28 @@ impl Vm {
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
             }
-            BytecodeInstr::AddHandler { .. } => Err(self.runtime_step_error(
-                RuntimeError::Unsupported("ДобавитьОбработчик".to_string()),
-            )),
-            BytecodeInstr::RemoveHandler { .. } => Err(self.runtime_step_error(
-                RuntimeError::Unsupported("УдалитьОбработчик".to_string()),
-            )),
+            BytecodeInstr::AddHandler { event, handler } => {
+                let event_value = self.frames[frame_index].regs[*event as usize];
+                let handler_value = self.frames[frame_index].regs[*handler as usize];
+                if let Err(error) =
+                    bsl_runtime::events::add_handler(&mut self.runtime, event_value, handler_value)
+                {
+                    return Err(self.runtime_step_error(error));
+                }
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::RemoveHandler { event, handler } => {
+                let event_value = self.frames[frame_index].regs[*event as usize];
+                let handler_value = self.frames[frame_index].regs[*handler as usize];
+                if let Err(error) =
+                    bsl_runtime::events::remove_handler(&mut self.runtime, event_value, handler_value)
+                {
+                    return Err(self.runtime_step_error(error));
+                }
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
             BytecodeInstr::CatchException { dest } => {
                 let value = {
                     let frame = &mut self.frames[frame_index];
@@ -2397,6 +2427,9 @@ impl Vm {
             "стартовыйсценарий" | "entryscript" => {
                 self.call_start_script(frame_index, name, args)
             }
+            "вызватьсобытие" | "raiseevent" => {
+                self.call_raise_event(frame_index, name, args)
+            }
             "объединитьпути" => self.call_join_paths(name, args),
             "подробноепредставлениеошибки" | "краткоепредставлениеошибки" => {
                 self.expect_arg_count(name, args, 1)?;
@@ -2827,6 +2860,68 @@ impl Vm {
         Ok(decode_utf16(&units))
     }
 
+    fn call_raise_event(
+        &mut self,
+        frame_index: usize,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, StepError> {
+        if args.is_empty() || args.len() > 2 {
+            return Err(self.bsl_message_error(format!(
+                "Неверное количество аргументов '{name}'"
+            )));
+        }
+        let event_name = self.decode_string_value(args[0], name)?;
+        let source = self
+            .frames
+            .get(frame_index)
+            .and_then(|frame| frame.this)
+            .unwrap_or(Value::undefined());
+        let mut parameters = Vec::new();
+        if let Some(value) = args.get(1).copied() {
+            let value = self.deref_arg(value)?;
+            if !matches!(
+                value.tag(),
+                ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
+            ) {
+                if let Some(id) = value.as_obj() {
+                    match self.runtime.heap.get(id) {
+                        Ok(HeapObject::Array(items) | HeapObject::FixedArray(items)) => {
+                            parameters = items.clone();
+                        }
+                        _ => {
+                            return Err(self.bsl_message_error(
+                                "Параметры события должны быть массивом".to_string(),
+                            ))
+                        }
+                    }
+                } else {
+                    return Err(self.bsl_message_error(
+                        "Параметры события должны быть массивом".to_string(),
+                    ));
+                }
+            }
+        }
+        let handlers = bsl_runtime::events::handlers_for(&self.runtime, source, &event_name);
+        let root_start = self.transient_roots.len();
+        self.transient_roots.push(source);
+        for handler in &handlers {
+            self.transient_roots.push(*handler);
+        }
+        for parameter in &parameters {
+            self.transient_roots.push(*parameter);
+        }
+        let result = (|| -> Result<(), StepError> {
+            for handler in handlers.iter().copied().collect::<Vec<_>>() {
+                self.invoke_dynamic_callee(frame_index, handler, &parameters)?;
+            }
+            Ok(())
+        })();
+        self.transient_roots.truncate(root_start);
+        result?;
+        Ok(Value::undefined())
+    }
+
     fn call_join_paths(&mut self, name: &str, args: &[Value]) -> Result<Value, StepError> {
         if args.len() < 2 || args.len() > 4 {
             return Err(self.bsl_message_error(format!(
@@ -3115,6 +3210,7 @@ impl Vm {
         roots.extend(self.runtime.named_global_roots());
         roots.extend(self.runtime.host_roots());
         roots.extend(self.runtime.type_cache_roots());
+        roots.extend(self.runtime.event_roots());
         for value in &self.transient_roots {
             roots.push(*value);
         }

@@ -230,6 +230,7 @@ fn build_standard_registry() -> ContextRegistry {
     register("НСтр", &[], 1, 1);
     register("Вычислить", &["Eval"], 1, 0);
     register("Сообщить", &[], 1, 1);
+    register("ВызватьСобытие", &["RaiseEvent"], 1, 1);
 
     register("ПрочитатьJSON", &[], 1, 3);
     register("ПрочитатьДатуJSON", &[], 1, 1);

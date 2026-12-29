@@ -359,6 +359,7 @@ impl AotRuntime {
         roots.extend(self.runtime.named_global_roots());
         roots.extend(self.runtime.host_roots());
         roots.extend(self.runtime.type_cache_roots());
+        roots.extend(self.runtime.event_roots());
         roots
     }
 

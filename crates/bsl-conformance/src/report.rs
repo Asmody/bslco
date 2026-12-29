@@ -255,24 +255,68 @@ fn run_test_file_inner(path: &Path, gc_stress: bool, cwd: Option<&Path>) -> Resu
     for name in &names {
         state.borrow_mut().current_test = Some(name.clone());
         let before = state.borrow().failures.len();
-        let call_result = vm.call_export(&module_name, name, Vec::new());
         let mut test_failed = false;
-        match call_result {
-            Ok(_) => {
-                test_failed |= take_new_failures(&state, before, name, &mut failures);
+        if vm.export_exists(&module_name, "ПередЗапускомТеста") {
+            match vm.call_export(&module_name, "ПередЗапускомТеста", Vec::new()) {
+                Ok(_) => {
+                    test_failed |= take_new_failures(&state, before, name, &mut failures);
+                }
+                Err(VmError::BslException { message, trace }) => {
+                    let _ = take_new_failures(&state, before, name, &mut failures);
+                    failures.push(TestFailure {
+                        test: name.clone(),
+                        message: format_trace(&message, &trace),
+                    });
+                    test_failed = true;
+                }
+                Err(other) => {
+                    cleanup_temp_files(&state);
+                    state.borrow_mut().current_test = None;
+                    return Err(RunError::Vm(other));
+                }
             }
-            Err(VmError::BslException { message, trace }) => {
-                let _ = take_new_failures(&state, before, name, &mut failures);
-                failures.push(TestFailure {
-                    test: name.clone(),
-                    message: format_trace(&message, &trace),
-                });
-                test_failed = true;
+        }
+        if !test_failed {
+            let before_call = state.borrow().failures.len();
+            let call_result = vm.call_export(&module_name, name, Vec::new());
+            match call_result {
+                Ok(_) => {
+                    test_failed |= take_new_failures(&state, before_call, name, &mut failures);
+                }
+                Err(VmError::BslException { message, trace }) => {
+                    let _ = take_new_failures(&state, before_call, name, &mut failures);
+                    failures.push(TestFailure {
+                        test: name.clone(),
+                        message: format_trace(&message, &trace),
+                    });
+                    test_failed = true;
+                }
+                Err(other) => {
+                    cleanup_temp_files(&state);
+                    state.borrow_mut().current_test = None;
+                    return Err(RunError::Vm(other));
+                }
             }
-            Err(other) => {
-                cleanup_temp_files(&state);
-                state.borrow_mut().current_test = None;
-                return Err(RunError::Vm(other));
+        }
+        if vm.export_exists(&module_name, "ПослеЗапускаТеста") {
+            let before_after = state.borrow().failures.len();
+            match vm.call_export(&module_name, "ПослеЗапускаТеста", Vec::new()) {
+                Ok(_) => {
+                    test_failed |= take_new_failures(&state, before_after, name, &mut failures);
+                }
+                Err(VmError::BslException { message, trace }) => {
+                    let _ = take_new_failures(&state, before_after, name, &mut failures);
+                    failures.push(TestFailure {
+                        test: name.clone(),
+                        message: format_trace(&message, &trace),
+                    });
+                    test_failed = true;
+                }
+                Err(other) => {
+                    cleanup_temp_files(&state);
+                    state.borrow_mut().current_test = None;
+                    return Err(RunError::Vm(other));
+                }
             }
         }
         cleanup_temp_files(&state);
