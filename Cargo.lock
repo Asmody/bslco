@@ -84,9 +84,6 @@ version = "1.2.0"
 [[package]]
 name = "bsl-syntax"
 version = "1.2.0"
-dependencies = [
- "bsl-abi",
-]
 
 [[package]]
 name = "bsl-vm"
