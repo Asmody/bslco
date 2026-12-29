@@ -414,7 +414,7 @@ fn temp_directory_search_system_info_and_sleep_builtins() {
         assert!(version.contains("Linux"), "version: {version}");
     }
     let disks = rt.member_get(system_info, "ИменаЛогическихДисков").unwrap();
-    assert_eq!(array_len(&rt, disks), 0);
+    assert!(array_len(&rt, disks) > 0);
 
     let base = temp_dir("search");
     let base_text = base.to_string_lossy().to_string();

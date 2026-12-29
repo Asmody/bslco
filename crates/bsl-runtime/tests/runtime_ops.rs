@@ -272,8 +272,8 @@ fn truthiness_type_names_and_value_to_string() {
     assert_eq!(value_to_string(&rt.heap, Value::int(42)).unwrap(), "42");
     let decimal_text = value_to_string(&rt.heap, decimal_value).unwrap();
     assert_eq!(decimal_text, "1.5");
-    assert_eq!(value_to_string(&rt.heap, Value::bool(true)).unwrap(), "Истина");
-    assert_eq!(value_to_string(&rt.heap, Value::bool(false)).unwrap(), "Ложь");
+    assert_eq!(value_to_string(&rt.heap, Value::bool(true)).unwrap(), "Да");
+    assert_eq!(value_to_string(&rt.heap, Value::bool(false)).unwrap(), "Нет");
     assert_eq!(value_to_string(&rt.heap, Value::null()).unwrap(), "Null");
     assert_eq!(value_to_string(&rt.heap, Value::undefined()).unwrap(), "");
     assert_eq!(value_to_string(&rt.heap, string_value).unwrap(), "x");
@@ -924,7 +924,7 @@ fn new_object_and_builtins() {
     let int_result = rt.call_builtin("Строка", &[Value::int(42)]).unwrap();
     assert_eq!(text(&rt, int_result), "42");
     let bool_result = rt.call_builtin("строка", &[bool_value]).unwrap();
-    assert_eq!(text(&rt, bool_result), "Истина");
+    assert_eq!(text(&rt, bool_result), "Да");
     let null_result = rt.call_builtin("Строка", &[Value::null()]).unwrap();
     assert_eq!(text(&rt, null_result), "Null");
     let undefined_result = rt.call_builtin("Строка", &[Value::undefined()]).unwrap();
@@ -1036,16 +1036,11 @@ fn iterators_snapshot_done_and_close() {
         rt.iterator_next(Value::undefined()),
         Err(RuntimeError::TypeMismatch { .. })
     ));
+    // Structures and maps iterate as KeyValue pairs (v1.1 compatibility).
     let structure = rt.alloc_structure();
-    assert!(matches!(
-        rt.alloc_iterator(structure),
-        Err(RuntimeError::Unsupported(_))
-    ));
+    assert!(rt.alloc_iterator(structure).is_ok());
     let map = rt.alloc_map();
-    assert!(matches!(
-        rt.alloc_iterator(map),
-        Err(RuntimeError::Unsupported(_))
-    ));
+    assert!(rt.alloc_iterator(map).is_ok());
 }
 
 #[test]

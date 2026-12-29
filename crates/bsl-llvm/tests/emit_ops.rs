@@ -3,6 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
+use bsl_frontend::ModuleLoader;
 use bsl_ir::{
     lower_module, lower_program, AirBlock, AirCallTarget, AirConst, AirFunction, AirGlobal,
     AirInstr, AirModule, AirNewType, AirOp, AirTerminator,
@@ -13,7 +14,7 @@ use bsl_llvm::{
 };
 use bsl_semantics::{
     bind_graph, bind_module, ContextRegistry, ExportId, GlobalPropertyId, LinkedProgram,
-    ModuleExports, ModuleLoader, ParamInfo, TypeId,
+    ModuleExports, ParamInfo, TypeId,
 };
 use bsl_syntax::{parse_module, SourceId, SourceText, Span};
 

@@ -2,10 +2,12 @@
 resolver = "2"
 members = [
     "crates/bsl-abi",
+    "crates/bsl-stdlib",
     "crates/bsl-llvm",
     "crates/bsl-syntax",
     "crates/bsl-cli",
     "crates/bsl-semantics",
+    "crates/bsl-frontend",
     "crates/bsl-ir",
     "crates/bsl-runtime",
     "crates/bsl-vm",
@@ -13,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.3.0"
 edition = "2021"
 rust-version = "1.101"
 description = "Clean-room BSL (1C:Enterprise) script interpreter and LLVM AOT compiler in Rust"

@@ -6,16 +6,18 @@
 //! supports `Content-Length`, chunked transfer encoding and read-to-EOF
 //! bodies, and applies connect/read/write timeouts.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use crate::args::{bool_arg, bsl, is_missing};
 use crate::error::RuntimeError;
 use crate::filesystem;
 use crate::heap::{
     BinaryDataState, HeapObject, HttpConnectionState, HttpRequestState, HttpResponseState,
-    MemoryStreamInner, MemoryStreamState,
+    InternetProxyState, MemoryStreamInner, MemoryStreamState, ProxyEntryState,
 };
 use crate::ops;
 use crate::runtime::Runtime;
@@ -75,10 +77,6 @@ pub struct HttpResponseData {
     pub status: i64,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
-}
-
-fn bsl(message: impl Into<String>) -> RuntimeError {
-    RuntimeError::Bsl(message.into())
 }
 
 /// Returns whether a BSL string looks like an `http://` or `https://` URL.
@@ -912,13 +910,6 @@ fn string_value(runtime: &Runtime, value: Value, context: &str) -> Result<String
     ops::decode_string(&runtime.heap, value)
 }
 
-fn is_missing(value: Value) -> bool {
-    matches!(
-        value.tag(),
-        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
-    )
-}
-
 fn optional_string_arg(
     runtime: &Runtime,
     value: Option<&Value>,
@@ -986,7 +977,34 @@ pub(crate) fn new_connection_object(
     }
     let user = optional_string_arg(runtime, args.get(2), "пользователя")?;
     let password = optional_string_arg(runtime, args.get(3), "пароля")?;
-    let proxy = optional_string_arg(runtime, args.get(4), "прокси")?;
+    let proxy = match args.get(4).copied() {
+        None => None,
+        Some(value) if is_missing(value) => None,
+        Some(value) if value.tag() == ValueTag::Str => {
+            Some(string_value(runtime, value, "прокси")?)
+        }
+        Some(value) if value.tag() == ValueTag::Obj => {
+            let proxy_id = value.as_obj().ok_or(RuntimeError::InvalidHandle)?;
+            match runtime.heap.get(proxy_id)? {
+                HeapObject::InternetProxy(state) => state
+                    .entries
+                    .get(&parsed.scheme)
+                    .map(|entry| format!("{}:{}", entry.server, entry.port)),
+                _ => {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "ИнтернетПрокси или Строка",
+                        actual: ops::type_name(&runtime.heap, value),
+                    })
+                }
+            }
+        }
+        Some(value) => {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "ИнтернетПрокси или Строка",
+                actual: ops::type_name(&runtime.heap, value),
+            })
+        }
+    };
     let timeout_seconds = match args.get(5) {
         Some(value) => parse_timeout_value(runtime, *value)?,
         None => None,
@@ -1004,6 +1022,127 @@ pub(crate) fn new_connection_object(
     };
     let id = runtime.heap.alloc(HeapObject::HttpConnection(Box::new(state)));
     Ok(Value::obj(id))
+}
+
+pub(crate) fn new_proxy_object(
+    runtime: &mut Runtime,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    if args.len() > 1 {
+        return Err(bsl(
+            "Слишком много фактических параметров для конструктора ИнтернетПрокси".to_string(),
+        ));
+    }
+    let use_default = bool_arg(&runtime.heap, args.first().copied(), true)?;
+    let state = InternetProxyState {
+        use_default,
+        entries: HashMap::new(),
+    };
+    let id = runtime
+        .heap
+        .alloc(HeapObject::InternetProxy(Box::new(state)));
+    Ok(Value::obj(id))
+}
+
+fn proxy_state(runtime: &Runtime, id: ObjId) -> Result<InternetProxyState, RuntimeError> {
+    match runtime.heap.get(id)? {
+        HeapObject::InternetProxy(state) => Ok((**state).clone()),
+        _ => Err(bsl("Ожидался объект ИнтернетПрокси".to_string())),
+    }
+}
+
+pub(crate) fn proxy_member_get(
+    runtime: &mut Runtime,
+    id: ObjId,
+    name: &str,
+) -> Result<Option<Value>, RuntimeError> {
+    let state = proxy_state(runtime, id)?;
+    match ops::lower_name(name).as_str() {
+        "использоватьпроксипоумолчанию" | "usedefaultproxy" => {
+            Ok(Some(Value::bool(state.use_default)))
+        }
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn is_proxy_method(name: &str) -> bool {
+    matches!(
+        ops::lower_name(name).as_str(),
+        "установить"
+            | "set"
+            | "пользователь"
+            | "user"
+            | "пароль"
+            | "password"
+            | "сервер"
+            | "server"
+            | "порт"
+            | "port"
+    )
+}
+
+pub(crate) fn call_proxy_method(
+    runtime: &mut Runtime,
+    id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let args = runtime.deref_args(args)?;
+    let mut state = proxy_state(runtime, id)?;
+    match ops::lower_name(name).as_str() {
+        "установить" | "set" => {
+            expect_arg_count(name, &args, 3, 6)?;
+            let protocol = string_value(runtime, args[0], "протокола")?.to_lowercase();
+            let server = string_value(runtime, args[1], "сервера прокси")?;
+            let port = ops::index_to_i64(&runtime.heap, args[2]).map_err(|_| {
+                bsl(format!(
+                    "Неверный тип порта прокси: получено {}",
+                    ops::type_name(&runtime.heap, args[2])
+                ))
+            })?;
+            if !(1..=65535).contains(&port) {
+                return Err(bsl(format!("Некорректный порт прокси: {port}")));
+            }
+            let user = optional_string_arg(runtime, args.get(3), "пользователя прокси")?;
+            let password = optional_string_arg(runtime, args.get(4), "пароля прокси")?;
+            state.entries.insert(
+                protocol,
+                ProxyEntryState {
+                    server,
+                    port: port as u16,
+                    user,
+                    password,
+                },
+            );
+            match runtime.heap.get_mut(id)? {
+                HeapObject::InternetProxy(slot) => **slot = state,
+                _ => return Err(bsl("Ожидался объект ИнтернетПрокси".to_string())),
+            }
+            Ok(Value::undefined())
+        }
+        "пользователь" | "user" | "пароль" | "password" | "сервер" | "server" | "порт"
+        | "port" => {
+            expect_arg_count(name, &args, 1, 1)?;
+            let protocol = string_value(runtime, args[0], "протокола")?.to_lowercase();
+            let Some(entry) = state.entries.get(&protocol) else {
+                return Ok(Value::undefined());
+            };
+            let value = match ops::lower_name(name).as_str() {
+                "пользователь" | "user" => match &entry.user {
+                    Some(user) => runtime.alloc_string(user),
+                    None => Value::undefined(),
+                },
+                "пароль" | "password" => match &entry.password {
+                    Some(password) => runtime.alloc_string(password),
+                    None => Value::undefined(),
+                },
+                "сервер" | "server" => runtime.alloc_string(&entry.server),
+                _ => Value::int(i64::from(entry.port)),
+            };
+            Ok(value)
+        }
+        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
+    }
 }
 
 pub(crate) fn new_request_object(
@@ -1274,6 +1413,18 @@ fn request_object_state(runtime: &Runtime, value: Value) -> Result<HttpRequestSt
     })
 }
 
+fn standard_http_method(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "получить" | "get" => "GET",
+        "записать" | "put" => "PUT",
+        "отправитьдляобработки" | "post" => "POST",
+        "удалить" | "delete" => "DELETE",
+        "изменить" | "patch" => "PATCH",
+        "получитьзаголовки" | "head" => "HEAD",
+        _ => return None,
+    })
+}
+
 pub(crate) fn call_connection_method(
     runtime: &mut Runtime,
     id: ObjId,
@@ -1292,37 +1443,15 @@ pub(crate) fn call_connection_method(
         ));
     }
     let lower = crate::ops::lower_name(name);
-    let (method, request_data) = match lower.as_str() {
-        "получить" | "get" => {
-            expect_arg_count(name, &args, 1, 1)?;
-            ("GET".to_string(), request_object_state(runtime, args[0])?)
-        }
-        "записать" | "put" => {
-            expect_arg_count(name, &args, 1, 1)?;
-            ("PUT".to_string(), request_object_state(runtime, args[0])?)
-        }
-        "отправитьдляобработки" | "post" => {
-            expect_arg_count(name, &args, 1, 1)?;
-            ("POST".to_string(), request_object_state(runtime, args[0])?)
-        }
-        "удалить" | "delete" => {
-            expect_arg_count(name, &args, 1, 1)?;
-            ("DELETE".to_string(), request_object_state(runtime, args[0])?)
-        }
-        "изменить" | "patch" => {
-            expect_arg_count(name, &args, 1, 1)?;
-            ("PATCH".to_string(), request_object_state(runtime, args[0])?)
-        }
-        "получитьзаголовки" | "head" => {
-            expect_arg_count(name, &args, 1, 1)?;
-            ("HEAD".to_string(), request_object_state(runtime, args[0])?)
-        }
-        "вызватьhttpметод" | "callhttpmethod" => {
-            expect_arg_count(name, &args, 2, 2)?;
-            let method = string_value(runtime, args[0], "HTTP-метода")?;
-            (method.to_ascii_uppercase(), request_object_state(runtime, args[1])?)
-        }
-        _ => return Err(RuntimeError::UnknownMethod(name.to_string())),
+    let (method, request_data) = if let Some(method) = standard_http_method(lower.as_ref()) {
+        expect_arg_count(name, &args, 1, 1)?;
+        (method.to_string(), request_object_state(runtime, args[0])?)
+    } else if matches!(lower.as_str(), "вызватьhttpметод" | "callhttpmethod") {
+        expect_arg_count(name, &args, 2, 2)?;
+        let method = string_value(runtime, args[0], "HTTP-метода")?;
+        (method.to_ascii_uppercase(), request_object_state(runtime, args[1])?)
+    } else {
+        return Err(RuntimeError::UnknownMethod(name.to_string()));
     };
     let mut headers = request_data.headers.clone();
     if let Some(user) = state.user.as_deref() {
@@ -1345,8 +1474,11 @@ pub(crate) fn call_connection_method(
         }
     }
     let has_body = !matches!(method.as_str(), "GET" | "HEAD");
-    let body = if has_body {
-        request_data.body.as_deref()
+    let body: Option<Vec<u8>> = if has_body {
+        request_data
+            .body
+            .as_ref()
+            .map(|stream| stream.inner.borrow().data.clone())
     } else {
         None
     };
@@ -1356,8 +1488,14 @@ pub(crate) fn call_connection_method(
     let mut current_headers = headers;
     let mut current_body = body;
     let mut redirects = 0usize;
-    let data = loop {
-        let data = request(&url, &current_method, &current_headers, current_body, timeout)?;
+    let mut data = loop {
+        let data = request(
+            &url,
+            &current_method,
+            &current_headers,
+            current_body.as_deref(),
+            timeout,
+        )?;
         if !state.allow_redirects
             || !matches!(data.status, 301 | 302 | 303 | 307 | 308)
         {
@@ -1403,6 +1541,13 @@ pub(crate) fn call_connection_method(
         }
         url = next_url;
     };
+    if current_method != "HEAD"
+        && header_value(&data.headers, "content-encoding")
+            .map(|value| value.to_ascii_lowercase().contains("gzip"))
+            .unwrap_or(false)
+    {
+        data.body = crate::gzip::decompress_gzip(&data.body)?;
+    }
     Ok(response_object(runtime, data))
 }
 
@@ -1479,17 +1624,15 @@ fn request_body_binary(runtime: &mut Runtime, bytes: &[u8]) -> Value {
     Value::obj(id)
 }
 
-fn request_body_stream(runtime: &mut Runtime, bytes: &[u8]) -> Value {
-    let state = MemoryStreamState {
+fn body_memory_stream(bytes: Vec<u8>, writable: bool) -> MemoryStreamState {
+    MemoryStreamState {
         inner: std::rc::Rc::new(std::cell::RefCell::new(MemoryStreamInner {
-            data: bytes.to_vec(),
+            data: bytes,
             pos: 0,
             closed: false,
         })),
-        writable: true,
-    };
-    let id = runtime.heap.alloc(HeapObject::MemoryStream(state));
-    Value::obj(id)
+        writable,
+    }
 }
 
 pub(crate) fn call_request_method(
@@ -1507,20 +1650,21 @@ pub(crate) fn call_request_method(
             let text = string_value(runtime, args[0], "тела запроса")?;
             let encoding = crate::streams::optional_text_encoding(runtime, args.get(1).copied())?;
             let add_bom = crate::streams::parse_bom_flag(runtime, args.get(2).copied())?;
-            state.body = Some(
-                crate::streams::string_to_binary_bytes(&text, encoding, add_bom).into(),
-            );
+            state.body = Some(body_memory_stream(
+                crate::streams::string_to_binary_bytes(&text, encoding, add_bom),
+                true,
+            ));
             update_request(runtime, id, state)?;
             Ok(Value::undefined())
         }
         "установитьтелоиздвоичныхданных" | "setbodyfrombinarydata" => {
             expect_arg_count(name, &args, 1, 1)?;
             match args[0].as_obj().and_then(|obj| match runtime.heap.get(obj) {
-                Ok(HeapObject::BinaryData(data)) => Some(data.data.as_slice().into()),
+                Ok(HeapObject::BinaryData(data)) => Some(data.data.clone()),
                 _ => None,
             }) {
                 Some(data) => {
-                    state.body = Some(data);
+                    state.body = Some(body_memory_stream(data, true));
                     update_request(runtime, id, state)?;
                     Ok(Value::undefined())
                 }
@@ -1533,8 +1677,9 @@ pub(crate) fn call_request_method(
         "получитьтелокакстроку" | "getbodyasstring" => {
             expect_arg_count(name, &args, 0, 0)?;
             match &state.body {
-                Some(bytes) => {
-                    let text = crate::streams::binary_bytes_to_string(bytes, None);
+                Some(stream) => {
+                    let inner = stream.inner.borrow();
+                    let text = crate::streams::binary_bytes_to_string(&inner.data, None);
                     Ok(runtime.alloc_string(&text))
                 }
                 None => Ok(Value::undefined()),
@@ -1543,7 +1688,10 @@ pub(crate) fn call_request_method(
         "получитьтелокакдвоичныеданные" | "getbodyasbinarydata" => {
             expect_arg_count(name, &args, 0, 0)?;
             match &state.body {
-                Some(bytes) => Ok(request_body_binary(runtime, bytes)),
+                Some(stream) => {
+                    let data = stream.inner.borrow().data.clone();
+                    Ok(request_body_binary(runtime, &data))
+                }
                 None => Ok(Value::undefined()),
             }
         }
@@ -1553,15 +1701,17 @@ pub(crate) fn call_request_method(
         }
         "получитьтелокакпоток" | "getbodyasstream" => {
             expect_arg_count(name, &args, 0, 1)?;
-            let bytes = state
-                .body
-                .clone()
-                .unwrap_or_else(|| std::rc::Rc::from(&[][..]));
             if state.body.is_none() {
-                state.body = Some(std::rc::Rc::from(&[][..]));
-                update_request(runtime, id, state)?;
+                state.body = Some(body_memory_stream(Vec::new(), true));
+                update_request(runtime, id, state.clone())?;
             }
-            Ok(request_body_stream(runtime, &bytes))
+            let stream = state
+                .body
+                .as_ref()
+                .cloned()
+                .unwrap_or_else(|| body_memory_stream(Vec::new(), true));
+            let ordinal = runtime.heap.alloc(HeapObject::MemoryStream(stream));
+            Ok(Value::obj(ordinal))
         }
         "закрыть" | "close" => {
             expect_arg_count(name, &args, 0, 0)?;
@@ -1634,7 +1784,9 @@ pub(crate) fn call_response_method(
         }
         "получитьтелокакпоток" | "getbodyasstream" => {
             expect_arg_count(name, &args, 0, 1)?;
-            Ok(request_body_stream(runtime, &state.body))
+            let stream = body_memory_stream(state.body.to_vec(), false);
+            let ordinal = runtime.heap.alloc(HeapObject::MemoryStream(stream));
+            Ok(Value::obj(ordinal))
         }
         "получитьимяфайлатела" | "getbodyfilename" => {
             expect_arg_count(name, &args, 0, 0)?;

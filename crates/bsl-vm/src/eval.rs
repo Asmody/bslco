@@ -1,3 +1,11 @@
+//! VM-only AST interpreter for `Вычислить`/`Eval` and `Выполнить`/`Execute`.
+//!
+//! Static AOT builds reject these constructs at emission time. Arithmetic and
+//! comparisons delegate to `Runtime::unary`/`Runtime::binary` so evaluation
+//! semantics stay aligned with the bytecode VM; control flow, calls and
+//! lvalue assignment are handled by this interpreter. Parsed expressions and
+//! statements are cached per thread in bounded maps (`EVAL_CACHE_LIMIT`).
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -496,6 +504,11 @@ fn schedule_expr<'a>(
                 work.push(EvalTask::Expr(left));
             }
         },
+        Expr::ArrayLiteral { .. } | Expr::StructLiteral { .. } => {
+            return Err(vm.bsl_message_error(
+                "Литералы TypedBSL не поддерживаются в Вычислить".to_string(),
+            ));
+        }
     }
     Ok(())
 }

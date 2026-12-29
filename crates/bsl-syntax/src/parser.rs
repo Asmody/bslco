@@ -1,7 +1,7 @@
 use crate::ast::*;
 use crate::diagnostics::{Diagnostic, DiagnosticBag};
 use crate::lexer::lex;
-use crate::source::{SourceText, Span};
+use crate::source::{SourceText, Span, SyntaxDialect};
 use crate::token::{word_in, Token, TokenKind};
 
 const PREC_OR: u8 = 1;
@@ -167,7 +167,8 @@ impl<'a> Parser<'a> {
                 | TokenKind::Plus
                 | TokenKind::Minus
                 | TokenKind::Question
-        )
+        ) || (self.source.dialect() == SyntaxDialect::TypedBsl
+            && matches!(self.peek(), TokenKind::LBracket | TokenKind::LBrace))
     }
 
     fn parse_expr(&mut self) -> Expr {
@@ -316,6 +317,12 @@ impl<'a> Parser<'a> {
                 }
                 inner
             }
+            TokenKind::LBracket if self.source.dialect() == SyntaxDialect::TypedBsl => {
+                self.parse_array_literal()
+            }
+            TokenKind::LBrace if self.source.dialect() == SyntaxDialect::TypedBsl => {
+                self.parse_struct_literal()
+            }
             TokenKind::KwNew => self.parse_new(),
             TokenKind::Question => self.parse_ternary(),
             _ => {
@@ -332,6 +339,147 @@ impl<'a> Parser<'a> {
                 Expr::Undefined { span }
             }
         }
+    }
+
+    fn parse_array_literal(&mut self) -> Expr {
+        let start = self.bump().span; // '['
+        let mut items = Vec::new();
+        if self.match_kind(TokenKind::RBracket) {
+            let span = start.merge(self.last_span);
+            return Expr::ArrayLiteral { items, span };
+        }
+        loop {
+            let item_start = self.peek_span();
+            let spread = self.match_kind(TokenKind::Ellipsis);
+            let value = self.parse_expr();
+            let item_span = item_start.merge(value.span());
+            items.push(ArrayItem {
+                spread,
+                value,
+                span: item_span,
+            });
+            if self.match_kind(TokenKind::Comma) {
+                continue;
+            }
+            if !self.match_kind(TokenKind::RBracket) {
+                self.error(self.peek_span(), "parse.expected_rbracket", "Ожидалась ']'");
+            }
+            break;
+        }
+        let span = start.merge(self.last_span);
+        Expr::ArrayLiteral { items, span }
+    }
+
+    fn parse_struct_literal(&mut self) -> Expr {
+        let start = self.bump().span; // '{'
+        let mut fields = Vec::new();
+        if self.match_kind(TokenKind::RBrace) {
+            let span = start.merge(self.last_span);
+            return Expr::StructLiteral { fields, span };
+        }
+        loop {
+            let field_start = self.peek_span();
+            if self.match_kind(TokenKind::Ellipsis) {
+                let value = self.parse_expr();
+                let span = field_start.merge(value.span());
+                fields.push(StructField {
+                    key: StructKey {
+                        name: String::new(),
+                        span: field_start,
+                    },
+                    spread: true,
+                    value,
+                    span,
+                });
+            } else {
+                let key = match self.peek() {
+                    TokenKind::Ident => {
+                        let token = self.bump();
+                        let name = self.source_slice(token.span).to_string();
+                        StructKey {
+                            name,
+                            span: token.span,
+                        }
+                    }
+                    TokenKind::String => {
+                        let token = self.bump();
+                        let raw = self.source_slice(token.span);
+                        let name = decode_string_key(raw);
+                        StructKey {
+                            name,
+                            span: token.span,
+                        }
+                    }
+                    kind if kind.is_keyword() => {
+                        let token = self.bump();
+                        let text = self.source_slice(token.span).to_string();
+                        self.error(
+                            token.span,
+                            "parse.struct_key_reserved",
+                            format!("Ключ структуры '{text}' должен быть в кавычках"),
+                        );
+                        StructKey {
+                            name: text,
+                            span: token.span,
+                        }
+                    }
+                    _ => {
+                        let span = self.peek_span();
+                        let text = self.source_slice(span).to_string();
+                        self.error(
+                            span,
+                            "parse.struct_key_expected",
+                            format!("Ожидался ключ структуры, получено '{text}'"),
+                        );
+                        if !self.at(TokenKind::Eof) {
+                            self.bump();
+                        }
+                        StructKey {
+                            name: String::new(),
+                            span,
+                        }
+                    }
+                };
+                if !self.match_kind(TokenKind::Colon) {
+                    self.error(self.peek_span(), "parse.expected_colon", "Ожидалось ':'");
+                }
+                let value = self.parse_expr();
+                let span = field_start.merge(value.span());
+                fields.push(StructField {
+                    key,
+                    spread: false,
+                    value,
+                    span,
+                });
+            }
+            if self.match_kind(TokenKind::Comma) {
+                continue;
+            }
+            if !self.match_kind(TokenKind::RBrace) {
+                self.error(self.peek_span(), "parse.expected_rbrace", "Ожидалась '}'");
+            }
+            break;
+        }
+        if !fields.iter().any(|field| field.spread) {
+            let mut seen: Vec<String> = Vec::new();
+            for field in &fields {
+                let normalized = field.key.name.to_lowercase();
+                if seen.contains(&normalized) {
+                    self.error(
+                        field.key.span,
+                        "parse.duplicate_struct_key",
+                        format!(
+                            "Дублирующийся ключ '{}' в литерале структуры",
+                            field.key.name
+                        ),
+                    );
+                } else {
+                    seen.push(normalized);
+                }
+            }
+        }
+        let span = start.merge(self.last_span);
+        Expr::StructLiteral { fields, span }
     }
 
     fn parse_postfix(&mut self, mut expr: Expr) -> Expr {
@@ -525,6 +673,38 @@ fn infix_op(kind: TokenKind) -> Option<(BinaryOp, u8)> {
         Percent => (BinaryOp::Mod, PREC_MUL),
         _ => return None,
     })
+}
+
+fn decode_string_key(raw: &str) -> String {
+    let inner = raw
+        .strip_prefix('"')
+        .and_then(|text| text.strip_suffix('"'))
+        .unwrap_or(raw);
+    let mut out = String::new();
+    let mut chars = inner.chars().peekable();
+    let mut line_start = true;
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' if chars.peek() == Some(&'"') => {
+                chars.next();
+                out.push('"');
+            }
+            '\r' => {}
+            '\n' => {
+                out.push('\n');
+                line_start = true;
+            }
+            ' ' | '\t' if line_start => {}
+            '|' if line_start => {
+                line_start = false;
+            }
+            other => {
+                line_start = false;
+                out.push(other);
+            }
+        }
+    }
+    out
 }
 
 pub fn parse_expression(source: &SourceText) -> (Option<Expr>, Vec<Diagnostic>) {

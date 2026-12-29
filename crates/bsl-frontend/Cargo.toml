@@ -1,0 +1,17 @@
+[package]
+name = "bsl-frontend"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+bsl-ir = { path = "../bsl-ir" }
+bsl-semantics = { path = "../bsl-semantics" }
+bsl-syntax = { path = "../bsl-syntax" }

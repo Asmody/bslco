@@ -1,6 +1,8 @@
+mod args;
 pub mod aot;
 pub mod aot_test;
 pub mod builtins;
+pub mod binary_buffer;
 pub mod bitwise;
 pub mod collections;
 pub mod datetime;
@@ -10,9 +12,17 @@ pub mod error;
 pub mod error_info;
 pub mod filesystem;
 pub mod format;
+pub mod hashing;
 pub mod heap;
 pub mod http;
 pub mod json;
+pub mod gzip;
+pub mod events;
+pub mod drive_info;
+pub mod system_info;
+pub mod process;
+pub mod console;
+pub mod json_state;
 pub mod math;
 pub mod ops;
 pub mod regex;
@@ -26,6 +36,7 @@ pub mod text_document;
 pub mod tree;
 pub mod value;
 pub mod xml;
+pub mod xml_stream;
 
 pub use aot::{
     bsl_rt_internal_error, bsl_rt_output_capture, AotFrame, AotRuntime, ModuleState,

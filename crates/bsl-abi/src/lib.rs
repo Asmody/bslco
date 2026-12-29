@@ -286,20 +286,6 @@ pub struct NativeExport {
     pub function: NativeEntry,
 }
 
-/// Global builtins that remain unsupported by static AOT code.
-///
-/// Names are lowercase for case-insensitive lookup. `текущийсценарий` is not
-/// listed because it is implemented natively from script path metadata.
-pub const AOT_VM_ONLY_GLOBALS: &[&str] = &[
-    "eval",
-    "выполнить",
-    "вычислить",
-    "загрузитьсценарий",
-    "загрузитьсценарийизстроки",
-    "подключитьсценарий",
-    "рефлектор",
-];
-
 /// AOT unary-operation discriminator; discriminants match
 /// `bsl_syntax::UnaryOp` declaration order.
 #[repr(u32)]
@@ -1233,26 +1219,6 @@ mod tests {
         assert_eq!(offset_of!(NativeExport, reserved), 12);
         assert_eq!(offset_of!(NativeExport, function), 16);
         assert_eq!(size_of::<NativeEntry>(), size_of::<*const u8>());
-    }
-
-    #[test]
-    fn aot_vm_only_globals_policy_is_lowercase_unique_and_excludes_current_script() {
-        let expected = [
-            "eval",
-            "выполнить",
-            "вычислить",
-            "загрузитьсценарий",
-            "загрузитьсценарийизстроки",
-            "подключитьсценарий",
-            "рефлектор",
-        ];
-        assert_eq!(AOT_VM_ONLY_GLOBALS, expected);
-        assert!(!AOT_VM_ONLY_GLOBALS.contains(&"текущийсценарий"));
-        let mut seen = std::collections::BTreeSet::new();
-        for name in AOT_VM_ONLY_GLOBALS {
-            assert_eq!(*name, name.to_lowercase(), "not lowercase: {name}");
-            assert!(seen.insert(*name), "duplicate global {name}");
-        }
     }
 
     #[test]

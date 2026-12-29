@@ -1575,14 +1575,14 @@ fn date_type_coercion_and_parts() {
     let row = add_row(&mut rt, table);
     let source = s(&mut rt, "20170106010114");
     set_cell(&mut rt, row, "Д", source);
-    assert_eq!(cell_text(&mut rt, row, "Д"), "2017-01-06 01:01:14");
+    assert_eq!(cell_text(&mut rt, row, "Д"), "06.01.2017 1:01:14");
     let parsed = cell(&mut rt, row, "Д");
     assert_eq!(parsed.tag(), ValueTag::Date);
 
     for (mode, expected) in [
-        (Some(0), "2017-01-06 00:00:00"),
-        (Some(1), "2017-01-06 01:01:14"),
-        (Some(2), "0001-01-01 01:01:14"),
+        (Some(0), "06.01.2017 0:00:00"),
+        (Some(1), "06.01.2017 1:01:14"),
+        (Some(2), "01.01.0001 1:01:14"),
     ] {
         let desc = date_description(&mut rt, mode);
         let table = new_table(&mut rt);
@@ -1599,8 +1599,8 @@ fn date_type_coercion_and_parts() {
     // Shorter literal forms and the zero literal.
     let dt_desc = date_description(&mut rt, Some(1));
     for (input, expected) in [
-        ("20170106", "2017-01-06 00:00:00"),
-        ("201701060101", "2017-01-06 01:01:00"),
+        ("20170106", "06.01.2017 0:00:00"),
+        ("201701060101", "06.01.2017 1:01:00"),
     ] {
         let table = new_table(&mut rt);
         add_typed_column(&mut rt, table, "Д", dt_desc);

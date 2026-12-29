@@ -113,6 +113,21 @@ pub enum HirArgMode {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct HirArrayItem {
+    pub spread: bool,
+    pub value: HirExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirStructField {
+    pub key: String,
+    pub spread: bool,
+    pub value: HirExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum HirExpr {
     Number { raw: String, span: Span },
     String { raw: String, span: Span },
@@ -141,6 +156,16 @@ pub enum HirExpr {
     Ternary { condition: Box<HirExpr>, when_true: Box<HirExpr>, when_false: Box<HirExpr>, span: Span },
     Unary { op: UnaryOp, operand: Box<HirExpr>, span: Span },
     Binary { op: BinaryOp, left: Box<HirExpr>, right: Box<HirExpr>, span: Span },
+    ArrayLiteral {
+        array_type: TypeId,
+        items: Vec<HirArrayItem>,
+        span: Span,
+    },
+    StructLiteral {
+        struct_type: TypeId,
+        fields: Vec<HirStructField>,
+        span: Span,
+    },
 }
 
 impl HirExpr {
@@ -167,7 +192,9 @@ impl HirExpr {
             | HirExpr::New { span, .. }
             | HirExpr::Ternary { span, .. }
             | HirExpr::Unary { span, .. }
-            | HirExpr::Binary { span, .. } => *span,
+            | HirExpr::Binary { span, .. }
+            | HirExpr::ArrayLiteral { span, .. }
+            | HirExpr::StructLiteral { span, .. } => *span,
         }
     }
 }

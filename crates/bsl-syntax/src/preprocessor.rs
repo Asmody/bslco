@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::diagnostics::{Diagnostic, DiagnosticBag};
 use crate::parser::{split_first_word, strip_directive_comment};
-use crate::source::{SourceText, Span};
+use crate::source::{SourceText, Span, SyntaxDialect};
 use crate::token::{word_eq_ci, word_in};
 
 #[derive(Debug, Clone, Default)]
@@ -65,21 +65,28 @@ pub fn preprocess_with_defines(source: &SourceText, defines: &Defines) -> Prepro
     }
     let bytes = text.as_bytes();
     let mut out = bytes.to_vec();
+    let scan_bytes = if source.dialect() == SyntaxDialect::TypedBsl {
+        mask_block_comments(bytes)
+    } else {
+        bytes.to_vec()
+    };
+    let scan = String::from_utf8(scan_bytes.clone())
+        .expect("masking block comments with ASCII placeholders preserves UTF-8");
     let mut diagnostics = DiagnosticBag::default();
     let mut stack: Vec<CondFrame> = Vec::new();
     let mut line_start = 0usize;
 
     while line_start < text.len() {
-        let line_end = match text[line_start..].find('\n') {
+        let line_end = match scan[line_start..].find('\n') {
             Some(index) => line_start + index,
-            None => text.len(),
+            None => scan.len(),
         };
-        let content_end = if line_end > line_start && bytes[line_end - 1] == b'\r' {
+        let content_end = if line_end > line_start && scan_bytes[line_end - 1] == b'\r' {
             line_end - 1
         } else {
             line_end
         };
-        let line = &text[line_start..content_end];
+        let line = &scan[line_start..content_end];
         let indent = line.len() - line.trim_start_matches(|c: char| c == ' ' || c == '\t').len();
         let current_active = stack.last().map_or(true, |f| f.active);
 
@@ -201,6 +208,32 @@ pub fn preprocess_with_defines(source: &SourceText, defines: &Defines) -> Prepro
         text: String::from_utf8(out).expect("replacing bytes with spaces preserves UTF-8"),
         diagnostics: diagnostics.into_vec(),
     }
+}
+
+fn mask_block_comments(bytes: &[u8]) -> Vec<u8> {
+    let mut masked = bytes.to_vec();
+    let mut pos = 0usize;
+    while pos + 1 < bytes.len() {
+        if bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
+            let start = pos;
+            pos += 2;
+            while pos + 1 < bytes.len() {
+                if bytes[pos] == b'*' && bytes[pos + 1] == b'/' {
+                    pos += 2;
+                    break;
+                }
+                pos += 1;
+            }
+            for byte in &mut masked[start..pos] {
+                if *byte != b'\n' && *byte != b'\r' {
+                    *byte = b'x';
+                }
+            }
+        } else {
+            pos += 1;
+        }
+    }
+    masked
 }
 
 fn blank_line(out: &mut [u8], start: usize, end: usize) {

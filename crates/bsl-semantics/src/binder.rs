@@ -8,7 +8,7 @@ use crate::hir::*;
 use crate::link::{ExportInfo, ExportKind, ModuleExports};
 use crate::module_graph::ModuleId;
 use crate::registry::{
-    lower_name_cow, names_equal, ContextRegistry, GlobalFunctionId, GlobalPropertyId,
+    lower_name_cow, names_equal, ContextRegistry, GlobalFunctionId, GlobalPropertyId, TypeId,
 };
 use crate::symbols::{ParamInfo, SymbolId, SymbolKind, SymbolTable};
 
@@ -529,6 +529,53 @@ impl<'a> Binder<'a> {
                 right: Box::new(self.bind_expr(right, locals)),
                 span: *span,
             },
+            Expr::ArrayLiteral { items, span } => {
+                let array_type = self.literal_type_id("Массив", *span);
+                let items = items
+                    .iter()
+                    .map(|item| HirArrayItem {
+                        spread: item.spread,
+                        value: self.bind_expr(&item.value, locals),
+                        span: item.span,
+                    })
+                    .collect();
+                HirExpr::ArrayLiteral {
+                    array_type,
+                    items,
+                    span: *span,
+                }
+            }
+            Expr::StructLiteral { fields, span } => {
+                let struct_type = self.literal_type_id("Структура", *span);
+                let fields = fields
+                    .iter()
+                    .map(|field| HirStructField {
+                        key: field.key.name.clone(),
+                        spread: field.spread,
+                        value: self.bind_expr(&field.value, locals),
+                        span: field.span,
+                    })
+                    .collect();
+                HirExpr::StructLiteral {
+                    struct_type,
+                    fields,
+                    span: *span,
+                }
+            }
+        }
+    }
+
+    fn literal_type_id(&mut self, name: &str, span: Span) -> TypeId {
+        match self.registry.find_type(name) {
+            Some(info) => info.id,
+            None => {
+                self.diag(
+                    span,
+                    "sem.unknown_type",
+                    format!("Неизвестный тип '{name}' для литерала TypedBSL"),
+                );
+                TypeId(0)
+            }
         }
     }
 

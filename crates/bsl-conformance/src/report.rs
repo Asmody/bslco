@@ -6,11 +6,11 @@ use std::rc::Rc;
 use std::sync::Mutex;
 
 use bsl_runtime::test_host::{cleanup_temp_files, extract_test_names};
-use bsl_runtime::Runtime;
-use bsl_vm::{TraceFrame, Vm, VmError};
+use bsl_vm::{TraceFrame, VmError};
 
 use crate::compile::{compile_file, CompileError};
 use crate::harness::{AssertRootHost, UnitTestHost, UnitTestState};
+use crate::session::{new_runtime, new_vm, VmSessionConfig};
 
 /// A single assertion failure or uncaught BSL exception.
 ///
@@ -64,6 +64,7 @@ impl std::error::Error for RunError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScriptOutcome {
     Success,
+    Exit(i32),
     BslException {
         message: String,
         trace: Vec<TraceFrame>,
@@ -81,6 +82,12 @@ pub struct ScriptRun {
 /// Executes the module body of a script file without a test host and captures
 /// its output.
 pub fn run_script_file(path: &Path) -> Result<ScriptRun, RunError> {
+    run_script_file_with_args(path, &[])
+}
+
+/// Executes a standalone script with command-line arguments exposed as
+/// `АргументыКоманднойСтроки`.
+pub fn run_script_file_with_args(path: &Path, args: &[String]) -> Result<ScriptRun, RunError> {
     let _cwd_guard_lock = RUN_TEST_CWD_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -105,27 +112,36 @@ pub fn run_script_file(path: &Path) -> Result<ScriptRun, RunError> {
     }
 
     let program = compile_file(&canonical_path).map_err(RunError::Compile)?;
-    let mut runtime = Runtime::new();
-    runtime.install_standard_globals();
-    let mut vm = Vm::new(program, runtime);
-    vm.set_registry(crate::registry::standard_registry());
-    vm.set_search_paths(vec![crate::compile::stdlib_path()]);
-    vm.set_start_script_path(Some(canonical_path.clone()));
+    let runtime = new_runtime(&VmSessionConfig {
+        command_line_args: args,
+        ..VmSessionConfig::default()
+    });
+    let mut vm = new_vm(program, runtime, Some(canonical_path.clone()));
 
     let result = vm.run_module_body();
     let output = vm.runtime().output().to_string();
-    let outcome = match result {
-        Ok(_) => ScriptOutcome::Success,
-        Err(VmError::BslException { message, trace }) => {
-            ScriptOutcome::BslException { message, trace }
-        }
-        Err(error) => ScriptOutcome::Internal(error.to_string()),
+    let outcome = match vm.runtime().exit_code() {
+        Some(code) => ScriptOutcome::Exit(code),
+        None => match result {
+            Ok(_) => ScriptOutcome::Success,
+            Err(VmError::BslException { message, trace }) => {
+                ScriptOutcome::BslException { message, trace }
+            }
+            Err(error) => ScriptOutcome::Internal(error.to_string()),
+        },
     };
     Ok(ScriptRun { output, outcome })
 }
 
 pub fn run_test_file(path: &Path) -> Result<TestReport, RunError> {
-    run_test_file_inner(path, false)
+    run_test_file_inner(path, false, None)
+}
+
+/// Runs a test file with the process current directory set to `cwd` for the
+/// duration of the run. Useful for external suites whose fixture paths are
+/// relative to the suite root rather than the test file directory.
+pub fn run_test_file_from(path: &Path, cwd: &Path) -> Result<TestReport, RunError> {
+    run_test_file_inner(path, false, Some(cwd))
 }
 
 /// Runs a test file with GC stress enabled on every VM safepoint.
@@ -133,7 +149,11 @@ pub fn run_test_file(path: &Path) -> Result<TestReport, RunError> {
 /// Used by conformance tests to verify that host objects root the values they
 /// retain.
 pub fn run_test_file_with_gc_stress(path: &Path) -> Result<TestReport, RunError> {
-    run_test_file_inner(path, true)
+    run_test_file_inner(path, true, None)
+}
+
+pub fn run_test_file_with_gc_stress_from(path: &Path, cwd: &Path) -> Result<TestReport, RunError> {
+    run_test_file_inner(path, true, Some(cwd))
 }
 
 static RUN_TEST_CWD_LOCK: Mutex<()> = Mutex::new(());
@@ -150,7 +170,7 @@ impl Drop for CurrentDirRestore {
     }
 }
 
-fn run_test_file_inner(path: &Path, gc_stress: bool) -> Result<TestReport, RunError> {
+fn run_test_file_inner(path: &Path, gc_stress: bool, cwd: Option<&Path>) -> Result<TestReport, RunError> {
     let _cwd_guard_lock = RUN_TEST_CWD_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -164,11 +184,14 @@ fn run_test_file_inner(path: &Path, gc_stress: bool) -> Result<TestReport, RunEr
     let _cwd_restore = CurrentDirRestore {
         previous: previous_dir,
     };
-    if let Some(parent) = canonical_path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        std::env::set_current_dir(parent).map_err(|error| {
+    let working_dir = cwd.map(|dir| dir.to_path_buf()).or_else(|| {
+        canonical_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(|parent| parent.to_path_buf())
+    });
+    if let Some(parent) = working_dir {
+        std::env::set_current_dir(&parent).map_err(|error| {
             RunError::Vm(VmError::Internal(format!(
                 "Ошибка установки текущего каталога '{}': {error}",
                 parent.display()
@@ -183,11 +206,12 @@ fn run_test_file_inner(path: &Path, gc_stress: bool) -> Result<TestReport, RunEr
         .map(|runner| fs::canonicalize(&runner).unwrap_or(runner))
         .unwrap_or_else(|| canonical_path.clone());
 
-    let mut runtime = Runtime::new();
-    if gc_stress {
-        runtime.heap.set_gc_stress(true);
-    }
-    runtime.install_standard_globals();
+    let mut runtime = new_runtime(&VmSessionConfig {
+        gc_stress,
+        test_mode: true,
+        start_script_path_string: Some(start_script_path.to_string_lossy().into_owned()),
+        ..VmSessionConfig::default()
+    });
     let state = Rc::new(RefCell::new(UnitTestState::with_code_checker(Rc::new(
         check_code_error,
     ))));
@@ -196,10 +220,7 @@ fn run_test_file_inner(path: &Path, gc_stress: bool) -> Result<TestReport, RunEr
     }));
     let assert_value = runtime.add_host(Box::new(AssertRootHost::new(state.clone())));
     runtime.set_named_global("Ожидаем", assert_value);
-    let mut vm = Vm::new(program, runtime);
-    vm.set_registry(crate::registry::standard_registry());
-    vm.set_search_paths(vec![crate::compile::stdlib_path()]);
-    vm.set_start_script_path(Some(start_script_path));
+    let mut vm = new_vm(program, runtime, Some(start_script_path));
 
     let names_value = vm
         .call_export(&module_name, "ПолучитьСписокТестов", vec![host_value])
@@ -226,24 +247,68 @@ fn run_test_file_inner(path: &Path, gc_stress: bool) -> Result<TestReport, RunEr
     for name in &names {
         state.borrow_mut().current_test = Some(name.clone());
         let before = state.borrow().failures.len();
-        let call_result = vm.call_export(&module_name, name, Vec::new());
         let mut test_failed = false;
-        match call_result {
-            Ok(_) => {
-                test_failed |= take_new_failures(&state, before, name, &mut failures);
+        if vm.export_exists(&module_name, "ПередЗапускомТеста") {
+            match vm.call_export(&module_name, "ПередЗапускомТеста", Vec::new()) {
+                Ok(_) => {
+                    test_failed |= take_new_failures(&state, before, name, &mut failures);
+                }
+                Err(VmError::BslException { message, trace }) => {
+                    let _ = take_new_failures(&state, before, name, &mut failures);
+                    failures.push(TestFailure {
+                        test: name.clone(),
+                        message: format_trace(&message, &trace),
+                    });
+                    test_failed = true;
+                }
+                Err(other) => {
+                    cleanup_temp_files(&state);
+                    state.borrow_mut().current_test = None;
+                    return Err(RunError::Vm(other));
+                }
             }
-            Err(VmError::BslException { message, trace }) => {
-                let _ = take_new_failures(&state, before, name, &mut failures);
-                failures.push(TestFailure {
-                    test: name.clone(),
-                    message: format_trace(&message, &trace),
-                });
-                test_failed = true;
+        }
+        if !test_failed {
+            let before_call = state.borrow().failures.len();
+            let call_result = vm.call_export(&module_name, name, Vec::new());
+            match call_result {
+                Ok(_) => {
+                    test_failed |= take_new_failures(&state, before_call, name, &mut failures);
+                }
+                Err(VmError::BslException { message, trace }) => {
+                    let _ = take_new_failures(&state, before_call, name, &mut failures);
+                    failures.push(TestFailure {
+                        test: name.clone(),
+                        message: format_trace(&message, &trace),
+                    });
+                    test_failed = true;
+                }
+                Err(other) => {
+                    cleanup_temp_files(&state);
+                    state.borrow_mut().current_test = None;
+                    return Err(RunError::Vm(other));
+                }
             }
-            Err(other) => {
-                cleanup_temp_files(&state);
-                state.borrow_mut().current_test = None;
-                return Err(RunError::Vm(other));
+        }
+        if vm.export_exists(&module_name, "ПослеЗапускаТеста") {
+            let before_after = state.borrow().failures.len();
+            match vm.call_export(&module_name, "ПослеЗапускаТеста", Vec::new()) {
+                Ok(_) => {
+                    test_failed |= take_new_failures(&state, before_after, name, &mut failures);
+                }
+                Err(VmError::BslException { message, trace }) => {
+                    let _ = take_new_failures(&state, before_after, name, &mut failures);
+                    failures.push(TestFailure {
+                        test: name.clone(),
+                        message: format_trace(&message, &trace),
+                    });
+                    test_failed = true;
+                }
+                Err(other) => {
+                    cleanup_temp_files(&state);
+                    state.borrow_mut().current_test = None;
+                    return Err(RunError::Vm(other));
+                }
             }
         }
         cleanup_temp_files(&state);
@@ -319,11 +384,8 @@ fn check_code_error(code: &str, expected: &str) -> Result<(), String> {
             }
         }
         Ok(program) => {
-            let mut runtime = Runtime::new();
-            runtime.install_standard_globals();
-            let mut vm = Vm::new(program, runtime);
-            vm.set_registry(crate::registry::standard_registry());
-            vm.set_search_paths(vec![crate::compile::stdlib_path()]);
+            let runtime = new_runtime(&VmSessionConfig::default());
+            let mut vm = new_vm(program, runtime, None);
             match vm.run_module_body() {
                 Ok(_) => Err(format!(
                     "Ожидалась ошибка с текстом '{expected}', но исходный код выполнен без ошибок"

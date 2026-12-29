@@ -4,9 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use bsl_frontend::ModuleLoader;
 use bsl_ir::{encode_module, lower_program, optimize_module};
 use bsl_runtime::{value_to_string, Runtime, Value};
-use bsl_semantics::{bind_graph, ContextRegistry, ModuleLoader, ParamInfo};
+use bsl_semantics::{bind_graph, ContextRegistry, ParamInfo};
 use bsl_vm::{Vm, VmError, VmProgram};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
@@ -336,8 +337,7 @@ fn build_vm_internal(files: &[(&str, &str)], keep_dir: bool) -> (Vm, PathBuf) {
     }
     let mut runtime = Runtime::new();
     runtime.install_standard_globals();
-    let mut vm = Vm::new(program, runtime);
-    vm.set_registry(registry);
+    let vm = Vm::new(program, runtime, registry);
     if !keep_dir {
         let _ = fs::remove_dir_all(&dir);
     }

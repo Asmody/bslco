@@ -236,23 +236,20 @@ fn vm_start_script_path_defaults_to_compile_entry_and_is_overridable() {
 
     let mut runtime = Runtime::new();
     runtime.install_standard_globals();
-    let mut vm = Vm::new(program.clone(), runtime);
-    vm.set_registry(standard_registry());
+    let mut vm = Vm::new(program.clone(), runtime, standard_registry());
     vm.run_module_body().expect("run default start fixture");
     assert_eq!(vm.runtime().output(), "main.os\nmain.os\n");
 
     let mut runtime = Runtime::new();
     runtime.install_standard_globals();
-    let mut vm = Vm::new(program.clone(), runtime);
-    vm.set_registry(standard_registry());
+    let mut vm = Vm::new(program.clone(), runtime, standard_registry());
     vm.set_start_script_path(Some(PathBuf::from("override.os")));
     vm.run_module_body().expect("run overridden start fixture");
     assert_eq!(vm.runtime().output(), "override.os\nmain.os\n");
 
     let mut runtime = Runtime::new();
     runtime.install_standard_globals();
-    let mut vm = Vm::new(program, runtime);
-    vm.set_registry(standard_registry());
+    let mut vm = Vm::new(program, runtime, standard_registry());
     vm.set_start_script_path(None);
     vm.run_module_body().expect("run fallback start fixture");
     assert_eq!(vm.runtime().output(), "main.os\nmain.os\n");
@@ -280,8 +277,7 @@ fn reference_http_os_compiles_binds_and_dynamically_loads() {
     let program = compile_file(&main_path).expect("compile dynamic loader script");
     let mut runtime = Runtime::new();
     runtime.install_standard_globals();
-    let mut vm = Vm::new(program, runtime);
-    vm.set_registry(standard_registry());
+    let mut vm = Vm::new(program, runtime, standard_registry());
     vm.run_module_body()
         .unwrap_or_else(|error| panic!("dynamic http.os bind must succeed: {error}"));
     let _ = fs::remove_dir_all(&dir);
@@ -337,8 +333,7 @@ fn reference_http_os_select_host_uses_local_environment_host() {
     let program = compile_file(&main_path).expect("compile host probe script");
     let mut runtime = Runtime::new();
     runtime.install_standard_globals();
-    let mut vm = Vm::new(program, runtime);
-    vm.set_registry(standard_registry());
+    let mut vm = Vm::new(program, runtime, standard_registry());
     vm.run_module_body()
         .unwrap_or_else(|error| panic!("ВыбратьДоступныйХост must succeed: {error}"));
     let output = vm.runtime().output().to_string();

@@ -86,6 +86,34 @@ fn render_expr(expr: &HirExpr) -> String {
             };
             format!("({} {op} {})", render_expr(left), render_expr(right))
         }
+        HirExpr::ArrayLiteral { items, .. } => {
+            let parts: Vec<_> = items
+                .iter()
+                .map(|item| {
+                    let value = render_expr(&item.value);
+                    if item.spread {
+                        format!("...{value}")
+                    } else {
+                        value
+                    }
+                })
+                .collect();
+            format!("[{}]", parts.join(", "))
+        }
+        HirExpr::StructLiteral { fields, .. } => {
+            let parts: Vec<_> = fields
+                .iter()
+                .map(|field| {
+                    let value = render_expr(&field.value);
+                    if field.spread {
+                        format!("...{value}")
+                    } else {
+                        format!("{}: {value}", field.key)
+                    }
+                })
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
     }
 }
 

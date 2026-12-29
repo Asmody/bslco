@@ -224,7 +224,21 @@ pub(crate) fn canonical_type_name_ref(name: &str) -> std::borrow::Cow<'_, str> {
         "numberqualifiers" | "квалификаторычисла" => Some("КвалификаторыЧисла"),
         "stringqualifiers" | "квалификаторыстроки" => Some("КвалификаторыСтроки"),
         "datequalifiers" | "квалификаторыдаты" => Some("КвалификаторыДаты"),
+        "binaryqualifiers" | "квалификаторыдвоичныхданных" => {
+            Some("КвалификаторыДвоичныхДанных")
+        }
         "xmlwriter" | "записьxml" => Some("ЗаписьXML"),
+        "internetproxy" | "интернетпрокси" => Some("ИнтернетПрокси"),
+        "process" | "процесс" => Some("Процесс"),
+        "поток" | "stream" => Some("Поток"),
+        "консоль" | "console" => Some("Консоль"),
+        "driveinfo" | "информацияодиске" => Some("ИнформацияОДиске"),
+        "типплатформы" | "platformtype" => Some("ТипПлатформы"),
+        "специальнаяпапка" | "specialfolder" => Some("СпециальнаяПапка"),
+        "xmlreader" | "чтениеxml" => Some("ЧтениеXML"),
+        "action" | "действие" => Some("Действие"),
+        "генераторслучайныхчисел" | "randomnumbergenerator"
+        | "randomgenerator" => Some("ГенераторСлучайныхЧисел"),
         "textwriter" | "записьтекста" => Some("ЗаписьТекста"),
         "textreader" | "чтениетекста" => Some("ЧтениеТекста"),
         "textdocument" | "текстовыйдокумент" => Some("ТекстовыйДокумент"),
@@ -296,6 +310,11 @@ pub fn lower_name(name: &str) -> NormalizedName<'_> {
     if name.chars().all(|character| !character.is_uppercase()) {
         return NormalizedName::Borrowed(name);
     }
+    // Bounded per-thread cache of normalized name mappings (at most
+    // LOWER_CACHE_LIMIT entries, cleared on overflow). Purely an
+    // allocation-avoidance cache, not shared runtime state; each thread owns
+    // its instance.
+    const LOWER_CACHE_LIMIT: usize = 1024;
     thread_local! {
         static LOWER_CACHE: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<str>>> =
             std::cell::RefCell::new(std::collections::HashMap::new());
@@ -307,7 +326,7 @@ pub fn lower_name(name: &str) -> NormalizedName<'_> {
     let lower: std::rc::Rc<str> = std::rc::Rc::from(name.to_lowercase().as_str());
     LOWER_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if cache.len() >= 1024 {
+        if cache.len() >= LOWER_CACHE_LIMIT {
             cache.clear();
         }
         cache.insert(name.to_string(), lower.clone());
@@ -538,15 +557,28 @@ pub(crate) fn type_name_static(heap: &Heap, value: Value) -> Option<&'static str
                 Ok(HeapObject::Type { .. }) => Some("Тип"),
                 Ok(HeapObject::Script { .. }) => Some("Сценарий"),
                 Ok(HeapObject::Uuid { .. }) => Some("УникальныйИдентификатор"),
-                Ok(HeapObject::JsonReader { .. }) => Some("ЧтениеJSON"),
-                Ok(HeapObject::JsonWriter { .. }) => Some("ЗаписьJSON"),
+                Ok(HeapObject::JsonReader(_)) => Some("ЧтениеJSON"),
+                Ok(HeapObject::JsonWriter(_)) => Some("ЗаписьJSON"),
+                Ok(HeapObject::JsonWriteParams(_)) => Some("ПараметрыЗаписиJSON"),
                 Ok(HeapObject::ValueList(_)) => Some("СписокЗначений"),
                 Ok(HeapObject::ValueListItem(_)) => Some("ЭлементСпискаЗначений"),
                 Ok(HeapObject::TypeDescription(_)) => Some("ОписаниеТипов"),
                 Ok(HeapObject::NumberQualifiers(_)) => Some("КвалификаторыЧисла"),
                 Ok(HeapObject::StringQualifiers(_)) => Some("КвалификаторыСтроки"),
                 Ok(HeapObject::DateQualifiers(_)) => Some("КвалификаторыДаты"),
-                Ok(HeapObject::XmlWriter) => Some("ЗаписьXML"),
+                Ok(HeapObject::BinaryQualifiers(_)) => Some("КвалификаторыДвоичныхДанных"),
+                Ok(HeapObject::XmlWriter(_)) => Some("ЗаписьXML"),
+                Ok(HeapObject::XmlReader(_)) => Some("ЧтениеXML"),
+                Ok(HeapObject::XmlContext { .. }) => Some("КонтекстПространствИменXML"),
+                Ok(HeapObject::Process(_)) => Some("Процесс"),
+                Ok(HeapObject::ProcessStream(_)) => Some("Поток"),
+                Ok(HeapObject::Console) => Some("Консоль"),
+                Ok(HeapObject::ConsoleStream(_)) => Some("Поток"),
+                Ok(HeapObject::SystemInfo) => Some("СистемнаяИнформация"),
+                Ok(HeapObject::DriveInfo(_)) => Some("ИнформацияОДиске"),
+                Ok(HeapObject::InternetProxy(_)) => Some("ИнтернетПрокси"),
+                Ok(HeapObject::Action(_)) => Some("Действие"),
+                Ok(HeapObject::RandomGenerator(_)) => Some("ГенераторСлучайныхЧисел"),
                 Ok(HeapObject::ValueTable(_)) => Some("ТаблицаЗначений"),
                 Ok(HeapObject::TableColumns(_)) => Some("КолонкиТаблицыЗначений"),
                 Ok(HeapObject::TableColumn(_)) => Some("КолонкаТаблицыЗначений"),
@@ -563,8 +595,14 @@ pub(crate) fn type_name_static(heap: &Heap, value: Value) -> Option<&'static str
                 Ok(HeapObject::TextReader(_)) => Some("ЧтениеТекста"),
                 Ok(HeapObject::TextDocument(_)) => Some("ТекстовыйДокумент"),
                 Ok(HeapObject::File(_)) => Some("Файл"),
-                Ok(HeapObject::MemoryStream(_)) => Some("ПотокВПамяти"),
+                Ok(HeapObject::MemoryStream(_)) => Some("Поток"),
+                Ok(HeapObject::FileStream(_)) => Some("Поток"),
+                Ok(HeapObject::FileStreams) => Some("ФайловыеПотоки"),
+                Ok(HeapObject::DataReader(_)) => Some("ЧтениеДанных"),
+                Ok(HeapObject::KeyValue(_)) => Some("КлючИЗначение"),
+                Ok(HeapObject::HashingData(_)) => Some("ХешированиеДанных"),
                 Ok(HeapObject::BinaryData(_)) => Some("ДвоичныеДанные"),
+                Ok(HeapObject::BinaryBuffer(_)) => Some("БуферДвоичныхДанных"),
                 Ok(HeapObject::DataWriter(_)) => Some("ЗаписьДанных"),
                 Ok(HeapObject::RegexPattern(_)) => Some("РегулярноеВыражение"),
                 Ok(HeapObject::RegexMatchCollection(_)) => {
@@ -598,6 +636,19 @@ pub(crate) fn type_name_static(heap: &Heap, value: Value) -> Option<&'static str
     }
 }
 
+fn binary_data_hex_string(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::new();
+    for (index, &byte) in bytes.iter().enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0F) as usize] as char);
+    }
+    out
+}
+
 /// Converts a value to its string representation for `Строка` and error
 /// messages. Empty date and `Undefined` produce an empty string.
 pub fn value_to_string(heap: &Heap, value: Value) -> Result<String, RuntimeError> {
@@ -616,16 +667,20 @@ fn value_to_string_at(
         ValueTag::Undefined | ValueTag::Omitted => Ok(String::new()),
         ValueTag::Null => Ok("Null".to_string()),
         ValueTag::Bool => Ok(if value.as_bool().unwrap_or(false) {
-            "Истина".to_string()
+            "Да".to_string()
         } else {
-            "Ложь".to_string()
+            "Нет".to_string()
         }),
         ValueTag::Int => Ok(value.as_int().unwrap_or(0).to_string()),
         ValueTag::Decimal => Ok(decimal_from_value(heap, value)?.to_string()),
         ValueTag::Str => decode_string(heap, value),
         ValueTag::Date => {
             let ticks = value.as_date_ticks().ok_or(RuntimeError::InvalidHandle)?;
-            Ok(datetime::format_naive_display(ticks))
+            let parts = datetime::ticks_to_parts(ticks);
+            Ok(format!(
+                "{:02}.{:02}.{:04} {}:{:02}:{:02}",
+                parts.day, parts.month, parts.year, parts.hour, parts.minute, parts.second
+            ))
         }
         ValueTag::EmptyDate => Ok(String::new()),
         ValueTag::Obj => {
@@ -643,8 +698,9 @@ fn value_to_string_at(
                 HeapObject::Type { name } => Ok(canonical_type_name(name)),
                 HeapObject::Script { .. } => Ok("Сценарий".to_string()),
                 HeapObject::Uuid { bytes } => Ok(format_uuid(bytes)),
-                HeapObject::JsonReader { .. } => Ok("ЧтениеJSON".to_string()),
-                HeapObject::JsonWriter { .. } => Ok("ЗаписьJSON".to_string()),
+                HeapObject::JsonReader(_) => Ok("ЧтениеJSON".to_string()),
+                HeapObject::JsonWriter(_) => Ok("ЗаписьJSON".to_string()),
+                HeapObject::JsonWriteParams(_) => Ok("ПараметрыЗаписиJSON".to_string()),
                 HeapObject::ScriptInstance { type_name, .. } => Ok(type_name.clone()),
                 HeapObject::ValueList(state) => value_list_to_string(heap, state, depth),
                 HeapObject::ValueListItem(item) => {
@@ -654,7 +710,23 @@ fn value_to_string_at(
                 HeapObject::NumberQualifiers(_) => Ok("КвалификаторыЧисла".to_string()),
                 HeapObject::StringQualifiers(_) => Ok("КвалификаторыСтроки".to_string()),
                 HeapObject::DateQualifiers(_) => Ok("КвалификаторыДаты".to_string()),
-                HeapObject::XmlWriter => Ok("ЗаписьXML".to_string()),
+                HeapObject::BinaryQualifiers(_) => {
+                    Ok("КвалификаторыДвоичныхДанных".to_string())
+                }
+                HeapObject::XmlWriter(_) => Ok("ЗаписьXML".to_string()),
+                HeapObject::XmlReader(_) => Ok("ЧтениеXML".to_string()),
+                HeapObject::XmlContext { .. } => Ok("КонтекстПространствИменXML".to_string()),
+                HeapObject::Process(_) => Ok("Процесс".to_string()),
+                HeapObject::ProcessStream(_) => Ok("Поток".to_string()),
+                HeapObject::Console => Ok("Консоль".to_string()),
+                HeapObject::ConsoleStream(_) => Ok("Поток".to_string()),
+                HeapObject::SystemInfo => Ok("СистемнаяИнформация".to_string()),
+                HeapObject::DriveInfo(_) => Ok("ИнформацияОДиске".to_string()),
+                HeapObject::InternetProxy(_) => Ok("ИнтернетПрокси".to_string()),
+                HeapObject::Action(_) => Ok("Действие".to_string()),
+                HeapObject::RandomGenerator(_) => {
+                    Ok("ГенераторСлучайныхЧисел".to_string())
+                }
                 HeapObject::ValueTable(_) => Ok("ТаблицаЗначений".to_string()),
                 HeapObject::TableColumns(_) => Ok("КолонкиТаблицыЗначений".to_string()),
                 HeapObject::TableColumn(_) => Ok("КолонкаТаблицыЗначений".to_string()),
@@ -673,8 +745,14 @@ fn value_to_string_at(
                 HeapObject::TextReader(_) => Ok("ЧтениеТекста".to_string()),
                 HeapObject::TextDocument(_) => Ok("ТекстовыйДокумент".to_string()),
                 HeapObject::File(_) => Ok("Файл".to_string()),
-                HeapObject::MemoryStream(_) => Ok("ПотокВПамяти".to_string()),
-                HeapObject::BinaryData(_) => Ok("ДвоичныеДанные".to_string()),
+                HeapObject::MemoryStream(_) => Ok("Поток".to_string()),
+                HeapObject::FileStream(_) => Ok("Поток".to_string()),
+                HeapObject::FileStreams => Ok("ФайловыеПотоки".to_string()),
+                HeapObject::DataReader(_) => Ok("ЧтениеДанных".to_string()),
+                HeapObject::KeyValue(_) => Ok("КлючИЗначение".to_string()),
+                HeapObject::HashingData(_) => Ok("ХешированиеДанных".to_string()),
+                HeapObject::BinaryData(state) => Ok(binary_data_hex_string(&state.data)),
+                HeapObject::BinaryBuffer(_) => Ok("БуферДвоичныхДанных".to_string()),
                 HeapObject::DataWriter(_) => Ok("ЗаписьДанных".to_string()),
                 HeapObject::RegexPattern(_) => Ok("РегулярноеВыражение".to_string()),
                 HeapObject::RegexMatchCollection(_) => {
@@ -808,6 +886,52 @@ pub fn values_equal(heap: &Heap, a: Value, b: Value) -> Result<bool, RuntimeErro
                 (left_object, right_object)
             {
                 return Ok(left.data == right.data);
+            }
+            if let (
+                HeapObject::NumberQualifiers(left),
+                HeapObject::NumberQualifiers(right),
+            ) = (left_object, right_object)
+            {
+                return Ok(left == right);
+            }
+            if let (
+                HeapObject::StringQualifiers(left),
+                HeapObject::StringQualifiers(right),
+            ) = (left_object, right_object)
+            {
+                return Ok(left == right);
+            }
+            if let (HeapObject::DateQualifiers(left), HeapObject::DateQualifiers(right)) =
+                (left_object, right_object)
+            {
+                return Ok(left == right);
+            }
+            if let (
+                HeapObject::BinaryQualifiers(left),
+                HeapObject::BinaryQualifiers(right),
+            ) = (left_object, right_object)
+            {
+                return Ok(left == right);
+            }
+            if let (
+                HeapObject::TypeDescription(left),
+                HeapObject::TypeDescription(right),
+            ) = (left_object, right_object)
+            {
+                if left.types.len() != right.types.len() {
+                    return Ok(false);
+                }
+                for (left_type, right_type) in left.types.iter().zip(right.types.iter()) {
+                    if !names_equal_ci(left_type, right_type) {
+                        return Ok(false);
+                    }
+                }
+                return Ok(
+                    values_equal(heap, left.number_qualifiers, right.number_qualifiers)?
+                        && values_equal(heap, left.string_qualifiers, right.string_qualifiers)?
+                        && values_equal(heap, left.date_qualifiers, right.date_qualifiers)?
+                        && values_equal(heap, left.binary_qualifiers, right.binary_qualifiers)?
+                );
             }
             if let (
                 HeapObject::EnumValue {

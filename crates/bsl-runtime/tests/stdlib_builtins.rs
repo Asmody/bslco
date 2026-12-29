@@ -417,7 +417,7 @@ fn str_join_converts_elements_and_skips_undefined() {
     ]);
     let separator = s(&mut rt, "|");
     let result = call(&mut rt, "СтрСоединить", &[array, separator]).expect("join");
-    assert_eq!(text(&rt, result), "1|Истина|||x");
+    assert_eq!(text(&rt, result), "1|Да|||x");
 
     let empty = rt.alloc_array(Vec::new());
     let result = call(&mut rt, "СтрСоединить", &[empty]).expect("empty array");

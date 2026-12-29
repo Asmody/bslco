@@ -102,7 +102,7 @@ fn write_script(dir: &Path, name: &str, content: &str) -> PathBuf {
 fn stdlib_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
-        .join("bsl-conformance")
+        .join("bsl-frontend")
         .join("stdlib")
 }
 
@@ -120,8 +120,7 @@ fn run_vm(main_path: &Path, gc_stress: bool) -> VmOutcome {
         runtime.heap.set_gc_stress(true);
     }
     runtime.install_standard_globals();
-    let mut vm = Vm::new(program, runtime);
-    vm.set_registry(standard_registry());
+    let mut vm = Vm::new(program, runtime, standard_registry());
     vm.set_search_paths(vec![stdlib_dir()]);
     let result = vm.run_module_body();
     let stdout = vm.runtime().output().to_string();
@@ -448,7 +447,7 @@ fn e2e_arithmetic_int_decimal_string_logic() {
         name: "arithmetic",
         files: &[("main.os", source)],
         main: "main.os",
-        expected_stdout: "14\n2.5\nабвг\nИстина\nИстина\nИстина\n-3\nИстина\n",
+        expected_stdout: "14\n2.5\nабвг\nДа\nДа\nДа\n-3\nДа\n",
         expected_exit: 0,
         expected_error: None,
     });
@@ -548,7 +547,7 @@ fn e2e_arrays_structures_iterators_format_strings() {
         name: "strings",
         files: &[("main.os", source)],
         main: "main.os",
-        expected_stdout: "15\nбета\nгамма\n6\nпробелы\nИстина\nabc\nef\nbcd\nв-б-в\n3\n123.00\n12,345.678\nшаблон А и 42\nа|б|в\nа;б;в;\n",
+        expected_stdout: "15\nбета\nгамма\n6\nпробелы\nДа\nabc\nef\nbcd\nв-б-в\n3\n123.00\n12,345.678\nшаблон А и 42\nа|б|в\nа;б;в;\n",
         expected_exit: 0,
         expected_error: None,
     });
@@ -925,8 +924,7 @@ fn e2e_arity_error_caught_by_caller() {
             runtime.heap.set_gc_stress(true);
         }
         runtime.install_standard_globals();
-        let mut vm = Vm::new(program, runtime);
-        vm.set_registry(standard_registry());
+        let mut vm = Vm::new(program, runtime, standard_registry());
         let result = vm.run_module_body();
         let stdout = vm.runtime().output().to_string();
         match result {
@@ -1762,6 +1760,33 @@ fn e2e_one_c_regex_global_api_matches_vm() {
         files: &[("main.os", source)],
         main: "main.os",
         expected_stdout: "start=5\nlen=3\nvalue=123\ngroups=2\ng1=123\nlast=5\nreplace=1a 2b\n",
+        expected_exit: 0,
+        expected_error: None,
+    });
+}
+
+#[test]
+fn e2e_tbsl_literals_and_spreads() {
+    let source = r#"
+Перем A, B, S, T;
+A = [1, 2];
+B = [...A, 3];
+S = {Имя: "Иван", Возраст: 30};
+T = {...S, Возраст: 31};
+Сообщить(B.Количество());
+Сообщить(B[2]);
+Сообщить(T.Имя);
+Сообщить(T.Возраст);
+"#;
+    run_differential(DifferentialCase {
+        name: "tbsl_literals",
+        files: &[("main.tbsl", source)],
+        main: "main.tbsl",
+        expected_stdout: "3
+3
+Иван
+31
+",
         expected_exit: 0,
         expected_error: None,
     });

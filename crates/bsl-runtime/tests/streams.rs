@@ -84,13 +84,13 @@ fn memory_stream_binary_data_and_data_writer_handle_raw_bytes_and_positions() {
     let payload: &[u8] = &[0xEF, 0xBB, 0xBF, b'A', b'B', 0x00, 0xFF];
     let (data, dir) = binary_data(&mut rt, payload);
     assert_eq!(type_name(&rt.heap, data), "ДвоичныеДанные");
-    assert_eq!(text_of(&rt, data), "ДвоичныеДанные");
+    assert_eq!(text_of(&rt, data), "EF BB BF 41 42 00 FF");
 
     let stream = rt
         .new_object("ПотокВПамяти", &[])
         .expect("Новый ПотокВПамяти");
-    assert_eq!(type_name(&rt.heap, stream), "ПотокВПамяти");
-    assert_eq!(text_of(&rt, stream), "ПотокВПамяти");
+    assert_eq!(type_name(&rt.heap, stream), "Поток");
+    assert_eq!(text_of(&rt, stream), "Поток");
     assert_eq!(
         rt.call_method(stream, "Размер", &[]).unwrap().as_int(),
         Some(0)
@@ -176,7 +176,7 @@ fn memory_stream_binary_data_and_data_writer_handle_raw_bytes_and_positions() {
     let view = rt
         .call_method(stream, "ПолучитьПотокТолькоДляЧтения", &[])
         .unwrap();
-    assert_eq!(type_name(&rt.heap, view), "ПотокВПамяти");
+    assert_eq!(type_name(&rt.heap, view), "Поток");
     rt.call_method(stream, "Закрыть", &[]).unwrap();
     let _ = fs::remove_dir_all(&dir);
 }
@@ -200,7 +200,7 @@ fn memory_stream_read_only_view_shares_position_closed_state_and_errors() {
     let view = rt
         .call_method(stream, "ПолучитьПотокТолькоДляЧтения", &[])
         .expect("view");
-    assert_eq!(type_name(&rt.heap, view), "ПотокВПамяти");
+    assert_eq!(type_name(&rt.heap, view), "Поток");
     assert_ne!(stream.as_obj(), view.as_obj(), "view is a distinct object");
 
     let position = rt.global_property("ПозицияВПотоке").unwrap();
@@ -374,9 +374,16 @@ fn stream_constructors_and_methods_validate_arguments() {
     let number = Value::int(1);
     let text = s(&mut rt, "text");
 
+    let capacity_stream = rt.new_object("ПотокВПамяти", &[number]).unwrap();
     assert_eq!(
-        err_text(rt.new_object("ПотокВПамяти", &[number])),
-        "Ожидался тип 0 аргументов, получен 1"
+        rt.call_method(capacity_stream, "Размер", &[])
+            .unwrap()
+            .as_int(),
+        Some(0)
+    );
+    assert_eq!(
+        err_text(rt.new_object("ПотокВПамяти", &[Value::bool(true)])),
+        "Ожидался тип БуферДвоичныхДанных, получен Булево"
     );
     assert_eq!(
         err_text(rt.new_object("ДвоичныеДанные", &[])),
@@ -459,13 +466,11 @@ fn stream_constructors_and_methods_validate_arguments() {
         "Ожидался тип 1 аргумент, получен 2"
     );
 
-    assert_eq!(
-        err_text(rt.call_method(stream, "Перейти", &[Value::int(0)])),
-        "Недостаточно аргументов: Перейти"
-    );
+    rt.call_method(stream, "Перейти", &[Value::int(0)])
+        .expect("one-argument Перейти defaults to stream start");
     assert_eq!(
         err_text(rt.call_method(stream, "Перейти", &[Value::int(0), beginning, number])),
-        "Ожидался тип 2 аргумента, получен 3"
+        "Ожидался тип от 1 до 2 аргументов, получен 3"
     );
     assert_eq!(
         err_text(rt.call_method(stream, "Размер", &[number])),

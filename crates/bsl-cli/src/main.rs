@@ -100,12 +100,17 @@ fn run_test(paths: &[String]) -> ExitCode {
 
 enum ParsedRun {
     Help,
-    Script(PathBuf),
+    Script(PathBuf, Vec<String>),
 }
 
 fn parse_run_args(args: &[String]) -> Result<ParsedRun, ExitCode> {
     let mut script: Option<PathBuf> = None;
+    let mut script_args = Vec::new();
     for arg in args {
+        if script.is_some() {
+            script_args.push(arg.clone());
+            continue;
+        }
         match arg.as_str() {
             "-h" | "--help" => {
                 println!("{RUN_USAGE}");
@@ -117,16 +122,12 @@ fn parse_run_args(args: &[String]) -> Result<ParsedRun, ExitCode> {
                 return Err(ExitCode::from(2));
             }
             _ => {
-                if script.replace(PathBuf::from(arg)).is_some() {
-                    eprintln!("error: expected one input script");
-                    eprintln!("{RUN_USAGE}");
-                    return Err(ExitCode::from(2));
-                }
+                script = Some(PathBuf::from(arg));
             }
         }
     }
     match script {
-        Some(script) => Ok(ParsedRun::Script(script)),
+        Some(script) => Ok(ParsedRun::Script(script, script_args)),
         None => {
             eprintln!("{RUN_USAGE}");
             Err(ExitCode::from(2))
@@ -135,12 +136,15 @@ fn parse_run_args(args: &[String]) -> Result<ParsedRun, ExitCode> {
 }
 
 fn run_script(args: &[String]) -> ExitCode {
-    let script = match parse_run_args(args) {
-        Ok(ParsedRun::Help) => return ExitCode::SUCCESS,
-        Ok(ParsedRun::Script(script)) => script,
-        Err(code) => return code,
-    };
-    let run = match bsl_conformance::run_script_file(&script) {
+    match parse_run_args(args) {
+        Ok(ParsedRun::Help) => ExitCode::SUCCESS,
+        Ok(ParsedRun::Script(script, script_args)) => run_script_with_args(script, script_args),
+        Err(code) => code,
+    }
+}
+
+fn run_script_with_args(script: PathBuf, script_args: Vec<String>) -> ExitCode {
+    let run = match bsl_conformance::run_script_file_with_args(&script, &script_args) {
         Ok(run) => run,
         Err(error) => {
             eprintln!("error: {error}");
@@ -157,6 +161,7 @@ fn run_script(args: &[String]) -> ExitCode {
     }
     match run.outcome {
         bsl_conformance::ScriptOutcome::Success => ExitCode::SUCCESS,
+        bsl_conformance::ScriptOutcome::Exit(code) => ExitCode::from(code as u8),
         bsl_conformance::ScriptOutcome::BslException { message, trace } => {
             eprint!("error: {message}");
             for frame in &trace {
@@ -195,7 +200,7 @@ fn collect_test_files(path: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
 fn is_os_file(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .map(|ext| ext.eq_ignore_ascii_case("os"))
+        .map(|ext| ext.eq_ignore_ascii_case("os") || ext.eq_ignore_ascii_case("tbsl"))
         .unwrap_or(false)
 }
 

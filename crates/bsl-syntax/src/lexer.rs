@@ -1,5 +1,5 @@
 use crate::diagnostics::DiagnosticBag;
-use crate::source::{SourceId, SourceText, Span};
+use crate::source::{SourceId, SourceText, Span, SyntaxDialect};
 use crate::token::{Token, TokenKind};
 
 #[derive(Debug, Clone)]
@@ -9,13 +9,22 @@ pub struct LexOutput {
 }
 
 pub fn lex(source: &SourceText) -> LexOutput {
-    lex_text(source.id, &source.text)
+    lex_text_with_dialect(source.id, &source.text, source.dialect())
 }
 
 pub fn lex_text(source_id: SourceId, text: &str) -> LexOutput {
+    lex_text_with_dialect(source_id, text, SyntaxDialect::Bsl)
+}
+
+pub(crate) fn lex_text_with_dialect(
+    source_id: SourceId,
+    text: &str,
+    dialect: SyntaxDialect,
+) -> LexOutput {
     let mut lexer = Lexer {
         source_id,
         text,
+        dialect,
         pos: 0,
         at_line_start: true,
         tokens: Vec::new(),
@@ -31,6 +40,7 @@ pub fn lex_text(source_id: SourceId, text: &str) -> LexOutput {
 struct Lexer<'a> {
     source_id: SourceId,
     text: &'a str,
+    dialect: SyntaxDialect,
     pos: usize,
     at_line_start: bool,
     tokens: Vec<Token>,
@@ -59,6 +69,11 @@ impl<'a> Lexer<'a> {
                 b'/' if self.text.as_bytes().get(self.pos + 1) == Some(&b'/') => {
                     self.skip_line_comment()
                 }
+                b'/' if self.dialect == SyntaxDialect::TypedBsl
+                    && self.text.as_bytes().get(self.pos + 1) == Some(&b'*') =>
+                {
+                    self.scan_block_comment();
+                }
                 _ => self.scan_token(),
             }
         }
@@ -73,6 +88,34 @@ impl<'a> Lexer<'a> {
         while self.pos < self.text.len() && self.text.as_bytes()[self.pos] != b'\n' {
             self.pos += 1;
         }
+    }
+
+    fn scan_block_comment(&mut self) {
+        let start = self.pos;
+        self.pos += 2;
+        let bytes = self.text.as_bytes();
+        let mut saw_newline = false;
+        while self.pos + 1 < bytes.len() {
+            if bytes[self.pos] == b'*' && bytes[self.pos + 1] == b'/' {
+                self.pos += 2;
+                if saw_newline {
+                    let line_start = self.text[..start].rfind('\n').map_or(0, |i| i + 1);
+                    let before_comment = self.text[line_start..start].trim();
+                    self.at_line_start = before_comment.is_empty();
+                }
+                return;
+            }
+            if bytes[self.pos] == b'\n' {
+                saw_newline = true;
+            }
+            self.pos += 1;
+        }
+        self.pos = self.text.len();
+        self.diagnostics.error(
+            Span::new(self.source_id, start, self.pos),
+            "lex.unterminated_comment",
+            "Незавершённый блочный комментарий",
+        );
     }
 
     fn scan_directive(&mut self, start: usize) {
@@ -117,14 +160,38 @@ impl<'a> Lexer<'a> {
             b'+' => self.single(TokenKind::Plus, start),
             b'-' => self.single(TokenKind::Minus, start),
             b'*' => self.single(TokenKind::Star, start),
-            b'/' => self.single(TokenKind::Slash, start),
+            b'/' => {
+                if self.dialect == SyntaxDialect::Bsl && bytes.get(self.pos + 1) == Some(&b'*') {
+                    self.diagnostics.error(
+                        Span::new(self.source_id, start, start + 2),
+                        "lex.unexpected_char",
+                        "Неожиданный символ '/*'",
+                    );
+                }
+                self.single(TokenKind::Slash, start);
+            }
             b'%' => self.single(TokenKind::Percent, start),
             b'=' => self.single(TokenKind::Eq, start),
             b'(' => self.single(TokenKind::LParen, start),
             b')' => self.single(TokenKind::RParen, start),
             b'[' => self.single(TokenKind::LBracket, start),
             b']' => self.single(TokenKind::RBracket, start),
-            b'.' => self.single(TokenKind::Dot, start),
+            b'{' if self.dialect == SyntaxDialect::TypedBsl => {
+                self.single(TokenKind::LBrace, start)
+            }
+            b'}' if self.dialect == SyntaxDialect::TypedBsl => {
+                self.single(TokenKind::RBrace, start)
+            }
+            b'.' => {
+                if self.dialect == SyntaxDialect::TypedBsl
+                    && bytes.get(self.pos..self.pos + 3) == Some(b"...".as_slice())
+                {
+                    self.pos += 3;
+                    self.push_token(TokenKind::Ellipsis, start);
+                } else {
+                    self.single(TokenKind::Dot, start);
+                }
+            }
             b',' => self.single(TokenKind::Comma, start),
             b';' => self.single(TokenKind::Semicolon, start),
             b':' => self.single(TokenKind::Colon, start),

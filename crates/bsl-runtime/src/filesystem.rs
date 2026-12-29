@@ -4,9 +4,12 @@ use std::path::{Component, Path};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
+use crate::args::single_builtin_arg;
 use crate::error::RuntimeError;
-use crate::heap::{Heap, TextEncoding};
-use crate::value::ObjId;
+use crate::heap::{FileState, Heap, HeapObject, TextEncoding};
+use crate::ops;
+use crate::runtime::Runtime;
+use crate::value::{ObjId, Value, ValueTag};
 
 /// Truncates a path string at the first NUL character, preserving its prefix.
 pub(crate) fn sanitize_path(raw: &str) -> String {
@@ -366,7 +369,7 @@ const CP1251_HIGH: [char; 64] = [
     '\u{00A0}', '\u{040E}', '\u{045E}', '\u{0408}', '\u{00A4}', '\u{0490}', '\u{00A6}', '\u{00A7}',
     '\u{0401}', '\u{00A9}', '\u{0404}', '\u{00AB}', '\u{00AC}', '\u{00AD}', '\u{00AE}', '\u{0407}',
     '\u{00B0}', '\u{00B1}', '\u{0406}', '\u{0456}', '\u{0491}', '\u{00B5}', '\u{00B6}', '\u{00B7}',
-    '\u{0451}', '\u{2116}', '\u{0454}', '\u{00BB}', '\u{0458}', '\u{0405}', '\u{0455}', '\u{00BF}',
+    '\u{0451}', '\u{2116}', '\u{0454}', '\u{00BB}', '\u{0458}', '\u{0405}', '\u{0455}', '\u{0457}',
 ];
 
 fn cp1251_char(byte: u8) -> char {
@@ -423,6 +426,201 @@ fn encode_cp1251(text: &str) -> Vec<u8> {
     bytes
 }
 
+const CP866_BOX_B0: [char; 32] = [
+    '\u{2591}', '\u{2592}', '\u{2593}', '\u{2502}', '\u{2524}', '\u{2561}', '\u{2562}', '\u{2556}',
+    '\u{2555}', '\u{2563}', '\u{2551}', '\u{2557}', '\u{255D}', '\u{255C}', '\u{255B}', '\u{2510}',
+    '\u{2514}', '\u{2534}', '\u{252C}', '\u{251C}', '\u{2500}', '\u{253C}', '\u{255E}', '\u{255F}',
+    '\u{255A}', '\u{2554}', '\u{2569}', '\u{2566}', '\u{2560}', '\u{2550}', '\u{256C}', '\u{2567}',
+];
+const CP866_BOX_D0: [char; 16] = [
+    '\u{2568}', '\u{2564}', '\u{2565}', '\u{2559}', '\u{2558}', '\u{2552}', '\u{2553}', '\u{256B}',
+    '\u{256A}', '\u{2518}', '\u{250C}', '\u{2588}', '\u{2584}', '\u{258C}', '\u{2590}', '\u{2580}',
+];
+const CP866_SPECIAL_F0: [char; 16] = [
+    '\u{0401}', '\u{0451}', '\u{0404}', '\u{0454}', '\u{0407}', '\u{0457}', '\u{040E}', '\u{045E}',
+    '\u{00B0}', '\u{2219}', '\u{00B7}', '\u{221A}', '\u{2116}', '\u{00A4}', '\u{25A0}', '\u{00A0}',
+];
+
+fn cp866_char(byte: u8) -> char {
+    match byte {
+        0x00..=0x7F => byte as char,
+        0x80..=0x9F => char::from_u32(0x0410 + (byte as u32 - 0x80)).unwrap(),
+        0xA0..=0xAF => char::from_u32(0x0430 + (byte as u32 - 0xA0)).unwrap(),
+        0xB0..=0xCF => CP866_BOX_B0[(byte - 0xB0) as usize],
+        0xD0..=0xDF => CP866_BOX_D0[(byte - 0xD0) as usize],
+        0xE0..=0xEF => char::from_u32(0x0440 + (byte as u32 - 0xE0)).unwrap(),
+        0xF0..=0xFF => CP866_SPECIAL_F0[(byte - 0xF0) as usize],
+    }
+}
+
+fn cp866_byte(character: char) -> u8 {
+    let code = character as u32;
+    if code < 0x80 {
+        return code as u8;
+    }
+    if (0x0410..=0x041F).contains(&code) {
+        return (0x80 + code - 0x0410) as u8;
+    }
+    if (0x0420..=0x042F).contains(&code) {
+        return (0x90 + code - 0x0420) as u8;
+    }
+    if (0x0430..=0x043F).contains(&code) {
+        return (0xA0 + code - 0x0430) as u8;
+    }
+    if (0x0440..=0x044F).contains(&code) {
+        return (0xE0 + code - 0x0440) as u8;
+    }
+    if let Some(index) = CP866_BOX_B0.iter().position(|&c| c == character) {
+        return 0xB0 + index as u8;
+    }
+    if let Some(index) = CP866_BOX_D0.iter().position(|&c| c == character) {
+        return 0xD0 + index as u8;
+    }
+    if let Some(index) = CP866_SPECIAL_F0.iter().position(|&c| c == character) {
+        return 0xF0 + index as u8;
+    }
+    b'?'
+}
+
+fn decode_cp866(bytes: &[u8]) -> String {
+    bytes.iter().map(|&byte| cp866_char(byte)).collect()
+}
+
+fn decode_cp866_units(bytes: &[u8]) -> Vec<u16> {
+    let mut units = Vec::with_capacity(bytes.len());
+    for &byte in bytes {
+        if byte < 0x80 {
+            units.push(u16::from(byte));
+        } else {
+            let mut buffer = [0u16; 2];
+            units.extend_from_slice(cp866_char(byte).encode_utf16(&mut buffer));
+        }
+    }
+    units
+}
+
+fn encode_cp866(text: &str) -> Vec<u8> {
+    text.chars().map(cp866_byte).collect()
+}
+
+fn decode_utf16_bytes(bytes: &[u8], big_endian: bool) -> String {
+    let mut units = Vec::with_capacity(bytes.len() / 2);
+    for chunk in bytes.chunks_exact(2) {
+        units.push(if big_endian {
+            u16::from_be_bytes([chunk[0], chunk[1]])
+        } else {
+            u16::from_le_bytes([chunk[0], chunk[1]])
+        });
+    }
+    String::from_utf16_lossy(&units)
+}
+
+fn decode_utf32_le(bytes: &[u8]) -> String {
+    let mut text = String::new();
+    for chunk in bytes.chunks_exact(4) {
+        let code = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        if let Some(character) = char::from_u32(code) {
+            text.push(character);
+        } else {
+            text.push('\u{FFFD}');
+        }
+    }
+    text
+}
+
+fn decode_utf32_be(bytes: &[u8]) -> String {
+    let mut text = String::new();
+    for chunk in bytes.chunks_exact(4) {
+        let code = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        if let Some(character) = char::from_u32(code) {
+            text.push(character);
+        } else {
+            text.push('\u{FFFD}');
+        }
+    }
+    text
+}
+
+/// Decodes raw bytes to a BSL string using OneScript's binary-to-string
+/// encoding rules: multi-byte BOMs override the requested encoding, while
+/// single-byte encodings (`ANSI`, `OEM`) decode raw bytes.
+pub(crate) fn decode_binary_text(bytes: &[u8], encoding: Option<TextEncoding>) -> String {
+    match encoding {
+        Some(TextEncoding::Ansi) => decode_cp1251(bytes),
+        Some(TextEncoding::Oem) => decode_cp866(bytes),
+        _ => {
+            if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                return String::from_utf8_lossy(&bytes[3..]).into_owned();
+            }
+            if bytes.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) {
+                return decode_utf32_le(&bytes[4..]);
+            }
+            if bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF]) {
+                return decode_utf32_be(&bytes[4..]);
+            }
+            if bytes.starts_with(&[0xFF, 0xFE]) {
+                return decode_utf16_bytes(&bytes[2..], false);
+            }
+            if bytes.starts_with(&[0xFE, 0xFF]) {
+                return decode_utf16_bytes(&bytes[2..], true);
+            }
+            match encoding {
+                Some(TextEncoding::Utf16) => decode_utf16_bytes(bytes, false),
+                Some(TextEncoding::Utf16Be) => decode_utf16_bytes(bytes, true),
+                Some(TextEncoding::Utf32) => decode_utf32_le(bytes),
+                _ => String::from_utf8_lossy(bytes).into_owned(),
+            }
+        }
+    }
+}
+
+/// Encodes a string to bytes using the requested BinaryData encoding.
+pub(crate) fn encode_binary_text(text: &str, encoding: TextEncoding, add_bom: bool) -> Vec<u8> {
+    match encoding {
+        TextEncoding::Ansi => encode_cp1251(text),
+        TextEncoding::Oem => encode_cp866(text),
+        TextEncoding::Utf8NoBom => text.as_bytes().to_vec(),
+        TextEncoding::Utf8 => {
+            let mut out = Vec::new();
+            if add_bom {
+                out.extend_from_slice(&UTF8_BOM);
+            }
+            out.extend_from_slice(text.as_bytes());
+            out
+        }
+        TextEncoding::Utf16 => {
+            let mut out = Vec::new();
+            if add_bom {
+                out.extend_from_slice(&[0xFF, 0xFE]);
+            }
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+            out
+        }
+        TextEncoding::Utf16Be => {
+            let mut out = Vec::new();
+            if add_bom {
+                out.extend_from_slice(&[0xFE, 0xFF]);
+            }
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_be_bytes());
+            }
+            out
+        }
+        TextEncoding::Utf32 => {
+            let mut out = Vec::new();
+            if add_bom {
+                out.extend_from_slice(&[0xFF, 0xFE, 0x00, 0x00]);
+            }
+            for character in text.chars() {
+                out.extend_from_slice(&(character as u32).to_le_bytes());
+            }
+            out
+        }
+    }
+}
+
 /// Encodes UTF-16 code units directly into the requested text encoding,
 /// avoiding an intermediate `String` for TextDocument/TextWriter paths.
 pub(crate) fn encode_utf16_into(units: &[u16], encoding: TextEncoding, out: &mut Vec<u8>) {
@@ -432,6 +630,32 @@ pub(crate) fn encode_utf16_into(units: &[u16], encoding: TextEncoding, out: &mut
                 match decoded {
                     Ok(character) => out.push(cp1251_byte(character)),
                     Err(_) => out.push(b'?'),
+                }
+            }
+        }
+        TextEncoding::Oem => {
+            for decoded in char::decode_utf16(units.iter().copied()) {
+                match decoded {
+                    Ok(character) => out.push(cp866_byte(character)),
+                    Err(_) => out.push(b'?'),
+                }
+            }
+        }
+        TextEncoding::Utf16 => {
+            for unit in units {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+        }
+        TextEncoding::Utf16Be => {
+            for unit in units {
+                out.extend_from_slice(&unit.to_be_bytes());
+            }
+        }
+        TextEncoding::Utf32 => {
+            for decoded in char::decode_utf16(units.iter().copied()) {
+                match decoded {
+                    Ok(character) => out.extend_from_slice(&(character as u32).to_le_bytes()),
+                    Err(_) => out.extend_from_slice(&(0xFFFDu32).to_le_bytes()),
                 }
             }
         }
@@ -468,20 +692,9 @@ pub(crate) fn encode_utf16_into(units: &[u16], encoding: TextEncoding, out: &mut
 pub(crate) fn encode_text(text: &str, encoding: TextEncoding) -> Vec<u8> {
     match encoding {
         TextEncoding::Ansi => encode_cp1251(text),
+        TextEncoding::Oem => encode_cp866(text),
         TextEncoding::Utf8NoBom | TextEncoding::Utf8 => text.as_bytes().to_vec(),
-    }
-}
-
-/// Decodes text bytes using the requested encoding. `None` is the default
-/// reader mode: UTF-8 with optional BOM stripping, replacing invalid sequences
-/// with U+FFFD. Explicit ANSI selects windows-1251 decoding.
-pub(crate) fn decode_text(bytes: &[u8], encoding: Option<TextEncoding>) -> String {
-    match encoding {
-        Some(TextEncoding::Ansi) => decode_cp1251(bytes),
-        Some(TextEncoding::Utf8NoBom | TextEncoding::Utf8) | None => {
-            let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-            String::from_utf8_lossy(bytes).into_owned()
-        }
+        other => encode_binary_text(text, other, false),
     }
 }
 
@@ -490,13 +703,8 @@ pub(crate) fn decode_text(bytes: &[u8], encoding: Option<TextEncoding>) -> Strin
 pub(crate) fn decode_text_units(bytes: &[u8], encoding: Option<TextEncoding>) -> Vec<u16> {
     match encoding {
         Some(TextEncoding::Ansi) => decode_cp1251_units(bytes),
-        Some(TextEncoding::Utf8NoBom | TextEncoding::Utf8) | None => {
-            let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-            match std::str::from_utf8(bytes) {
-                Ok(text) => text.encode_utf16().collect(),
-                Err(_) => String::from_utf8_lossy(bytes).encode_utf16().collect(),
-            }
-        }
+        Some(TextEncoding::Oem) => decode_cp866_units(bytes),
+        _ => decode_binary_text(bytes, encoding).encode_utf16().collect(),
     }
 }
 
@@ -1117,6 +1325,12 @@ pub(crate) fn set_current_directory(raw: &str) -> Result<(), RuntimeError> {
 }
 
 pub(crate) fn program_directory() -> Result<String, RuntimeError> {
+    if let Ok(directory) = std::env::var("BSLCO_PROGRAM_DIR") {
+        if !directory.trim().is_empty() {
+            let text = sanitize_path(directory.trim());
+            return Ok(strip_trailing_separators(&text));
+        }
+    }
     let executable = std::env::current_exe().map_err(|error| {
         RuntimeError::Bsl(format!("Ошибка определения каталога программы: {error}"))
     })?;
@@ -1149,6 +1363,10 @@ pub(crate) fn text_encoding_info(raw: &str) -> Option<(&'static str, TextEncodin
         "windows-1251" | "windows1251" | "cp1251" => {
             Some(("windows-1251", TextEncoding::Ansi))
         }
+        "oem" | "cp866" | "866" => Some(("OEM", TextEncoding::Oem)),
+        "utf-16" | "utf16" | "unicode" => Some(("UTF-16", TextEncoding::Utf16)),
+        "utf-16be" | "utf16be" | "unicodefffe" => Some(("UTF-16BE", TextEncoding::Utf16Be)),
+        "utf-32" | "utf32" => Some(("UTF-32", TextEncoding::Utf32)),
         _ => None,
     }
 }
@@ -1163,6 +1381,370 @@ pub(crate) fn is_file_path(raw: &str) -> bool {
 
 pub(crate) fn is_directory_path(raw: &str) -> bool {
     metadata_for(raw).is_some_and(|metadata| metadata.is_dir())
+}
+
+impl Runtime {
+    pub(crate) fn builtin_temp_file_name(
+        &mut self,
+        _name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if args.len() > 1 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "от 0 до 1 аргументов",
+                actual: args.len().to_string(),
+            });
+        }
+        let extension = match args.first().copied() {
+            None => None,
+            Some(value)
+                if matches!(
+                    value.tag(),
+                    ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+                ) =>
+            {
+                None
+            }
+            Some(value) if value.tag() == ValueTag::Str => {
+                let raw = ops::decode_string(&self.heap, value)?;
+                let cleaned = sanitize_path(&raw);
+                let trimmed = cleaned.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            }
+            Some(value) => {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "Строка",
+                    actual: ops::type_name(&self.heap, value),
+                })
+            }
+        };
+        Ok(self.alloc_string(&temp_file_name(extension.as_deref())))
+    }
+
+    pub(crate) fn builtin_delete_files(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 2 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "от 1 до 2 аргументов",
+                actual: args.len().to_string(),
+            });
+        }
+        let path_arg = args[0];
+        if path_arg.tag() != ValueTag::Str {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Строка",
+                actual: ops::type_name(&self.heap, path_arg),
+            });
+        }
+        let text = ops::decode_string(&self.heap, path_arg)?;
+        if args.len() == 2 {
+            let mask_arg = args[1];
+            let mask = match mask_arg.tag() {
+                ValueTag::Str => ops::decode_string(&self.heap, mask_arg)?,
+                ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => {
+                    all_files_mask().to_string()
+                }
+                _ => {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "Строка",
+                        actual: ops::type_name(&self.heap, mask_arg),
+                    })
+                }
+            };
+            delete_files_matching(&text, &mask)?;
+        } else {
+            delete_path(&text)?;
+        }
+        Ok(Value::undefined())
+    }
+
+    pub(crate) fn builtin_copy_file(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if args.len() < 2 {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 2 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "2 аргумента",
+                actual: args.len().to_string(),
+            });
+        }
+        for arg in args {
+            if arg.tag() != ValueTag::Str {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "Строка",
+                    actual: ops::type_name(&self.heap, *arg),
+                });
+            }
+        }
+        let source = ops::decode_string(&self.heap, args[0])?;
+        let destination = ops::decode_string(&self.heap, args[1])?;
+        if crate::http::is_http_url(&source) {
+            crate::http::copy_url_to_file(&source, &destination, None)?;
+        } else {
+            copy_file(&source, &destination)?;
+        }
+        Ok(Value::undefined())
+    }
+
+    pub(crate) fn builtin_move_file(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if args.len() < 2 {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 2 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "2 аргумента",
+                actual: args.len().to_string(),
+            });
+        }
+        for arg in args {
+            if arg.tag() != ValueTag::Str {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "Строка",
+                    actual: ops::type_name(&self.heap, *arg),
+                });
+            }
+        }
+        let source = ops::decode_string(&self.heap, args[0])?;
+        let destination = ops::decode_string(&self.heap, args[1])?;
+        if crate::http::is_http_url(&source) {
+            crate::http::move_url_to_file(&source, &destination, None)?;
+        } else {
+            move_file(&source, &destination)?;
+        }
+        Ok(Value::undefined())
+    }
+
+    pub(crate) fn builtin_environment_variable(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        let arg = single_builtin_arg(name, args)?;
+        if arg.tag() != ValueTag::Str {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Строка",
+                actual: ops::type_name(&self.heap, arg),
+            });
+        }
+        let variable = ops::decode_string(&self.heap, arg)?;
+        match std::env::var_os(&variable) {
+            Some(value) => Ok(self.alloc_string(&value.to_string_lossy())),
+            None => Ok(Value::undefined()),
+        }
+    }
+
+    pub(crate) fn builtin_create_directory(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 1 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "1 аргумент",
+                actual: args.len().to_string(),
+            });
+        }
+        let arg = args[0];
+        if arg.tag() != ValueTag::Str {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Строка",
+                actual: ops::type_name(&self.heap, arg),
+            });
+        }
+        let text = ops::decode_string(&self.heap, arg)?;
+        create_directory(&text)?;
+        Ok(Value::undefined())
+    }
+
+    pub(crate) fn builtin_find_files(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 3 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "от 1 до 3 аргументов",
+                actual: args.len().to_string(),
+            });
+        }
+        let path_arg = args[0];
+        if path_arg.tag() != ValueTag::Str {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Строка",
+                actual: ops::type_name(&self.heap, path_arg),
+            });
+        }
+        let path = ops::decode_string(&self.heap, path_arg)?;
+        let mask = match args.get(1).copied() {
+            None => None,
+            Some(value) if matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null) => None,
+            Some(value) if value.tag() == ValueTag::Str => {
+                Some(ops::decode_string(&self.heap, value)?)
+            }
+            Some(value) => {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "Строка",
+                    actual: ops::type_name(&self.heap, value),
+                })
+            }
+        };
+        let recursive = match args.get(2).copied() {
+            None => false,
+            Some(value) if matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null) => false,
+            Some(value) => ops::to_bool(&self.heap, value)?,
+        };
+        let paths = find_files(&path, mask.as_deref(), recursive)?;
+        let mut items = Vec::with_capacity(paths.len());
+        for path in paths {
+            let id = self.heap.alloc(HeapObject::File(FileState { source: path }));
+            items.push(Value::obj(id));
+        }
+        Ok(self.alloc_array(items))
+    }
+
+    pub(crate) fn builtin_path_kind(
+        &mut self,
+        name: &str,
+        args: &[Value],
+        directory: bool,
+    ) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 1 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "1 аргумент",
+                actual: args.len().to_string(),
+            });
+        }
+        if args[0].tag() != ValueTag::Str {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Строка",
+                actual: ops::type_name(&self.heap, args[0]),
+            });
+        }
+        let raw = ops::decode_string(&self.heap, args[0])?;
+        Ok(Value::bool(if directory {
+            is_directory_path(&raw)
+        } else {
+            is_file_path(&raw)
+        }))
+    }
+}
+
+fn is_file_method(name: &str) -> bool {
+    matches!(
+        ops::lower_name(name).as_str(),
+        "существует"
+            | "exists"
+            | "размер"
+            | "size"
+            | "этофайл"
+            | "isfile"
+            | "этокаталог"
+            | "isdir"
+            | "получитьвремясоздания"
+            | "getcreationtime"
+            | "получитьвремяизменения"
+            | "getlastwritetime"
+    )
+}
+
+fn file_source(runtime: &Runtime, id: ObjId) -> Result<String, RuntimeError> {
+    match runtime.heap.get(id)? {
+        HeapObject::File(state) => Ok(state.source.clone()),
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидался объект Файл".to_string(),
+        )),
+    }
+}
+
+pub(crate) fn file_member_get(
+    runtime: &mut Runtime,
+    id: ObjId,
+    name: &str,
+) -> Result<Value, RuntimeError> {
+    if is_file_method(name) {
+        return Ok(runtime.make_bound_method(Value::obj(id), name));
+    }
+    let source = file_source(runtime, id)?;
+    let parts = path_parts(&source);
+    let value = match ops::lower_name(name).as_str() {
+        "источник" => source,
+        "полноеимя" => source.clone(),
+        "путь" => parts.parent_trailing,
+        "каталог" => parts.parent_plain,
+        "имя" => parts.name,
+        "имябезрасширения" => parts.stem,
+        "расширение" => parts.extension,
+        _ => return Err(RuntimeError::UnknownMember(name.to_string())),
+    };
+    Ok(runtime.alloc_string(&value))
+}
+
+pub(crate) fn call_file_method(
+    runtime: &mut Runtime,
+    id: ObjId,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let args = runtime.deref_args(args)?;
+    if !args.is_empty() {
+        return Err(RuntimeError::TypeMismatch {
+            expected: "0 аргументов",
+            actual: args.len().to_string(),
+        });
+    }
+    let source = file_source(runtime, id)?;
+    match ops::lower_name(name).as_str() {
+        "существует" | "exists" => Ok(Value::bool(exists(&source))),
+        "размер" | "size" => Ok(Value::int(file_size(&source))),
+        "этофайл" | "isfile" => {
+            let metadata = metadata_kind(&source)?;
+            Ok(Value::bool(metadata.is_file()))
+        }
+        "этокаталог" | "isdir" => {
+            let metadata = metadata_kind(&source)?;
+            Ok(Value::bool(metadata.is_dir()))
+        }
+        "получитьвремясоздания" | "getcreationtime" => {
+            match created_time(&source) {
+                Some(ticks) => Ok(Value::date_ticks(ticks)),
+                None => Ok(Value::undefined()),
+            }
+        }
+        "получитьвремяизменения" | "getlastwritetime" => {
+            match modified_time(&source) {
+                Some(ticks) => Ok(Value::date_ticks(ticks)),
+                None => Ok(Value::undefined()),
+            }
+        }
+        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
+    }
 }
 
 #[cfg(test)]

@@ -36,7 +36,7 @@
 //! `bsl_global_get/set` intentionally do not call `bsl_ensure_module`: they are
 //! used inside the owning module and after main's module ensures; imported
 //! variable access is expected to call `bsl_ensure_module` first.
-//! VM-only global builtins (see [`AOT_VM_ONLY_GLOBALS`]) and unsupported
+//! VM-only global builtins (see [`bsl_stdlib::VM_ONLY_GLOBALS`]) and unsupported
 //! dynamic callables return [`STATUS_INTERNAL`] with a deterministic
 //! `internal_error` instead of entering BSL exception handling.
 //! `ТекущийСценарий` is supported natively from script path metadata, and
@@ -49,8 +49,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub use bsl_abi::{
-    FrameDesc, NativeEntry, Rt, Status, AOT_VM_ONLY_GLOBALS, STATUS_BSL, STATUS_INTERNAL,
-    STATUS_OK, Value, ValueTag,
+    FrameDesc, NativeEntry, Rt, Status, STATUS_BSL, STATUS_INTERNAL, STATUS_OK, Value, ValueTag,
 };
 
 use crate::error::RuntimeError;
@@ -168,6 +167,8 @@ impl AotRuntime {
             .unwrap_or(false);
         let mut runtime = Runtime::new();
         runtime.install_standard_globals();
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        runtime.set_command_line_args(args);
         if gc_stress {
             runtime.heap.set_gc_stress(true);
         }
@@ -357,6 +358,7 @@ impl AotRuntime {
         roots.extend(self.runtime.named_global_roots());
         roots.extend(self.runtime.host_roots());
         roots.extend(self.runtime.type_cache_roots());
+        roots.extend(self.runtime.event_roots());
         roots
     }
 
@@ -602,7 +604,7 @@ fn is_script_instance(runtime: &Runtime, value: Value) -> bool {
 }
 
 fn is_vm_only_builtin(lower_name: &str) -> bool {
-    AOT_VM_ONLY_GLOBALS.contains(&lower_name)
+    bsl_stdlib::is_vm_only_global(lower_name)
 }
 
 fn dispatch_builtin(aot: &mut AotRuntime, name: &str, args: &[Value]) -> Result<Value, Status> {
@@ -680,6 +682,27 @@ fn dispatch_builtin_normalized(
                 Ok(value) => Ok(value),
                 Err(error) => Err(aot.fail_runtime(error)),
             }
+        }
+        "завершитьработу" | "exit" => {
+            let code = match args.first().copied() {
+                None => 0,
+                Some(value)
+                    if matches!(
+                        value.tag(),
+                        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+                    ) =>
+                {
+                    0
+                }
+                Some(value) => crate::ops::index_to_i64(&aot.runtime.heap, value)
+                    .map_err(|error| aot.fail_runtime(error))?
+                    as i32,
+            };
+            aot.sync_runtime_output();
+            let mut stdout = std::io::stdout();
+            let _ = stdout.write_all(aot.output.as_bytes());
+            let _ = stdout.flush();
+            std::process::exit(code);
         }
         _ if is_vm_only_builtin(lower) => Err(aot.fail_internal(format!(
             "Глобальная функция '{name}' не поддерживается в AOT-режиме"

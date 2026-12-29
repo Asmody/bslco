@@ -31,10 +31,10 @@ fn formats_booleans_with_presentations_and_fallback() {
     let format = "БИ='Ага'; БЛ = 'Ненене'";
     expect_fmt(&mut rt, Value::bool(true), format, "Ага");
     expect_fmt(&mut rt, Value::bool(false), format, "Ненене");
-    expect_fmt(&mut rt, Value::bool(true), "ЧГ=0", "Истина");
-    expect_fmt(&mut rt, Value::bool(false), "ЧГ=0", "Ложь");
-    expect_fmt(&mut rt, Value::bool(true), "", "Истина");
-    expect_fmt(&mut rt, Value::bool(false), "", "Ложь");
+    expect_fmt(&mut rt, Value::bool(true), "ЧГ=0", "Да");
+    expect_fmt(&mut rt, Value::bool(false), "ЧГ=0", "Нет");
+    expect_fmt(&mut rt, Value::bool(true), "", "Да");
+    expect_fmt(&mut rt, Value::bool(false), "", "Нет");
 }
 
 #[test]

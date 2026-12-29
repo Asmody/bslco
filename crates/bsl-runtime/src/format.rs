@@ -77,6 +77,9 @@ pub(crate) fn format_value(
 
 type ParsedFormat = Rc<HashMap<String, Directive>>;
 
+// Bounded per-thread cache of parsed `Формат`/`Format` templates. Limited to
+// `FORMAT_CACHE_LIMIT` (256) entries and cleared on overflow; it only avoids
+// re-parsing, not shared runtime state.
 thread_local! {
     static FORMAT_CACHE: RefCell<HashMap<String, ParsedFormat>> = RefCell::new(HashMap::new());
 }
@@ -227,9 +230,9 @@ fn format_bool(value: bool, format: &str) -> String {
         return text.to_string();
     }
     if value {
-        "Истина".to_string()
+        "Да".to_string()
     } else {
-        "Ложь".to_string()
+        "Нет".to_string()
     }
 }
 
@@ -644,7 +647,7 @@ fn format_date_pattern(parts: &DateParts, pattern: &str, locale: Locale) -> Stri
                     output.push_str(&parts.day.to_string());
                 }
             }
-            'М' => {
+            'М' | 'M' => {
                 let month_index = (parts.month - 1).clamp(0, 11) as usize;
                 match run {
                     1 => output.push_str(&parts.month.to_string()),
@@ -682,6 +685,39 @@ fn format_date_pattern(parts: &DateParts, pattern: &str, locale: Locale) -> Stri
             'р' => {
                 for _ in 0..run {
                     output.push('0');
+                }
+            }
+            'y' | 'Y' => match run {
+                1 => output.push_str(&parts.year.to_string()),
+                2 => output.push_str(&format!("{:02}", parts.year.rem_euclid(100))),
+                _ => output.push_str(&format!("{:04}", parts.year)),
+            },
+            'd' | 'D' => {
+                if run >= 2 {
+                    output.push_str(&format!("{:02}", parts.day));
+                } else {
+                    output.push_str(&parts.day.to_string());
+                }
+            }
+            'H' | 'h' => {
+                if run >= 2 {
+                    output.push_str(&format!("{:02}", parts.hour));
+                } else {
+                    output.push_str(&parts.hour.to_string());
+                }
+            }
+            'm' => {
+                if run >= 2 {
+                    output.push_str(&format!("{:02}", parts.minute));
+                } else {
+                    output.push_str(&parts.minute.to_string());
+                }
+            }
+            's' => {
+                if run >= 2 {
+                    output.push_str(&format!("{:02}", parts.second));
+                } else {
+                    output.push_str(&parts.second.to_string());
                 }
             }
             _ => {

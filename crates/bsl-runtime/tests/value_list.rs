@@ -825,9 +825,11 @@ fn type_labels_qualifiers_and_xml_stub() {
         rt.member_get(description, "КвалификаторыЧисла").unwrap(),
         number_qualifiers
     );
+    let string_qualifiers_prop = rt.member_get(description, "КвалификаторыСтроки").unwrap();
+    assert_eq!(type_name(&rt.heap, string_qualifiers_prop), "КвалификаторыСтроки");
     assert_eq!(
-        rt.member_get(description, "КвалификаторыСтроки").unwrap(),
-        string_qualifiers
+        rt.member_get(string_qualifiers_prop, "Длина").unwrap(),
+        Value::int(0)
     );
     let date_qualifiers_prop = rt.member_get(description, "КвалификаторыДаты").unwrap();
     assert_eq!(type_name(&rt.heap, date_qualifiers_prop), "КвалификаторыДаты");

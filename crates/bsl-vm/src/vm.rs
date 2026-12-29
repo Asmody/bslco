@@ -170,7 +170,15 @@ pub struct Vm {
 }
 
 impl Vm {
-    pub fn new(program: VmProgram, runtime: Runtime) -> Vm {
+    /// Creates a VM for a compiled program with the context registry required
+    /// for dynamic compilation (`ПодключитьСценарий`, `ЗагрузитьСценарий*`,
+    /// `Вычислить`) and global-name resolution.
+    pub fn new(program: VmProgram, runtime: Runtime, registry: ContextRegistry) -> Vm {
+        let global_lower_names = registry
+            .global_functions()
+            .iter()
+            .map(|info| Some(Rc::<str>::from(info.name.to_lowercase())))
+            .collect();
         let globals = program
             .modules
             .iter()
@@ -230,8 +238,8 @@ impl Vm {
             frames: Vec::new(),
             globals,
             module_states,
-            registry: ContextRegistry::new(),
-            global_lower_names: Vec::new(),
+            registry,
+            global_lower_names,
             search_paths: Vec::new(),
             class_registry: HashMap::new(),
             default_instances,
@@ -250,15 +258,6 @@ impl Vm {
     /// path.
     pub fn set_start_script_path(&mut self, path: Option<PathBuf>) {
         self.start_script_path = path;
-    }
-
-    pub fn set_registry(&mut self, registry: ContextRegistry) {
-        self.global_lower_names = registry
-            .global_functions()
-            .iter()
-            .map(|info| Some(Rc::<str>::from(info.name.to_lowercase())))
-            .collect();
-        self.registry = registry;
     }
 
     pub fn set_search_paths(&mut self, paths: Vec<PathBuf>) {
@@ -332,6 +331,13 @@ impl Vm {
 
     pub fn runtime_mut(&mut self) -> &mut Runtime {
         &mut self.runtime
+    }
+
+    pub fn export_exists(&self, module_name: &str, function_name: &str) -> bool {
+        let Some(module_id) = self.program.module_by_name(module_name) else {
+            return false;
+        };
+        self.program.export_by_name(module_id, function_name).is_some()
     }
 
     pub fn program(&self) -> &VmProgram {
@@ -752,7 +758,33 @@ impl Vm {
                 &dynamic_name
     }
         };
-        let value = self.construct_new_object(type_name, arg_values)?;
+        let unpacked_args;
+        let call_args = if matches!(type_ref, BytecodeNewType::Dynamic(_))
+            && arg_values.len() == 1
+        {
+            let first = self.deref_arg(arg_values[0])?;
+            let items = first.as_obj().and_then(|id| {
+                self.runtime
+                    .heap
+                    .get(id)
+                    .ok()
+                    .and_then(|object| match object {
+                        HeapObject::Array(items) | HeapObject::FixedArray(items) => {
+                            Some(items.clone())
+                        }
+                        _ => None,
+                    })
+            });
+            if let Some(items) = items {
+                unpacked_args = items;
+                unpacked_args.as_slice()
+            } else {
+                arg_values
+            }
+        } else {
+            arg_values
+        };
+        let value = self.construct_new_object(type_name, call_args)?;
         self.frames[frame_index].regs[dest as usize] = value;
         self.advance(frame_index, pc);
         Ok(StepOutcome::Continue)
@@ -1136,9 +1168,16 @@ impl Vm {
             } => {
                 let object_value = self.frames[frame_index].regs[*object as usize];
                 let index_value = self.frames[frame_index].regs[*index as usize];
-                let value = match self.runtime.index_get(object_value, index_value) {
-                    Ok(value) => value,
-                    Err(error) => return Err(self.runtime_step_error(error)),
+                let value = if self.is_script_instance(object_value)
+                    && index_value.tag() == ValueTag::Str
+                {
+                    let key = self.decode_string_value(index_value, "Индекс")?;
+                    self.get_member_value(frame_index, object_value, &key)?
+                } else {
+                    match self.runtime.index_get(object_value, index_value) {
+                        Ok(value) => value,
+                        Err(error) => return Err(self.runtime_step_error(error)),
+                    }
                 };
                 self.frames[frame_index].regs[*dest as usize] = value;
                 self.advance(frame_index, pc);
@@ -1187,12 +1226,28 @@ impl Vm {
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
             }
-            BytecodeInstr::AddHandler { .. } => Err(self.runtime_step_error(
-                RuntimeError::Unsupported("ДобавитьОбработчик".to_string()),
-            )),
-            BytecodeInstr::RemoveHandler { .. } => Err(self.runtime_step_error(
-                RuntimeError::Unsupported("УдалитьОбработчик".to_string()),
-            )),
+            BytecodeInstr::AddHandler { event, handler } => {
+                let event_value = self.frames[frame_index].regs[*event as usize];
+                let handler_value = self.frames[frame_index].regs[*handler as usize];
+                if let Err(error) =
+                    bsl_runtime::events::add_handler(&mut self.runtime, event_value, handler_value)
+                {
+                    return Err(self.runtime_step_error(error));
+                }
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::RemoveHandler { event, handler } => {
+                let event_value = self.frames[frame_index].regs[*event as usize];
+                let handler_value = self.frames[frame_index].regs[*handler as usize];
+                if let Err(error) =
+                    bsl_runtime::events::remove_handler(&mut self.runtime, event_value, handler_value)
+                {
+                    return Err(self.runtime_step_error(error));
+                }
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
             BytecodeInstr::CatchException { dest } => {
                 let value = {
                     let frame = &mut self.frames[frame_index];
@@ -1816,6 +1871,48 @@ impl Vm {
         }
     }
 
+    fn action_parts(&self, value: Value) -> Option<(Value, String)> {
+        if value.tag() != ValueTag::Obj {
+            return None;
+        }
+        let id = value.as_obj()?;
+        match self.runtime.heap.get(id).ok()? {
+            HeapObject::Action(state) => Some((state.receiver, state.method_name.clone())),
+            _ => None,
+        }
+    }
+
+    fn call_rendered_string_builtin(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, StepError> {
+        let root_start = self.transient_roots.len();
+        for value in args {
+            self.transient_roots.push(*value);
+        }
+        let mut rendered = Vec::with_capacity(args.len());
+        for value in args {
+            let value = self.deref_arg(*value)?;
+            let value = if self.is_script_instance(value) {
+                match self.render_script_instance(value) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        self.transient_roots.truncate(root_start);
+                        return Err(error);
+                    }
+                }
+            } else {
+                value
+            };
+            self.transient_roots.push(value);
+            rendered.push(value);
+        }
+        let result = self.runtime_call_builtin_lower(name, &rendered);
+        self.transient_roots.truncate(root_start);
+        result
+    }
+
     pub(crate) fn find_module_function(&self, module: ModuleId, name: &str) -> Option<FuncId> {
         let lower = bsl_runtime::ops::lower_name(name);
         self.program
@@ -1831,6 +1928,39 @@ impl Vm {
 
     pub(crate) fn construct_new_object(&mut self, type_name: &str, args: &[Value]) -> Result<Value, StepError> {
         let lower_type = bsl_runtime::ops::lower_name(type_name);
+        if matches!(lower_type.as_str(), "действие" | "action") {
+            let deref = self
+                .runtime
+                .deref_args(args)
+                .map_err(|error| self.runtime_step_error(error))?;
+            if deref.len() != 2 {
+                return Err(self.bsl_message_error(
+                    "Конструктор Действие ожидает 2 аргумента".to_string(),
+                ));
+            }
+            if let Some((_id, module, _name)) = self.script_instance_parts(deref[0]) {
+                if deref[1].tag() != ValueTag::Str {
+                    return Err(self.bsl_message_error(
+                        "Имя метода должно быть строкой".to_string(),
+                    ));
+                }
+                let method = self.decode_string_value(deref[1], "Действие")?;
+                let valid = self
+                    .program
+                    .export_by_name(module, &method)
+                    .map(|export| export.kind == VmExportKind::Method)
+                    .unwrap_or(false);
+                if !valid {
+                    return Err(self.bsl_message_error(format!(
+                        "Метод объекта не обнаружен: {method}"
+                    )));
+                }
+            }
+            return self
+                .runtime
+                .new_object("действие", args)
+                .map_err(|error| self.runtime_step_error(error));
+        }
         let registered = self.class_registry.get(lower_type.as_str()).copied();
         if let Some(module) = registered {
             return self.instantiate_script(module, type_name, args);
@@ -2289,9 +2419,15 @@ impl Vm {
             "подключитьсценарий" => self.call_connect_script(frame_index, name, args),
             "загрузитьсценарий" => self.call_load_script(frame_index, name, args),
             "загрузитьсценарийизстроки" => self.call_load_script_source(name, args),
+            "стрнайти" | "найти" | "стрзаменить" => {
+                self.call_rendered_string_builtin(name, args)
+            }
             "текущийсценарий" => self.call_current_script(frame_index, name, args),
             "стартовыйсценарий" | "entryscript" => {
                 self.call_start_script(frame_index, name, args)
+            }
+            "вызватьсобытие" | "raiseevent" => {
+                self.call_raise_event(frame_index, name, args)
             }
             "объединитьпути" => self.call_join_paths(name, args),
             "подробноепредставлениеошибки" | "краткоепредставлениеошибки" => {
@@ -2582,6 +2718,27 @@ impl Vm {
         let dynamic = self.resolve_dynamic_call(callee)?;
         match dynamic {
             DynamicCall::BoundMethod { receiver, name } => {
+                let action_target = self.action_parts(receiver);
+                if let Some((target, method_name)) = action_target {
+                    if names_equal(&name, "выполнить") || names_equal(&name, "execute") {
+                        if self.is_script_instance(target) {
+                            return self.call_instance_method_by_name(target, &method_name, args, true);
+                        }
+                        if self.runtime.is_reflector(target) {
+                            return crate::reflector::call_reflector_method(
+                                self,
+                                frame_index,
+                                &method_name,
+                                args,
+                            );
+                        }
+                        return self
+                            .runtime
+                            .call_method(target, &method_name, args)
+                            .map_err(|error| self.runtime_step_error(error));
+                    }
+                    return Err(self.bsl_message_error(format!("Неизвестный метод: {name}")));
+                }
                 if self.is_script_instance(receiver) {
                     self.call_instance_method_by_name(receiver, &name, args, true)
                 } else if self.runtime.is_reflector(receiver) {
@@ -2700,6 +2857,68 @@ impl Vm {
             Err(error) => return Err(self.runtime_step_error(error)),
         };
         Ok(decode_utf16(&units))
+    }
+
+    fn call_raise_event(
+        &mut self,
+        frame_index: usize,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, StepError> {
+        if args.is_empty() || args.len() > 2 {
+            return Err(self.bsl_message_error(format!(
+                "Неверное количество аргументов '{name}'"
+            )));
+        }
+        let event_name = self.decode_string_value(args[0], name)?;
+        let source = self
+            .frames
+            .get(frame_index)
+            .and_then(|frame| frame.this)
+            .unwrap_or(Value::undefined());
+        let mut parameters = Vec::new();
+        if let Some(value) = args.get(1).copied() {
+            let value = self.deref_arg(value)?;
+            if !matches!(
+                value.tag(),
+                ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
+            ) {
+                if let Some(id) = value.as_obj() {
+                    match self.runtime.heap.get(id) {
+                        Ok(HeapObject::Array(items) | HeapObject::FixedArray(items)) => {
+                            parameters = items.clone();
+                        }
+                        _ => {
+                            return Err(self.bsl_message_error(
+                                "Параметры события должны быть массивом".to_string(),
+                            ))
+                        }
+                    }
+                } else {
+                    return Err(self.bsl_message_error(
+                        "Параметры события должны быть массивом".to_string(),
+                    ));
+                }
+            }
+        }
+        let handlers = bsl_runtime::events::handlers_for(&self.runtime, source, &event_name);
+        let root_start = self.transient_roots.len();
+        self.transient_roots.push(source);
+        for handler in &handlers {
+            self.transient_roots.push(*handler);
+        }
+        for parameter in &parameters {
+            self.transient_roots.push(*parameter);
+        }
+        let result = (|| -> Result<(), StepError> {
+            for handler in handlers.iter().copied().collect::<Vec<_>>() {
+                self.invoke_dynamic_callee(frame_index, handler, &parameters)?;
+            }
+            Ok(())
+        })();
+        self.transient_roots.truncate(root_start);
+        result?;
+        Ok(Value::undefined())
     }
 
     fn call_join_paths(&mut self, name: &str, args: &[Value]) -> Result<Value, StepError> {
@@ -2896,10 +3115,23 @@ impl Vm {
         self.expect_arg_count(name, args, 2)?;
         let raw_path = self.expect_string_arg(name, args, 0)?;
         let alias = self.expect_string_arg(name, args, 1)?;
+        let alias_key = bsl_runtime::ops::lower_name(&alias).into_owned();
+        let resolved = self.resolve_dynamic_path(frame_index, &raw_path);
+        let canonical =
+            std::fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
+        if let Some(existing) = self.class_registry.get(&alias_key).copied() {
+            let same_script = self
+                .program
+                .module_path(existing)
+                .map(|path| path == canonical)
+                .unwrap_or(false);
+            if !same_script {
+                return Err(self.bsl_message_error("Тип уже зарегистрирован".to_string()));
+            }
+        }
         let unit = self.compile_file_dynamic(frame_index, &raw_path)?;
         let entry = self.append_compiled_unit(unit)?;
-        self.class_registry
-            .insert(bsl_runtime::ops::lower_name(&alias).into_owned(), entry);
+        self.class_registry.insert(alias_key, entry);
         Ok(Value::undefined())
     }
 
@@ -2977,6 +3209,7 @@ impl Vm {
         roots.extend(self.runtime.named_global_roots());
         roots.extend(self.runtime.host_roots());
         roots.extend(self.runtime.type_cache_roots());
+        roots.extend(self.runtime.event_roots());
         for value in &self.transient_roots {
             roots.push(*value);
         }

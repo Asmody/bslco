@@ -80,11 +80,21 @@ pub struct DateQualifiersState {
     pub mode: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BinaryQualifiersState {
+    pub length: u32,
+    pub length_mode: i64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextEncoding {
     Utf8NoBom,
     Utf8,
     Ansi,
+    Oem,
+    Utf16,
+    Utf16Be,
+    Utf32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -154,8 +164,155 @@ impl PartialEq for MemoryStreamState {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct RandomGeneratorState {
+    pub state: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActionState {
+    pub receiver: Value,
+    pub method_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyValueState {
+    pub key: Value,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct JsonWriteParamsState {
+    pub newline: u8,
+    pub indent: String,
+    pub double_quotes: bool,
+    pub escape_mode: u8,
+    pub escape_angle: bool,
+    pub escape_line_sep: bool,
+    pub escape_ampersand: bool,
+    pub escape_single_quote: bool,
+    pub escape_slash: bool,
+}
+
+impl Default for JsonWriteParamsState {
+    fn default() -> Self {
+        Self {
+            newline: 0,
+            indent: String::new(),
+            double_quotes: true,
+            escape_mode: 0,
+            escape_angle: false,
+            escape_line_sep: true,
+            escape_ampersand: false,
+            escape_single_quote: false,
+            escape_slash: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum JsonWriteTargetState {
+    None,
+    Stream(MemoryStreamState),
+    File(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JsonWriteFrameState {
+    pub is_object: bool,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct JsonWriterState {
+    pub text: Vec<u16>,
+    pub params: JsonWriteParamsState,
+    pub target: JsonWriteTargetState,
+    pub closed: bool,
+    pub stack: Vec<JsonWriteFrameState>,
+    pub awaiting_value: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JsonReaderFrameState {
+    pub is_object: bool,
+    pub expect_key: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct JsonReaderState {
+    pub source: Vec<u16>,
+    pub pos: usize,
+    pub closed: bool,
+    pub current_type: u8,
+    pub current_value: Value,
+    pub frames: Vec<JsonReaderFrameState>,
+    pub token_valid: bool,
+    pub started: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct BinaryDataState {
     pub data: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub struct FileStreamState {
+    pub path: String,
+    pub file: Option<std::fs::File>,
+    pub readable: bool,
+    pub writable: bool,
+    pub closed: bool,
+}
+
+impl Clone for FileStreamState {
+    fn clone(&self) -> Self {
+        Self {
+            path: self.path.clone(),
+            file: self.file.as_ref().and_then(|file| file.try_clone().ok()),
+            readable: self.readable,
+            writable: self.writable,
+            closed: self.closed,
+        }
+    }
+}
+
+impl PartialEq for FileStreamState {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.readable == other.readable
+            && self.writable == other.writable
+            && self.closed == other.closed
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HashingDataState {
+    pub algorithm: crate::hashing::HashAlgorithm,
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DataReaderState {
+    pub data: Vec<u8>,
+    pub pos: usize,
+    pub closed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct BinaryBufferState {
+    pub storage: Rc<RefCell<Vec<u8>>>,
+    pub start: usize,
+    pub len: usize,
+    pub read_only: bool,
+}
+
+impl PartialEq for BinaryBufferState {
+    fn eq(&self, other: &Self) -> bool {
+        self.start == other.start
+            && self.len == other.len
+            && self.read_only == other.read_only
+            && *self.storage.borrow() == *other.storage.borrow()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -203,6 +360,7 @@ pub struct TypeDescriptionState {
     pub number_qualifiers: Value,
     pub string_qualifiers: Value,
     pub date_qualifiers: Value,
+    pub binary_qualifiers: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -434,8 +592,22 @@ pub struct HttpConnectionState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HttpRequestState {
     pub path: String,
-    pub body: Option<Rc<[u8]>>,
+    pub body: Option<MemoryStreamState>,
     pub headers: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProxyEntryState {
+    pub server: String,
+    pub port: u16,
+    pub user: Option<String>,
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InternetProxyState {
+    pub use_default: bool,
+    pub entries: HashMap<String, ProxyEntryState>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -509,8 +681,12 @@ pub enum HeapObject {
     Type { name: String },
     Script { source: String },
     Uuid { bytes: [u8; 16] },
-    JsonReader { source: Vec<u16>, pos: usize, closed: bool },
-    JsonWriter { text: Vec<u16>, closed: bool },
+    KeyValue(Box<KeyValueState>),
+    RandomGenerator(Box<RandomGeneratorState>),
+    Action(Box<ActionState>),
+    JsonReader(Box<JsonReaderState>),
+    JsonWriter(Box<JsonWriterState>),
+    JsonWriteParams(Box<JsonWriteParamsState>),
     ScriptInstance {
         module: u32,
         type_name: String,
@@ -522,6 +698,7 @@ pub enum HeapObject {
     NumberQualifiers(NumberQualifiersState),
     StringQualifiers(StringQualifiersState),
     DateQualifiers(DateQualifiersState),
+    BinaryQualifiers(BinaryQualifiersState),
     ValueTable(Box<ValueTableState>),
     TableColumns(TableColumnsState),
     TableColumn(Box<TableColumnState>),
@@ -533,7 +710,9 @@ pub enum HeapObject {
     TreeColumn(Box<TableColumnState>),
     TreeRow(Box<TreeRowState>),
     TreeRows(TreeRowsState),
-    XmlWriter,
+    XmlWriter(Box<crate::xml_stream::XmlWriterState>),
+    XmlReader(Box<crate::xml_stream::XmlReaderState>),
+    XmlContext { owner: ObjId, reader: bool },
     EnumType { name: String, values: Vec<String> },
     EnumValue { enum_name: String, value_name: String },
     Reflector,
@@ -543,7 +722,18 @@ pub enum HeapObject {
     File(FileState),
     MemoryStream(MemoryStreamState),
     BinaryData(BinaryDataState),
+    BinaryBuffer(BinaryBufferState),
     DataWriter(DataWriterState),
+    FileStream(FileStreamState),
+    FileStreams,
+    DataReader(DataReaderState),
+    HashingData(HashingDataState),
+    Process(Box<crate::process::ProcessState>),
+    ProcessStream(Box<crate::process::ProcessStreamState>),
+    Console,
+    ConsoleStream(crate::process::ConsoleStreamState),
+    SystemInfo,
+    DriveInfo(crate::drive_info::DriveInfoState),
     RegexPattern(Box<RegexPatternState>),
     RegexMatchCollection(RegexMatchCollectionState),
     RegexMatch(Box<RegexMatchState>),
@@ -554,6 +744,7 @@ pub enum HeapObject {
     HttpConnection(Box<HttpConnectionState>),
     HttpRequest(Box<HttpRequestState>),
     HttpResponse(HttpResponseState),
+    InternetProxy(Box<InternetProxyState>),
 }
 
 struct Slot {
@@ -808,6 +999,7 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
             push_value(state.number_qualifiers);
             push_value(state.string_qualifiers);
             push_value(state.date_qualifiers);
+            push_value(state.binary_qualifiers);
         }
         HeapObject::ValueTable(state) => {
             for column in &state.columns {
@@ -895,6 +1087,19 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
                 push_value(Value::obj(parent));
             }
         }
+        HeapObject::JsonReader(state) => {
+            if state.token_valid {
+                push_value(state.current_value);
+            }
+        }
+        HeapObject::KeyValue(state) => {
+            push_value(state.key);
+            push_value(state.value);
+        }
+        HeapObject::Action(state) => push_value(state.receiver),
+        HeapObject::RandomGenerator(_) => {}
+        HeapObject::JsonWriter(_) | HeapObject::JsonWriteParams(_) => {}
+        HeapObject::XmlWriter(_) | HeapObject::XmlReader(_) | HeapObject::XmlContext { .. } => {}
         HeapObject::Decimal(_)
         | HeapObject::String(_)
         | HeapObject::Callable(_)
@@ -903,12 +1108,10 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::Type { .. }
         | HeapObject::Script { .. }
         | HeapObject::Uuid { .. }
-        | HeapObject::JsonReader { .. }
-        | HeapObject::JsonWriter { .. }
         | HeapObject::NumberQualifiers(_)
         | HeapObject::StringQualifiers(_)
         | HeapObject::DateQualifiers(_)
-        | HeapObject::XmlWriter
+        | HeapObject::BinaryQualifiers(_)
         | HeapObject::EnumType { .. }
         | HeapObject::EnumValue { .. }
         | HeapObject::Reflector
@@ -918,7 +1121,18 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::File(_)
         | HeapObject::MemoryStream(_)
         | HeapObject::BinaryData(_)
+        | HeapObject::BinaryBuffer(_)
         | HeapObject::DataWriter(_)
+        | HeapObject::FileStream(_)
+        | HeapObject::FileStreams
+        | HeapObject::DataReader(_)
+        | HeapObject::HashingData(_)
+        | HeapObject::Process(_)
+        | HeapObject::ProcessStream(_)
+        | HeapObject::Console
+        | HeapObject::ConsoleStream(_)
+        | HeapObject::SystemInfo
+        | HeapObject::DriveInfo(_)
         | HeapObject::RegexPattern(_)
         | HeapObject::RegexMatchCollection(_)
         | HeapObject::RegexMatch(_)
@@ -929,6 +1143,7 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::HttpConnection(_)
         | HeapObject::HttpRequest(_)
         | HeapObject::HttpResponse(_)
+        | HeapObject::InternetProxy(_)
         | HeapObject::ScriptInstance { fields: None, .. } => {}
     }
 }

@@ -2,6 +2,13 @@
 pub struct SourceId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SyntaxDialect {
+    #[default]
+    Bsl,
+    TypedBsl,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Span {
     pub source: SourceId,
     pub start: usize,
@@ -64,5 +71,15 @@ impl SourceText {
 
     pub fn slice(&self, span: Span) -> &str {
         &self.text[span.start..span.end]
+    }
+
+    /// Dialect is opt-in by file extension: `.tbsl` selects TypedBSL syntax
+    /// extensions, everything else stays strict BSL.
+    pub fn dialect(&self) -> SyntaxDialect {
+        if self.name.to_ascii_lowercase().ends_with(".tbsl") {
+            SyntaxDialect::TypedBsl
+        } else {
+            SyntaxDialect::Bsl
+        }
     }
 }
