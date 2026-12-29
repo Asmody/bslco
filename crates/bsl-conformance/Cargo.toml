@@ -12,6 +12,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+bsl-frontend = { path = "../bsl-frontend" }
 bsl-syntax = { path = "../bsl-syntax" }
 bsl-semantics = { path = "../bsl-semantics" }
 bsl-ir = { path = "../bsl-ir" }

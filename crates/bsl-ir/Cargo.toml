@@ -14,3 +14,6 @@ publish.workspace = true
 [dependencies]
 bsl-syntax = { path = "../bsl-syntax" }
 bsl-semantics = { path = "../bsl-semantics" }
+
+[dev-dependencies]
+bsl-frontend = { path = "../bsl-frontend" }

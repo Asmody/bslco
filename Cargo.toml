@@ -7,6 +7,7 @@ members = [
     "crates/bsl-syntax",
     "crates/bsl-cli",
     "crates/bsl-semantics",
+    "crates/bsl-frontend",
     "crates/bsl-ir",
     "crates/bsl-runtime",
     "crates/bsl-vm",

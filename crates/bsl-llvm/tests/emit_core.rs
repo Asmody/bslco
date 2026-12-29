@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use bsl_abi::{AbiType, HELPERS};
+use bsl_frontend::ModuleLoader;
 use bsl_ir::{
     lower_module, lower_program, AirBlock, AirCallTarget, AirConst, AirFunction, AirGlobal,
     AirInstr, AirModule, AirNewType, AirOp, AirSlot, AirTerminator, SlotRef,
@@ -15,7 +16,7 @@ use bsl_llvm::{
 };
 use bsl_semantics::{
     bind_graph, bind_module, ContextRegistry, ExportId, ExportInfo, ExportKind, GlobalFunctionId,
-    HirModule, LinkedProgram, ModuleExports, ModuleLoader, ParamInfo, TypeId,
+    HirModule, LinkedProgram, ModuleExports, ParamInfo, TypeId,
 };
 use bsl_stdlib::VM_ONLY_GLOBALS;
 use bsl_syntax::{parse_module, BinaryOp, SourceId, SourceText, Span, UnaryOp};

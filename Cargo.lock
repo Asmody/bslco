@@ -19,6 +19,7 @@ dependencies = [
 name = "bsl-conformance"
 version = "1.2.0"
 dependencies = [
+ "bsl-frontend",
  "bsl-ir",
  "bsl-runtime",
  "bsl-semantics",
@@ -27,9 +28,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bsl-frontend"
+version = "1.2.0"
+dependencies = [
+ "bsl-ir",
+ "bsl-semantics",
+ "bsl-syntax",
+]
+
+[[package]]
 name = "bsl-ir"
 version = "1.2.0"
 dependencies = [
+ "bsl-frontend",
  "bsl-semantics",
  "bsl-syntax",
 ]
@@ -40,6 +51,7 @@ version = "1.2.0"
 dependencies = [
  "bsl-abi",
  "bsl-conformance",
+ "bsl-frontend",
  "bsl-ir",
  "bsl-runtime",
  "bsl-semantics",
@@ -60,6 +72,7 @@ dependencies = [
 name = "bsl-semantics"
 version = "1.2.0"
 dependencies = [
+ "bsl-frontend",
  "bsl-stdlib",
  "bsl-syntax",
 ]
@@ -79,6 +92,7 @@ dependencies = [
 name = "bsl-vm"
 version = "1.2.0"
 dependencies = [
+ "bsl-frontend",
  "bsl-ir",
  "bsl-runtime",
  "bsl-semantics",

@@ -1,7 +1,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use bsl_semantics::{ModuleGraph, ModuleLoader};
+use bsl_frontend::ModuleLoader;
+use bsl_semantics::ModuleGraph;
 use bsl_syntax::Severity;
 
 fn temp_dir(name: &str) -> PathBuf {

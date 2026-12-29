@@ -2,11 +2,12 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use bsl_frontend::ModuleLoader;
 use bsl_ir::{
     encode_module, lower_program, optimize_module_in_place, AirModule, AirValidationError,
     BytecodeValidationError,
 };
-use bsl_semantics::{bind_graph, LinkedProgram, ModuleId, ModuleLoader};
+use bsl_semantics::{bind_graph, LinkedProgram, ModuleId};
 use bsl_syntax::Diagnostic;
 use bsl_vm::{compile_source_module, validate_source_module, SourceCompileError, VmProgram};
 

@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
+use bsl_frontend::ModuleLoader;
 use bsl_ir::{encode_module, lower_program, optimize_module};
-use bsl_semantics::{bind_graph, ContextRegistry, ModuleId, ModuleLoader};
+use bsl_semantics::{bind_graph, ContextRegistry, ModuleId};
 use bsl_syntax::{Diagnostic, Severity, SourceId, SourceText};
 
 use crate::program::{VmModule, VmProgram};

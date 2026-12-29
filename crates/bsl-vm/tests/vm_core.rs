@@ -2,9 +2,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use bsl_frontend::ModuleLoader;
 use bsl_ir::{encode_module, lower_program, optimize_module};
 use bsl_runtime::{type_name, value_to_string, Runtime, Value};
-use bsl_semantics::{bind_graph, ContextRegistry, ModuleLoader, ParamInfo};
+use bsl_semantics::{bind_graph, ContextRegistry, ParamInfo};
 use bsl_vm::{Vm, VmError, VmProgram};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);

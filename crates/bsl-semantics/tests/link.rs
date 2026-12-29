@@ -5,7 +5,7 @@ use bsl_semantics::{
     bind_graph, ContextRegistry, ExportKind, HirArgMode, HirCallTarget, HirExpr, HirModule,
     LinkedProgram,
 };
-use bsl_semantics::module_graph::ModuleLoader;
+use bsl_frontend::ModuleLoader;
 
 fn temp_dir(name: &str) -> PathBuf {
     let mut p = std::env::temp_dir();
