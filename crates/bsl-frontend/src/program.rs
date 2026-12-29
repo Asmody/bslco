@@ -19,8 +19,36 @@ pub struct CompiledProgram {
 }
 
 /// Directory with shared BSL standard modules (currently `asserts.os`).
+///
+/// Resolution order: `BSLCO_STDLIB_DIR` override (when it is an existing
+/// directory), `stdlib/` next to the running executable, and finally the
+/// development-tree fallback (`CARGO_MANIFEST_DIR/stdlib`).
 pub fn stdlib_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("stdlib")
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let override_dir = std::env::var_os("BSLCO_STDLIB_DIR").map(PathBuf::from);
+    resolve_stdlib_dir(override_dir, exe_dir.as_deref(), &manifest_dir)
+}
+
+fn resolve_stdlib_dir(
+    override_dir: Option<PathBuf>,
+    exe_dir: Option<&Path>,
+    manifest_dir: &Path,
+) -> PathBuf {
+    if let Some(dir) = override_dir.as_deref() {
+        if dir.is_dir() {
+            return dir.to_path_buf();
+        }
+    }
+    if let Some(exe_dir) = exe_dir {
+        let candidate = exe_dir.join("stdlib");
+        if candidate.is_dir() {
+            return candidate;
+        }
+    }
+    manifest_dir.join("stdlib")
 }
 
 /// Runs the shared frontend pipeline: module loading, binding, AIR lowering
@@ -170,4 +198,48 @@ pub fn compile_file_air_with_sources(
         compiled.entry_module,
         compiled.module_sources,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "bslco_stdlib_path_{name}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn stdlib_dir_prefers_env_override_then_exe_relative_then_manifest() {
+        let root = temp_dir("resolve");
+        let override_dir = root.join("override");
+        let exe_dir = root.join("exe");
+        let manifest_dir = root.join("manifest");
+        std::fs::create_dir_all(&override_dir).unwrap();
+        std::fs::create_dir_all(exe_dir.join("stdlib")).unwrap();
+        std::fs::create_dir_all(manifest_dir.join("stdlib")).unwrap();
+
+        assert_eq!(
+            resolve_stdlib_dir(Some(override_dir.clone()), Some(&exe_dir), &manifest_dir),
+            override_dir
+        );
+        assert_eq!(
+            resolve_stdlib_dir(None, Some(&exe_dir), &manifest_dir),
+            exe_dir.join("stdlib")
+        );
+        assert_eq!(
+            resolve_stdlib_dir(None, Some(&root.join("no-exe-stdlib")), &manifest_dir),
+            manifest_dir.join("stdlib")
+        );
+        assert_eq!(
+            resolve_stdlib_dir(Some(root.join("missing-override")), None, &manifest_dir),
+            manifest_dir.join("stdlib")
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
