@@ -164,6 +164,27 @@ pub enum BinaryOp {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct ArrayItem {
+    pub spread: bool,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StructKey {
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StructField {
+    pub key: StructKey,
+    pub spread: bool,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     Number { raw: String, span: Span },
     String { raw: String, span: Span },
@@ -185,6 +206,8 @@ pub enum Expr {
     Ternary { condition: Box<Expr>, when_true: Box<Expr>, when_false: Box<Expr>, span: Span },
     Unary { op: UnaryOp, operand: Box<Expr>, span: Span },
     Binary { op: BinaryOp, left: Box<Expr>, right: Box<Expr>, span: Span },
+    ArrayLiteral { items: Vec<ArrayItem>, span: Span },
+    StructLiteral { fields: Vec<StructField>, span: Span },
 }
 
 impl Expr {
@@ -203,7 +226,9 @@ impl Expr {
             | Expr::New { span, .. }
             | Expr::Ternary { span, .. }
             | Expr::Unary { span, .. }
-            | Expr::Binary { span, .. } => *span,
+            | Expr::Binary { span, .. }
+            | Expr::ArrayLiteral { span, .. }
+            | Expr::StructLiteral { span, .. } => *span,
             Expr::Ident(id) => id.span,
         }
     }

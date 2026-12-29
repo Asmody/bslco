@@ -529,6 +529,14 @@ impl<'a> Binder<'a> {
                 right: Box::new(self.bind_expr(right, locals)),
                 span: *span,
             },
+            Expr::ArrayLiteral { span, .. } | Expr::StructLiteral { span, .. } => {
+                self.diag(
+                    *span,
+                    "sem.unsupported_literal",
+                    "Литералы TypedBSL требуют реализации binder",
+                );
+                HirExpr::Undefined { span: *span }
+            }
         }
     }
 

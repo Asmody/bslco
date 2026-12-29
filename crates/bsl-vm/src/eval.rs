@@ -496,6 +496,11 @@ fn schedule_expr<'a>(
                 work.push(EvalTask::Expr(left));
             }
         },
+        Expr::ArrayLiteral { .. } | Expr::StructLiteral { .. } => {
+            return Err(vm.bsl_message_error(
+                "Литералы TypedBSL не поддерживаются в Вычислить".to_string(),
+            ));
+        }
     }
     Ok(())
 }
