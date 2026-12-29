@@ -6,12 +6,15 @@
 //! operating system's date-aware local-time APIs so DST rules follow the host
 //! zone instead of a hardcoded offset.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::OnceLock;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::decimal::Decimal;
 use crate::error::RuntimeError;
 use crate::heap::{Heap, HeapObject};
-use crate::value::Value;
+use crate::ops;
+use crate::runtime::Runtime;
+use crate::value::{Value, ValueTag};
 
 /// Ticks per second for BSL date values (0.0001-second resolution).
 pub const TICKS_PER_SECOND: i64 = bsl_abi::DATE_TICKS_PER_SECOND;
@@ -708,4 +711,377 @@ pub fn end_of_week_ticks(ticks: i64) -> i64 {
     let start = start_of_week_ticks(ticks);
     start
         .saturating_add((6 * SECONDS_PER_DAY + 23 * 3_600 + 59 * 60 + 59) * TICKS_PER_SECOND)
+}
+
+impl Runtime {
+    pub(crate) fn builtin_date(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 6 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "от 1 до 6 аргументов",
+                actual: args.len().to_string(),
+            });
+        }
+        if args.len() == 1 {
+            return self.date_from_single_value(args[0]);
+        }
+        if args.len() == 2 {
+            return Err(RuntimeError::Bsl(
+                "Неверное количество аргументов для функции Дата: ожидается 1 или от 3 до 6"
+                    .to_string(),
+            ));
+        }
+        let mut parts = [0i64; 6];
+        for (index, arg) in args.iter().copied().enumerate() {
+            if arg.tag() == ValueTag::Omitted {
+                continue;
+            }
+            parts[index] = ops::index_to_i64(&self.heap, arg)?;
+        }
+        date_value_from_parts(parts)
+    }
+
+    pub(crate) fn date_from_single_value(&mut self, value: Value) -> Result<Value, RuntimeError> {
+        match value.tag() {
+            ValueTag::Date | ValueTag::EmptyDate => Ok(value),
+            ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => Ok(Value::empty_date()),
+            ValueTag::Str => {
+                let text = ops::decode_string(&self.heap, value)?;
+                parse_date_function_text(&text)
+            }
+            _ => Err(RuntimeError::TypeMismatch {
+                expected: "Строка или Дата",
+                actual: ops::type_name(&self.heap, value),
+            }),
+        }
+    }
+
+    pub(crate) fn builtin_timezone_conversion(
+        &self,
+        name: &str,
+        args: &[Value],
+        to_local: bool,
+    ) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 2 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "от 1 до 2 аргументов",
+                actual: args.len().to_string(),
+            });
+        }
+        let offset_seconds = if let Some(timezone) = args.get(1).copied() {
+            if matches!(
+                timezone.tag(),
+                ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
+            ) {
+                None
+            } else if timezone.tag() == ValueTag::Str {
+                let text = ops::decode_string(&self.heap, timezone)?;
+                Some(crate::datetime::parse_gmt_offset(&text)?)
+            } else {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "Строка",
+                    actual: ops::type_name(&self.heap, timezone),
+                });
+            }
+        } else {
+            None
+        };
+        match args[0].tag() {
+            ValueTag::Date => {
+                let ticks = args[0].as_date_ticks().ok_or(RuntimeError::InvalidHandle)?;
+                let converted = if let Some(offset) = offset_seconds {
+                    let delta = offset.saturating_mul(crate::datetime::TICKS_PER_SECOND);
+                    if to_local {
+                        ticks.saturating_add(delta)
+                    } else {
+                        ticks.saturating_sub(delta)
+                    }
+                } else if to_local {
+                    crate::datetime::local_from_utc_ticks(ticks)
+                } else {
+                    crate::datetime::utc_from_local_ticks(ticks)
+                };
+                Ok(Value::date_ticks(converted))
+            }
+            ValueTag::EmptyDate => Ok(Value::empty_date()),
+            _ => Err(RuntimeError::TypeMismatch {
+                expected: "Дата",
+                actual: ops::type_name(&self.heap, args[0]),
+            }),
+        }
+    }
+
+    pub(crate) fn builtin_week_boundary(
+        &self,
+        name: &str,
+        args: &[Value],
+        start: bool,
+    ) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 1 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "1 аргумент",
+                actual: args.len().to_string(),
+            });
+        }
+        match args[0].tag() {
+            ValueTag::Date => {
+                let ticks = args[0].as_date_ticks().ok_or(RuntimeError::InvalidHandle)?;
+                let result = if start {
+                    crate::datetime::start_of_week_ticks(ticks)
+                } else {
+                    crate::datetime::end_of_week_ticks(ticks)
+                };
+                Ok(Value::date_ticks(result))
+            }
+            ValueTag::EmptyDate => Ok(Value::empty_date()),
+            _ => Err(RuntimeError::TypeMismatch {
+                expected: "Дата",
+                actual: ops::type_name(&self.heap, args[0]),
+            }),
+        }
+    }
+
+    pub(crate) fn builtin_date_component(
+        &self,
+        name: &str,
+        args: &[Value],
+        component: usize,
+    ) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 1 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "1 аргумент",
+                actual: args.len().to_string(),
+            });
+        }
+        let parts = match args[0].tag() {
+            ValueTag::Date => {
+                let ticks = args[0].as_date_ticks().ok_or(RuntimeError::InvalidHandle)?;
+                crate::datetime::ticks_to_parts(ticks)
+            }
+            ValueTag::EmptyDate => crate::datetime::DateTimeParts {
+                year: 1,
+                month: 1,
+                day: 1,
+                hour: 0,
+                minute: 0,
+                second: 0,
+            },
+            _ => {
+                return Err(RuntimeError::TypeMismatch {
+                    expected: "Дата",
+                    actual: ops::type_name(&self.heap, args[0]),
+                })
+            }
+        };
+        let value = match component {
+            0 => parts.year,
+            1 => parts.month,
+            2 => parts.day,
+            3 => parts.hour,
+            4 => parts.minute,
+            _ => parts.second,
+        };
+        Ok(Value::int(value))
+    }
+
+    pub(crate) fn builtin_current_date(
+        &mut self,
+        _name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if !args.is_empty() {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "0 аргументов",
+                actual: args.len().to_string(),
+            });
+        }
+        Ok(Value::date_ticks(crate::datetime::now_local_seconds_ticks()))
+    }
+
+    pub(crate) fn builtin_current_utc_date(
+        &mut self,
+        _name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if !args.is_empty() {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "0 аргументов",
+                actual: args.len().to_string(),
+            });
+        }
+        Ok(Value::date_ticks(crate::datetime::now_utc_seconds_ticks()))
+    }
+
+    pub(crate) fn builtin_timezone(
+        &mut self,
+        _name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if !args.is_empty() {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "0 аргументов",
+                actual: args.len().to_string(),
+            });
+        }
+        let offset = crate::datetime::current_gmt_offset_seconds();
+        let text = crate::datetime::format_gmt_offset(offset);
+        Ok(self.alloc_string(&text))
+    }
+
+    pub(crate) fn builtin_available_time_zones(
+        &mut self,
+        _name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if !args.is_empty() {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "0 аргументов",
+                actual: args.len().to_string(),
+            });
+        }
+        let mut values = Vec::new();
+        let mut minutes = -12 * 60i64;
+        while minutes <= 14 * 60 {
+            let text = crate::datetime::format_gmt_offset(minutes * 60);
+            values.push(self.alloc_string(&text));
+            minutes += 30;
+        }
+        Ok(self.alloc_array(values))
+    }
+
+    pub(crate) fn builtin_timezone_presentation(
+        &mut self,
+        _name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if args.len() != 1 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "1 аргумент",
+                actual: args.len().to_string(),
+            });
+        }
+        let text = if args[0].tag() == ValueTag::Str {
+            ops::decode_string(&self.heap, args[0])?
+        } else {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "Строка",
+                actual: ops::type_name(&self.heap, args[0]),
+            });
+        };
+        let offset = crate::datetime::parse_gmt_offset(&text)?;
+        let normalized = crate::datetime::format_gmt_offset(offset);
+        Ok(self.alloc_string(&normalized))
+    }
+
+    pub(crate) fn builtin_standard_time_offset(
+        &mut self,
+        _name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if !args.is_empty() {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "0 аргументов",
+                actual: args.len().to_string(),
+            });
+        }
+        let offset = crate::datetime::current_gmt_offset_seconds();
+        Ok(Value::int(offset))
+    }
+
+    pub(crate) fn builtin_current_universal_date_millis(
+        &mut self,
+        _name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        if !args.is_empty() {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "0 аргументов",
+                actual: args.len().to_string(),
+            });
+        }
+        static CLOCK_BASE: OnceLock<(Instant, i64)> = OnceLock::new();
+        let (start, base_millis) = CLOCK_BASE.get_or_init(|| {
+            let base = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_millis() as i64)
+                .unwrap_or(0);
+            (Instant::now(), base)
+        });
+        let millis = base_millis.saturating_add(start.elapsed().as_millis() as i64);
+        Ok(Value::int(millis))
+    }
+}
+
+fn parse_date_function_text(text: &str) -> Result<Value, RuntimeError> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(Value::empty_date());
+    }
+    let inner = if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    let digits: Vec<u8> = inner
+        .bytes()
+        .filter(|byte| byte.is_ascii_digit())
+        .map(|byte| byte - b'0')
+        .collect();
+    if !matches!(digits.len(), 8 | 12 | 14) {
+        return Err(RuntimeError::Bsl(format!("Некорректная дата: {text}")));
+    }
+    let number = |start: usize, end: usize| -> i64 {
+        digits[start..end]
+            .iter()
+            .fold(0i64, |value, &digit| value * 10 + i64::from(digit))
+    };
+    let year = number(0, 4);
+    let month = number(4, 6);
+    let day = number(6, 8);
+    let (hour, minute, second) = match digits.len() {
+        8 => (0, 0, 0),
+        12 => (number(8, 10), number(10, 12), 0),
+        _ => (number(8, 10), number(10, 12), number(12, 14)),
+    };
+    date_value_from_parts([year, month, day, hour, minute, second])
+}
+
+fn date_value_from_parts(parts: [i64; 6]) -> Result<Value, RuntimeError> {
+    let [year, month, day, hour, minute, second] = parts;
+    if parts.iter().all(|&part| part == 0) {
+        return Ok(Value::empty_date());
+    }
+    if year == 0
+        || !(1..=12).contains(&month)
+        || day < 1
+        || day > ops::days_in_month(year, month)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return Err(RuntimeError::Bsl(format!(
+            "Некорректная дата: {year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}"
+        )));
+    }
+    let days = ops::days_from_civil(year, month, day);
+    let seconds = days
+        .checked_mul(86_400)
+        .and_then(|value| value.checked_add(hour * 3_600 + minute * 60 + second))
+        .ok_or_else(|| RuntimeError::Bsl("Дата вне допустимого диапазона".to_string()))?;
+    Ok(Value::date(seconds))
 }

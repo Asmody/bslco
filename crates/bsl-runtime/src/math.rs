@@ -58,6 +58,41 @@ pub(crate) fn call_builtin(
     Some(result)
 }
 
+impl Runtime {
+    pub(crate) fn builtin_ceil(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+        if args.is_empty() {
+            return Err(RuntimeError::InsufficientArguments(name.to_string()));
+        }
+        if args.len() > 1 {
+            return Err(RuntimeError::TypeMismatch {
+                expected: "1 аргумент",
+                actual: args.len().to_string(),
+            });
+        }
+        match args[0].tag() {
+            ValueTag::Int => Ok(args[0]),
+            ValueTag::Decimal => {
+                let decimal = ops::decimal_from_value(&self.heap, args[0])?;
+                let scale = u32::from(decimal.scale());
+                let truncated = if scale == 0 {
+                    decimal.mantissa()
+                } else {
+                    decimal.mantissa() / 10i128.pow(scale)
+                };
+                if let Ok(value) = i64::try_from(truncated) {
+                    Ok(Value::int(value))
+                } else {
+                    Ok(self.alloc_decimal(Decimal::from_parts(truncated, 0)?))
+                }
+            }
+            _ => Err(RuntimeError::TypeMismatch {
+                expected: "Число",
+                actual: ops::type_name(&self.heap, args[0]),
+            }),
+        }
+    }
+}
+
 fn expect_args(
     name: &str,
     args: &[Value],

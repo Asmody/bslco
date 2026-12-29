@@ -64,3 +64,34 @@ fn filesystem_owns_file_protocol_and_builtins() {
         );
     }
 }
+
+#[test]
+fn datetime_and_math_own_time_and_math_builtins() {
+    let datetime = include_str!("../src/datetime.rs");
+    let math = include_str!("../src/math.rs");
+    let runtime = include_str!("../src/runtime.rs");
+    for symbol in [
+        "builtin_date",
+        "date_from_single_value",
+        "builtin_timezone_conversion",
+        "builtin_week_boundary",
+        "builtin_date_component",
+        "parse_date_function_text",
+        "date_value_from_parts",
+        "builtin_current_date",
+        "builtin_current_utc_date",
+        "builtin_timezone",
+        "builtin_available_time_zones",
+        "builtin_timezone_presentation",
+        "builtin_standard_time_offset",
+        "builtin_current_universal_date_millis",
+    ] {
+        assert!(datetime.contains(symbol), "datetime.rs must own {symbol}");
+        assert!(
+            !runtime.contains(&format!("fn {symbol}")),
+            "runtime.rs must not define {symbol}"
+        );
+    }
+    assert!(math.contains("builtin_ceil"), "math.rs must own builtin_ceil");
+    assert!(!runtime.contains("fn builtin_ceil"), "runtime.rs must not define builtin_ceil");
+}
