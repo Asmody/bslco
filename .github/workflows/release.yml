@@ -53,6 +53,7 @@ jobs:
         run: |
           mkdir -p dist
           cp target/release/bslco README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE dist/
+          cp -r crates/bsl-frontend/stdlib dist/stdlib
           tar -czf bslco-linux-x64.tar.gz -C dist .
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -60,6 +61,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/bslco.exe, README.md, CHANGELOG.md, LICENSE-MIT, LICENSE-APACHE dist/
+          Copy-Item crates/bsl-frontend/stdlib dist/stdlib -Recurse
           Compress-Archive -Path dist/* -DestinationPath bslco-windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:
