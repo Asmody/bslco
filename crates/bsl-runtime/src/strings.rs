@@ -661,6 +661,9 @@ fn replace_all(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, Ru
 
 type LocalizedTemplate = Rc<Vec<(String, String)>>;
 
+// Bounded per-thread cache of parsed localized-string templates (`НСтр`/
+// `NStr`). Limited to `LOCALIZED_CACHE_LIMIT` (128) entries and cleared on
+// overflow; it only avoids re-parsing, not shared runtime state.
 thread_local! {
     static LOCALIZED_CACHE: RefCell<HashMap<String, LocalizedTemplate>> =
         RefCell::new(HashMap::new());

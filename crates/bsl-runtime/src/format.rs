@@ -77,6 +77,9 @@ pub(crate) fn format_value(
 
 type ParsedFormat = Rc<HashMap<String, Directive>>;
 
+// Bounded per-thread cache of parsed `Формат`/`Format` templates. Limited to
+// `FORMAT_CACHE_LIMIT` (256) entries and cleared on overflow; it only avoids
+// re-parsing, not shared runtime state.
 thread_local! {
     static FORMAT_CACHE: RefCell<HashMap<String, ParsedFormat>> = RefCell::new(HashMap::new());
 }
