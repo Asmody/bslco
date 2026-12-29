@@ -261,19 +261,31 @@ impl<'a> LoadState<'a> {
         bases.extend(self.loader.search_paths.iter().cloned());
 
         let import_path = Path::new(import);
-        let has_os_ext = import_path
+        let has_bsl_ext = import_path
             .extension()
             .and_then(|ext| ext.to_str())
-            .map(|ext| ext.eq_ignore_ascii_case("os"))
+            .map(|ext| ext.eq_ignore_ascii_case("os") || ext.eq_ignore_ascii_case("tbsl"))
             .unwrap_or(false);
+        let importer_is_tbsl = importer
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.eq_ignore_ascii_case("tbsl"))
+            .unwrap_or(false);
+        let extensions: [&str; 2] = if importer_is_tbsl {
+            ["tbsl", "os"]
+        } else {
+            ["os", "tbsl"]
+        };
 
         // File and package-loader resolution keep their original precedence.
         for base in &bases {
             let mut candidates = Vec::new();
-            if has_os_ext {
+            if has_bsl_ext {
                 candidates.push(base.join(import_path));
             } else {
-                candidates.push(base.join(format!("{import}.os")));
+                for extension in extensions {
+                    candidates.push(base.join(format!("{import}.{extension}")));
+                }
                 candidates.push(base.join(import_path));
                 candidates.push(base.join(import_path).join("package-loader.os"));
             }
@@ -283,7 +295,7 @@ impl<'a> LoadState<'a> {
                 }
             }
         }
-        if !has_os_ext {
+        if !has_bsl_ext {
             for base in &bases {
                 let candidate = base.join(import_path);
                 if candidate.is_dir() {
@@ -330,7 +342,7 @@ fn collect_os_files_into(directory: &Path, files: &mut Vec<PathBuf>) {
 fn is_os_file(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .map(|ext| ext.eq_ignore_ascii_case("os"))
+        .map(|ext| ext.eq_ignore_ascii_case("os") || ext.eq_ignore_ascii_case("tbsl"))
         .unwrap_or(false)
 }
 

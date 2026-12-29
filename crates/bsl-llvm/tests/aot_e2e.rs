@@ -1766,3 +1766,30 @@ fn e2e_one_c_regex_global_api_matches_vm() {
         expected_error: None,
     });
 }
+
+#[test]
+fn e2e_tbsl_literals_and_spreads() {
+    let source = r#"
+Перем A, B, S, T;
+A = [1, 2];
+B = [...A, 3];
+S = {Имя: "Иван", Возраст: 30};
+T = {...S, Возраст: 31};
+Сообщить(B.Количество());
+Сообщить(B[2]);
+Сообщить(T.Имя);
+Сообщить(T.Возраст);
+"#;
+    run_differential(DifferentialCase {
+        name: "tbsl_literals",
+        files: &[("main.tbsl", source)],
+        main: "main.tbsl",
+        expected_stdout: "3
+3
+Иван
+31
+",
+        expected_exit: 0,
+        expected_error: None,
+    });
+}
