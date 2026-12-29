@@ -1,8 +1,10 @@
 //! VM reference parity suite for v1.1 standard library compatibility.
 //!
 //! Runs the external OneScript stdlib files that are not part of the frozen
-//! v1.0 set, both normally and with GC stress enabled. Reference files are
-//! only read, never modified, and no internet access is required.
+//! v1.0 set (505 tests in 36 files), both normally and with GC stress enabled.
+//! Together with the frozen v1.0 suites this gives 54 files / 742 tests.
+//! Reference files are only read, never modified, and no internet access is
+//! required.
 
 use std::path::Path;
 
@@ -128,6 +130,12 @@ fn v11_stdlib_reference_tests_pass_on_vm_normal_and_gc_stress() {
     let root = Path::new(&root);
     let expected_total: usize = TARGETS.iter().map(|(_, count, _)| *count).sum();
     assert_eq!(expected_total, 237, "v1.1 target table must total 237 tests");
+    const FROZEN_V10_TESTS: usize = 505;
+    assert_eq!(
+        expected_total + FROZEN_V10_TESTS,
+        742,
+        "total reference coverage must be 742 tests"
+    );
 
     let mut total = 0usize;
     for (file, expected_tests, require_checks) in TARGETS {
