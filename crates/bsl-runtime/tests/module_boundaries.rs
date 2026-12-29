@@ -20,3 +20,29 @@ fn streams_owns_text_io_protocol() {
         );
     }
 }
+
+#[test]
+fn filesystem_owns_file_protocol_and_builtins() {
+    let filesystem = include_str!("../src/filesystem.rs");
+    let runtime = include_str!("../src/runtime.rs");
+    for symbol in [
+        "is_file_method",
+        "file_source",
+        "file_member_get",
+        "call_file_method",
+        "builtin_temp_file_name",
+        "builtin_delete_files",
+        "builtin_copy_file",
+        "builtin_move_file",
+        "builtin_environment_variable",
+        "builtin_create_directory",
+        "builtin_find_files",
+        "builtin_path_kind",
+    ] {
+        assert!(filesystem.contains(symbol), "filesystem.rs must own {symbol}");
+        assert!(
+            !runtime.contains(&format!("fn {symbol}")),
+            "runtime.rs must not define {symbol}"
+        );
+    }
+}

@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use crate::args::single_builtin_arg;
 use crate::collections;
 use crate::decimal::Decimal;
 use crate::error::RuntimeError;
@@ -1090,7 +1091,7 @@ impl Runtime {
             ObjectKind::DataWriter => {
                 self.member_bound_or_unknown(object, name, crate::streams::is_data_writer_method(name))
             }
-            ObjectKind::File => file_member_get(self, object_id, name),
+            ObjectKind::File => crate::filesystem::file_member_get(self, object_id, name),
             ObjectKind::RegexPattern => {
                 if let Some(value) = crate::regex::pattern_member_get(self, object_id, name)? {
                     Ok(value)
@@ -1734,7 +1735,7 @@ impl Runtime {
             ObjectKind::DataWriter => {
                 crate::streams::call_data_writer_method(self, object_id, name, args)
             }
-            ObjectKind::File => call_file_method(self, object_id, name, args),
+            ObjectKind::File => crate::filesystem::call_file_method(self, object_id, name, args),
             ObjectKind::RegexPattern => {
                 crate::regex::call_pattern_method(self, object_id, name, args)
             }
@@ -2408,248 +2409,6 @@ impl Runtime {
         }
     }
 
-    fn builtin_temp_file_name(
-        &mut self,
-        _name: &str,
-        args: &[Value],
-    ) -> Result<Value, RuntimeError> {
-        if args.len() > 1 {
-            return Err(RuntimeError::TypeMismatch {
-                expected: "от 0 до 1 аргументов",
-                actual: args.len().to_string(),
-            });
-        }
-        let extension = match args.first().copied() {
-            None => None,
-            Some(value)
-                if matches!(
-                    value.tag(),
-                    ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null
-                ) =>
-            {
-                None
-            }
-            Some(value) if value.tag() == ValueTag::Str => {
-                let raw = ops::decode_string(&self.heap, value)?;
-                let cleaned = filesystem::sanitize_path(&raw);
-                let trimmed = cleaned.trim();
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed.to_string())
-                }
-            }
-            Some(value) => {
-                return Err(RuntimeError::TypeMismatch {
-                    expected: "Строка",
-                    actual: ops::type_name(&self.heap, value),
-                })
-            }
-        };
-        Ok(self.alloc_string(&filesystem::temp_file_name(extension.as_deref())))
-    }
-
-    fn builtin_delete_files(
-        &mut self,
-        name: &str,
-        args: &[Value],
-    ) -> Result<Value, RuntimeError> {
-        if args.is_empty() {
-            return Err(RuntimeError::InsufficientArguments(name.to_string()));
-        }
-        if args.len() > 2 {
-            return Err(RuntimeError::TypeMismatch {
-                expected: "от 1 до 2 аргументов",
-                actual: args.len().to_string(),
-            });
-        }
-        let path_arg = args[0];
-        if path_arg.tag() != ValueTag::Str {
-            return Err(RuntimeError::TypeMismatch {
-                expected: "Строка",
-                actual: ops::type_name(&self.heap, path_arg),
-            });
-        }
-        let text = ops::decode_string(&self.heap, path_arg)?;
-        if args.len() == 2 {
-            let mask_arg = args[1];
-            let mask = match mask_arg.tag() {
-                ValueTag::Str => ops::decode_string(&self.heap, mask_arg)?,
-                ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => {
-                    filesystem::all_files_mask().to_string()
-                }
-                _ => {
-                    return Err(RuntimeError::TypeMismatch {
-                        expected: "Строка",
-                        actual: ops::type_name(&self.heap, mask_arg),
-                    })
-                }
-            };
-            filesystem::delete_files_matching(&text, &mask)?;
-        } else {
-            filesystem::delete_path(&text)?;
-        }
-        Ok(Value::undefined())
-    }
-
-    fn builtin_copy_file(
-        &mut self,
-        name: &str,
-        args: &[Value],
-    ) -> Result<Value, RuntimeError> {
-        if args.len() < 2 {
-            return Err(RuntimeError::InsufficientArguments(name.to_string()));
-        }
-        if args.len() > 2 {
-            return Err(RuntimeError::TypeMismatch {
-                expected: "2 аргумента",
-                actual: args.len().to_string(),
-            });
-        }
-        for arg in args {
-            if arg.tag() != ValueTag::Str {
-                return Err(RuntimeError::TypeMismatch {
-                    expected: "Строка",
-                    actual: ops::type_name(&self.heap, *arg),
-                });
-            }
-        }
-        let source = ops::decode_string(&self.heap, args[0])?;
-        let destination = ops::decode_string(&self.heap, args[1])?;
-        if crate::http::is_http_url(&source) {
-            crate::http::copy_url_to_file(&source, &destination, None)?;
-        } else {
-            filesystem::copy_file(&source, &destination)?;
-        }
-        Ok(Value::undefined())
-    }
-
-    fn builtin_move_file(
-        &mut self,
-        name: &str,
-        args: &[Value],
-    ) -> Result<Value, RuntimeError> {
-        if args.len() < 2 {
-            return Err(RuntimeError::InsufficientArguments(name.to_string()));
-        }
-        if args.len() > 2 {
-            return Err(RuntimeError::TypeMismatch {
-                expected: "2 аргумента",
-                actual: args.len().to_string(),
-            });
-        }
-        for arg in args {
-            if arg.tag() != ValueTag::Str {
-                return Err(RuntimeError::TypeMismatch {
-                    expected: "Строка",
-                    actual: ops::type_name(&self.heap, *arg),
-                });
-            }
-        }
-        let source = ops::decode_string(&self.heap, args[0])?;
-        let destination = ops::decode_string(&self.heap, args[1])?;
-        if crate::http::is_http_url(&source) {
-            crate::http::move_url_to_file(&source, &destination, None)?;
-        } else {
-            filesystem::move_file(&source, &destination)?;
-        }
-        Ok(Value::undefined())
-    }
-
-    fn builtin_environment_variable(
-        &mut self,
-        name: &str,
-        args: &[Value],
-    ) -> Result<Value, RuntimeError> {
-        let arg = single_builtin_arg(name, args)?;
-        if arg.tag() != ValueTag::Str {
-            return Err(RuntimeError::TypeMismatch {
-                expected: "Строка",
-                actual: ops::type_name(&self.heap, arg),
-            });
-        }
-        let variable = ops::decode_string(&self.heap, arg)?;
-        match std::env::var_os(&variable) {
-            Some(value) => Ok(self.alloc_string(&value.to_string_lossy())),
-            None => Ok(Value::undefined()),
-        }
-    }
-
-    fn builtin_create_directory(
-        &mut self,
-        name: &str,
-        args: &[Value],
-    ) -> Result<Value, RuntimeError> {
-        if args.is_empty() {
-            return Err(RuntimeError::InsufficientArguments(name.to_string()));
-        }
-        if args.len() > 1 {
-            return Err(RuntimeError::TypeMismatch {
-                expected: "1 аргумент",
-                actual: args.len().to_string(),
-            });
-        }
-        let arg = args[0];
-        if arg.tag() != ValueTag::Str {
-            return Err(RuntimeError::TypeMismatch {
-                expected: "Строка",
-                actual: ops::type_name(&self.heap, arg),
-            });
-        }
-        let text = ops::decode_string(&self.heap, arg)?;
-        filesystem::create_directory(&text)?;
-        Ok(Value::undefined())
-    }
-
-    fn builtin_find_files(
-        &mut self,
-        name: &str,
-        args: &[Value],
-    ) -> Result<Value, RuntimeError> {
-        if args.is_empty() {
-            return Err(RuntimeError::InsufficientArguments(name.to_string()));
-        }
-        if args.len() > 3 {
-            return Err(RuntimeError::TypeMismatch {
-                expected: "от 1 до 3 аргументов",
-                actual: args.len().to_string(),
-            });
-        }
-        let path_arg = args[0];
-        if path_arg.tag() != ValueTag::Str {
-            return Err(RuntimeError::TypeMismatch {
-                expected: "Строка",
-                actual: ops::type_name(&self.heap, path_arg),
-            });
-        }
-        let path = ops::decode_string(&self.heap, path_arg)?;
-        let mask = match args.get(1).copied() {
-            None => None,
-            Some(value) if matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null) => None,
-            Some(value) if value.tag() == ValueTag::Str => {
-                Some(ops::decode_string(&self.heap, value)?)
-            }
-            Some(value) => {
-                return Err(RuntimeError::TypeMismatch {
-                    expected: "Строка",
-                    actual: ops::type_name(&self.heap, value),
-                })
-            }
-        };
-        let recursive = match args.get(2).copied() {
-            None => false,
-            Some(value) if matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null) => false,
-            Some(value) => ops::to_bool(&self.heap, value)?,
-        };
-        let paths = filesystem::find_files(&path, mask.as_deref(), recursive)?;
-        let mut items = Vec::with_capacity(paths.len());
-        for path in paths {
-            let id = self.heap.alloc(HeapObject::File(FileState { source: path }));
-            items.push(Value::obj(id));
-        }
-        Ok(self.alloc_array(items))
-    }
-
     fn builtin_pause(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
         if args.is_empty() {
             return Err(RuntimeError::InsufficientArguments(name.to_string()));
@@ -2969,35 +2728,6 @@ impl Runtime {
             }
         };
         Ok(self.alloc_string(&decoded))
-    }
-
-    fn builtin_path_kind(
-        &mut self,
-        name: &str,
-        args: &[Value],
-        directory: bool,
-    ) -> Result<Value, RuntimeError> {
-        if args.is_empty() {
-            return Err(RuntimeError::InsufficientArguments(name.to_string()));
-        }
-        if args.len() > 1 {
-            return Err(RuntimeError::TypeMismatch {
-                expected: "1 аргумент",
-                actual: args.len().to_string(),
-            });
-        }
-        if args[0].tag() != ValueTag::Str {
-            return Err(RuntimeError::TypeMismatch {
-                expected: "Строка",
-                actual: ops::type_name(&self.heap, args[0]),
-            });
-        }
-        let raw = ops::decode_string(&self.heap, args[0])?;
-        Ok(Value::bool(if directory {
-            filesystem::is_directory_path(&raw)
-        } else {
-            filesystem::is_file_path(&raw)
-        }))
     }
 
     fn value_is_filled(&self, value: Value) -> Result<bool, RuntimeError> {
@@ -3994,97 +3724,6 @@ fn is_reflector_method(name: &str) -> bool {
     )
 }
 
-fn is_file_method(name: &str) -> bool {
-    matches!(
-        crate::ops::lower_name(name).as_str(),
-        "существует"
-            | "exists"
-            | "размер"
-            | "size"
-            | "этофайл"
-            | "isfile"
-            | "этокаталог"
-            | "isdir"
-            | "получитьвремясоздания"
-            | "getcreationtime"
-            | "получитьвремяизменения"
-            | "getlastwritetime"
-    )
-}
-
-fn file_source(runtime: &Runtime, id: ObjId) -> Result<String, RuntimeError> {
-    match runtime.heap.get(id)? {
-        HeapObject::File(state) => Ok(state.source.clone()),
-        _ => Err(RuntimeError::InvalidOperand(
-            "Ожидался объект Файл".to_string(),
-        )),
-    }
-}
-
-fn file_member_get(
-    runtime: &mut Runtime,
-    id: ObjId,
-    name: &str,
-) -> Result<Value, RuntimeError> {
-    if is_file_method(name) {
-        return Ok(runtime.make_bound_method(Value::obj(id), name));
-    }
-    let source = file_source(runtime, id)?;
-    let parts = filesystem::path_parts(&source);
-    let value = match crate::ops::lower_name(name).as_str() {
-        "источник" => source,
-        "полноеимя" => source.clone(),
-        "путь" => parts.parent_trailing,
-        "каталог" => parts.parent_plain,
-        "имя" => parts.name,
-        "имябезрасширения" => parts.stem,
-        "расширение" => parts.extension,
-        _ => return Err(RuntimeError::UnknownMember(name.to_string())),
-    };
-    Ok(runtime.alloc_string(&value))
-}
-
-fn call_file_method(
-    runtime: &mut Runtime,
-    id: ObjId,
-    name: &str,
-    args: &[Value],
-) -> Result<Value, RuntimeError> {
-    let args = runtime.deref_args(args)?;
-    if !args.is_empty() {
-        return Err(RuntimeError::TypeMismatch {
-            expected: "0 аргументов",
-            actual: args.len().to_string(),
-        });
-    }
-    let source = file_source(runtime, id)?;
-    match crate::ops::lower_name(name).as_str() {
-        "существует" | "exists" => Ok(Value::bool(filesystem::exists(&source))),
-        "размер" | "size" => Ok(Value::int(filesystem::file_size(&source))),
-        "этофайл" | "isfile" => {
-            let metadata = filesystem::metadata_kind(&source)?;
-            Ok(Value::bool(metadata.is_file()))
-        }
-        "этокаталог" | "isdir" => {
-            let metadata = filesystem::metadata_kind(&source)?;
-            Ok(Value::bool(metadata.is_dir()))
-        }
-        "получитьвремясоздания" | "getcreationtime" => {
-            match filesystem::created_time(&source) {
-                Some(ticks) => Ok(Value::date_ticks(ticks)),
-                None => Ok(Value::undefined()),
-            }
-        }
-        "получитьвремяизменения" | "getlastwritetime" => {
-            match filesystem::modified_time(&source) {
-                Some(ticks) => Ok(Value::date_ticks(ticks)),
-                None => Ok(Value::undefined()),
-            }
-        }
-        _ => Err(RuntimeError::UnknownMethod(name.to_string())),
-    }
-}
-
 #[derive(Clone, Copy)]
 enum ObjectKind {
     Array,
@@ -4252,19 +3891,6 @@ fn constructor_type_error(heap: &Heap, label: &str, value: Value) -> RuntimeErro
 
 fn missing_constructor_error(type_name: &str) -> RuntimeError {
     RuntimeError::Bsl(format!("Конструктор не найден ({type_name})"))
-}
-
-fn single_builtin_arg(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
-    if args.is_empty() {
-        return Err(RuntimeError::InsufficientArguments(name.to_string()));
-    }
-    if args.len() > 1 {
-        return Err(RuntimeError::TypeMismatch {
-            expected: "1 аргумент",
-            actual: args.len().to_string(),
-        });
-    }
-    Ok(args[0])
 }
 
 fn parse_date_function_text(text: &str) -> Result<Value, RuntimeError> {

@@ -73,3 +73,16 @@ pub(crate) fn structure_get(heap: &Heap, id: ObjId, name: &str) -> Option<Value>
         _ => None,
     }
 }
+
+pub(crate) fn single_builtin_arg(name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+    if args.is_empty() {
+        return Err(RuntimeError::InsufficientArguments(name.to_string()));
+    }
+    if args.len() > 1 {
+        return Err(RuntimeError::TypeMismatch {
+            expected: "1 аргумент",
+            actual: args.len().to_string(),
+        });
+    }
+    Ok(args[0])
+}
