@@ -1,6 +1,7 @@
 pub mod aot;
 pub mod aot_test;
 pub mod builtins;
+pub mod binary_buffer;
 pub mod bitwise;
 pub mod collections;
 pub mod datetime;

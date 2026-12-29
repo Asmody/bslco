@@ -69,7 +69,7 @@ pub(crate) fn call_builtin(
         "получитьстрокуиздвоичныхданных" | "getstringfrombinarydata" => {
             Some(string_from_binary_data_builtin(runtime, name, args))
         }
-        _ => None,
+        _ => crate::binary_buffer::call_builtin(runtime, name, args),
     }
 }
 
@@ -304,23 +304,11 @@ pub(crate) fn string_to_binary_bytes(
     encoding: Option<TextEncoding>,
     add_bom: bool,
 ) -> Vec<u8> {
-    match encoding {
-        None => text.as_bytes().to_vec(),
-        Some(TextEncoding::Utf8) => {
-            let mut bytes = Vec::new();
-            if add_bom {
-                bytes.extend_from_slice(&filesystem::UTF8_BOM);
-            }
-            bytes.extend_from_slice(text.as_bytes());
-            bytes
-        }
-        Some(TextEncoding::Utf8NoBom) => text.as_bytes().to_vec(),
-        Some(TextEncoding::Ansi) => filesystem::encode_text(text, TextEncoding::Ansi),
-    }
+    filesystem::encode_binary_text(text, encoding.unwrap_or(TextEncoding::Utf8NoBom), add_bom)
 }
 
 pub(crate) fn binary_bytes_to_string(bytes: &[u8], encoding: Option<TextEncoding>) -> String {
-    filesystem::decode_text(bytes, encoding)
+    filesystem::decode_binary_text(bytes, encoding)
 }
 
 fn binary_data_from_string_builtin(

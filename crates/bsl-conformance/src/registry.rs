@@ -42,6 +42,7 @@ fn build_standard_registry() -> ContextRegistry {
         ("СистемнаяИнформация", &["SystemInfo"][..]),
         ("ПотокВПамяти", &["MemoryStream"][..]),
         ("ДвоичныеДанные", &["BinaryData"][..]),
+        ("БуферДвоичныхДанных", &["BinaryBuffer"][..]),
         ("ЗаписьДанных", &["DataWriter"][..]),
         ("ТекстовыйДокумент", &["TextDocument"][..]),
         ("РегулярноеВыражение", &["Regex"][..]),
@@ -94,11 +95,29 @@ fn build_standard_registry() -> ContextRegistry {
         "КодировкаТекста",
         "ПозицияВПотоке",
         "ФорматДатыJSON",
+        "ПорядокБайтов",
+        "ХешФункция",
+        "СтатусСообщения",
     ] {
         registry.register_global_property(name, &[]);
     }
     registry.register_global_property("Символы", &["Chars"]);
     registry.register_global_property("ФоновыеЗадания", &["BackgroundJobs"]);
+
+    registry.register_global_function(
+        "Мин",
+        &["Min"],
+        vec![ParamInfo::required("Аргумент1").by_value().variadic()],
+        true,
+    );
+    registry.register_global_function(
+        "Макс",
+        &["Max"],
+        vec![ParamInfo::required("Аргумент1").by_value().variadic()],
+        true,
+    );
+
+
 
     let mut register = |name: &str, aliases: &[&str], required: usize, optional: usize| {
         let mut params = Vec::with_capacity(required + optional);
@@ -253,18 +272,28 @@ fn build_standard_registry() -> ContextRegistry {
     register("ATan", &[], 1, 0);
     register("Exp", &[], 1, 0);
     register("Pow", &[], 2, 0);
-    registry.register_global_function(
-        "Мин",
-        &["Min"],
-        vec![ParamInfo::required("Аргумент1").by_value().variadic()],
-        true,
-    );
-    registry.register_global_function(
-        "Макс",
-        &["Max"],
-        vec![ParamInfo::required("Аргумент1").by_value().variadic()],
-        true,
-    );
-
+    register("ПолучитьБуферДвоичныхДанныхИзСтроки", &[], 1, 2);
+    register("ПолучитьСтрокуИзБуфераДвоичныхДанных", &[], 1, 1);
+    register("ПолучитьДвоичныеДанныеИзБуфераДвоичныхДанных", &[], 1, 0);
+    register("ПолучитьБуферДвоичныхДанныхИзДвоичныхДанных", &[], 1, 0);
+    register("ПолучитьHexСтрокуИзДвоичныхДанных", &[], 1, 0);
+    register("ПолучитьHexСтрокуИзБуфераДвоичныхДанных", &[], 1, 0);
+    register("ПолучитьДвоичныеДанныеИзHexСтроки", &[], 1, 0);
+    register("ПолучитьБуферДвоичныхДанныхИзHexСтроки", &[], 1, 0);
+    register("ПолучитьБуферДвоичныхДанныхИзHexБуфераДвоичныхДанных", &[], 1, 0);
+    register("ПолучитьДвоичныеДанныеИзHexДвоичныхДанных", &[], 1, 0);
+    register("ПолучитьHexБуферДвоичныхДанныхИзБуфераДвоичныхДанных", &[], 1, 0);
+    register("ПолучитьHexДвоичныеДанныеИзДвоичныхДанных", &[], 1, 0);
+    register("ПолучитьBase64СтрокуИзДвоичныхДанных", &[], 1, 0);
+    register("ПолучитьBase64СтрокуИзБуфераДвоичныхДанных", &[], 1, 0);
+    register("ПолучитьДвоичныеДанныеИзBase64Строки", &[], 1, 0);
+    register("ПолучитьБуферДвоичныхДанныхИзBase64Строки", &[], 1, 0);
+    register("ПолучитьДвоичныеДанныеИзBase64ДвоичныхДанных", &[], 1, 0);
+    register("ПолучитьBase64БуферДвоичныхДанныхИзБуфераДвоичныхДанных", &[], 1, 0);
+    register("ПолучитьБуферДвоичныхДанныхИзBase64БуфераДвоичныхДанных", &[], 1, 0);
+    register("ПолучитьBase64ДвоичныеДанныеИзДвоичныхДанных", &[], 1, 0);
+    register("СоединитьДвоичныеДанные", &[], 1, 0);
+    register("РазделитьДвоичныеДанные", &[], 2, 0);
+    register("СокрП", &[], 1, 0);
     registry
 }

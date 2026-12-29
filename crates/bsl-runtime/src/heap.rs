@@ -85,6 +85,10 @@ pub enum TextEncoding {
     Utf8NoBom,
     Utf8,
     Ansi,
+    Oem,
+    Utf16,
+    Utf16Be,
+    Utf32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -156,6 +160,23 @@ impl PartialEq for MemoryStreamState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BinaryDataState {
     pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BinaryBufferState {
+    pub storage: Rc<RefCell<Vec<u8>>>,
+    pub start: usize,
+    pub len: usize,
+    pub read_only: bool,
+}
+
+impl PartialEq for BinaryBufferState {
+    fn eq(&self, other: &Self) -> bool {
+        self.start == other.start
+            && self.len == other.len
+            && self.read_only == other.read_only
+            && *self.storage.borrow() == *other.storage.borrow()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -543,6 +564,7 @@ pub enum HeapObject {
     File(FileState),
     MemoryStream(MemoryStreamState),
     BinaryData(BinaryDataState),
+    BinaryBuffer(BinaryBufferState),
     DataWriter(DataWriterState),
     RegexPattern(Box<RegexPatternState>),
     RegexMatchCollection(RegexMatchCollectionState),
@@ -918,6 +940,7 @@ fn collect_children(object: &HeapObject, out: &mut Vec<ObjId>) {
         | HeapObject::File(_)
         | HeapObject::MemoryStream(_)
         | HeapObject::BinaryData(_)
+        | HeapObject::BinaryBuffer(_)
         | HeapObject::DataWriter(_)
         | HeapObject::RegexPattern(_)
         | HeapObject::RegexMatchCollection(_)

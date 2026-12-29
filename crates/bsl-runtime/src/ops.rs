@@ -565,6 +565,7 @@ pub(crate) fn type_name_static(heap: &Heap, value: Value) -> Option<&'static str
                 Ok(HeapObject::File(_)) => Some("Файл"),
                 Ok(HeapObject::MemoryStream(_)) => Some("ПотокВПамяти"),
                 Ok(HeapObject::BinaryData(_)) => Some("ДвоичныеДанные"),
+                Ok(HeapObject::BinaryBuffer(_)) => Some("БуферДвоичныхДанных"),
                 Ok(HeapObject::DataWriter(_)) => Some("ЗаписьДанных"),
                 Ok(HeapObject::RegexPattern(_)) => Some("РегулярноеВыражение"),
                 Ok(HeapObject::RegexMatchCollection(_)) => {
@@ -675,6 +676,7 @@ fn value_to_string_at(
                 HeapObject::File(_) => Ok("Файл".to_string()),
                 HeapObject::MemoryStream(_) => Ok("ПотокВПамяти".to_string()),
                 HeapObject::BinaryData(_) => Ok("ДвоичныеДанные".to_string()),
+                HeapObject::BinaryBuffer(_) => Ok("БуферДвоичныхДанных".to_string()),
                 HeapObject::DataWriter(_) => Ok("ЗаписьДанных".to_string()),
                 HeapObject::RegexPattern(_) => Ok("РегулярноеВыражение".to_string()),
                 HeapObject::RegexMatchCollection(_) => {

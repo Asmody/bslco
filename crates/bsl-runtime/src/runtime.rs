@@ -396,9 +396,13 @@ impl Runtime {
         let simple_enum =
             self.alloc_enum_type("ПростоПеречисление", &["Элемент1", "Элемент2"]);
         self.set_named_global("простоперечисление", simple_enum);
-        let text_encoding =
-            self.alloc_enum_type("КодировкаТекста", &["ANSI", "UTF8NoBOM", "UTF8"]);
+        let text_encoding = self.alloc_enum_type(
+            "КодировкаТекста",
+            &["ANSI", "OEM", "UTF8NoBOM", "UTF8", "UTF16"],
+        );
         self.set_named_global("КодировкаТекста", text_encoding);
+        let byte_order = self.alloc_enum_type("ПорядокБайтов", &["LittleEndian", "BigEndian"]);
+        self.set_named_global("ПорядокБайтов", byte_order);
         let stream_position =
             self.alloc_enum_type("ПозицияВПотоке", &["Начало", "Конец", "Текущая"]);
         self.set_named_global("ПозицияВПотоке", stream_position);
@@ -678,6 +682,17 @@ impl Runtime {
             ObjectKind::MemoryStream => {
                 self.member_bound_or_unknown(object, name, crate::streams::is_memory_stream_method(name))
             }
+            ObjectKind::BinaryBuffer => {
+                if let Some(value) = crate::binary_buffer::get_property(self, object_id, name)? {
+                    Ok(value)
+                } else {
+                    self.member_bound_or_unknown(
+                        object,
+                        name,
+                        crate::binary_buffer::is_buffer_method(name),
+                    )
+                }
+            }
             ObjectKind::BinaryData => {
                 self.member_bound_or_unknown(object, name, crate::streams::is_binary_data_method(name))
             }
@@ -892,6 +907,7 @@ impl Runtime {
             | ObjectKind::TextReader
             | ObjectKind::MemoryStream
             | ObjectKind::BinaryData
+            | ObjectKind::BinaryBuffer
             | ObjectKind::DataWriter
             | ObjectKind::File
             | ObjectKind::Array
@@ -968,6 +984,16 @@ impl Runtime {
                     ObjectKind::TreeRows => {
                         tree::tree_rows_index_get(self, object_id, index)
                     }
+                    ObjectKind::BinaryBuffer => {
+                        let position = ops::index_to_i64(&self.heap, index)?;
+                        crate::binary_buffer::get_property(self, object_id, "размер")?;
+                        crate::binary_buffer::call_method(
+                            self,
+                            object_id,
+                            "Получить",
+                            &[Value::int(position)],
+                        )
+                    }
                     ObjectKind::RegexMatchCollection => {
                         crate::regex::match_collection_index_get(self, object_id, index)
                     }
@@ -1042,6 +1068,17 @@ impl Runtime {
                     ObjectKind::FixedStructure => Err(collections::read_only_error()),
                     ObjectKind::Map | ObjectKind::FixedMap => {
                         collections::map_set(&mut self.heap, object_id, index, value)
+                    }
+                    ObjectKind::BinaryBuffer => {
+                        let position = ops::index_to_i64(&self.heap, index)?;
+                        let byte = ops::index_to_i64(&self.heap, value)?;
+                        crate::binary_buffer::call_method(
+                            self,
+                            object_id,
+                            "Установить",
+                            &[Value::int(position), Value::int(byte)],
+                        )?;
+                        Ok(())
                     }
                     ObjectKind::ValueList | ObjectKind::ValueListItem => {
                         Err(collections::read_only_error())
@@ -1198,6 +1235,9 @@ impl Runtime {
             }
             ObjectKind::MemoryStream => {
                 crate::streams::call_memory_stream_method(self, object_id, name, args)
+            }
+            ObjectKind::BinaryBuffer => {
+                crate::binary_buffer::call_method(self, object_id, name, args)
             }
             ObjectKind::BinaryData => {
                 crate::streams::call_binary_data_method(self, object_id, name, args)
@@ -2836,6 +2876,7 @@ impl Runtime {
             }
             "потоквпамяти" | "memorystream" => crate::streams::new_memory_stream(self, &args),
             "двоичныеданные" | "binarydata" => crate::streams::new_binary_data(self, &args),
+            "буфердвоичныхданных" | "binarybuffer" => crate::binary_buffer::new_buffer(self, &args),
             "записьданных" | "datawriter" => crate::streams::new_data_writer(self, &args),
             "таблицазначений" | "valuetable" => Ok(table::new_value_table(self)),
             "деревозначений" | "valuetree" => Ok(tree::new_value_tree(self)),
@@ -3244,6 +3285,7 @@ impl Runtime {
                     | HeapObject::TextDocument(_)
                     | HeapObject::MemoryStream(_)
                     | HeapObject::BinaryData(_)
+                    | HeapObject::BinaryBuffer(_)
                     | HeapObject::DataWriter(_)
                     | HeapObject::File(_)
                     | HeapObject::RegexPattern(_)
@@ -4087,6 +4129,7 @@ enum ObjectKind {
     TextDocument,
     MemoryStream,
     BinaryData,
+    BinaryBuffer,
     DataWriter,
     File,
     RegexPattern,
@@ -4139,6 +4182,7 @@ fn classify_object(heap: &Heap, id: ObjId) -> Result<ObjectKind, RuntimeError> {
         HeapObject::TextDocument(_) => ObjectKind::TextDocument,
         HeapObject::MemoryStream(_) => ObjectKind::MemoryStream,
         HeapObject::BinaryData(_) => ObjectKind::BinaryData,
+        HeapObject::BinaryBuffer(_) => ObjectKind::BinaryBuffer,
         HeapObject::DataWriter(_) => ObjectKind::DataWriter,
         HeapObject::File(_) => ObjectKind::File,
         HeapObject::RegexPattern(_) => ObjectKind::RegexPattern,
