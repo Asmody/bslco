@@ -137,9 +137,10 @@ jobs:
           Write-Host "stdout bytes: $stdoutBytes stderr bytes: $stderrBytes"
           # pwsh's Set-Location does not change the .NET process directory:
           # relative paths must be resolved through the pwsh provider, not
-          # [IO.File] (it would look in the workspace root).
-          $stdout = (Get-Content hello_stdout.txt -Raw -Encoding UTF8)
-          $stderr = (Get-Content hello_stderr.txt -Raw -Encoding UTF8)
+          # [IO.File] (it would look in the workspace root). Get-Content -Raw
+          # on an empty file returns $null — coerce to string.
+          $stdout = "$((Get-Content hello_stdout.txt -Raw -Encoding UTF8))"
+          $stderr = "$((Get-Content hello_stderr.txt -Raw -Encoding UTF8))"
           Write-Host "stdout: [$($stdout.TrimEnd())]"
           Write-Host "stderr: [$($stderr.TrimEnd())]"
           if ($LASTEXITCODE -ne 0) { throw "hello.exe exited with $LASTEXITCODE" }
