@@ -163,6 +163,7 @@ impl TempDir {
             // user-profile temp directory is already private.
             #[cfg(unix)]
             let created = {
+                use std::os::unix::fs::DirBuilderExt;
                 let mut builder = fs::DirBuilder::new();
                 builder.mode(0o700);
                 builder.create(&path)
