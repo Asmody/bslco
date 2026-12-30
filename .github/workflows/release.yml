@@ -98,28 +98,39 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          smoke="${RUNNER_TEMP:-/tmp}/bslco-smoke-clean"
+          # Inside the workspace: fresh exes under the agent temp directory can
+          # be blocked by Defender exclusions on Windows runners.
+          smoke="./bslco-smoke-clean"
           rm -rf "$smoke" && mkdir -p "$smoke"
           tar -xzf artifact/bslco-linux-x64.tar.gz -C "$smoke"
           cd "$smoke"
           printf 'Сообщить("привет из AOT");\n' > hello.os
           ./bslco build hello.os -o hello
           out="$(./hello)"
+          echo "hello output: [$out]"
           test "$out" = "привет из AOT"
       - name: Smoke-test AOT build from a clean directory (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $smoke = Join-Path $env:RUNNER_TEMP 'bslco-smoke-clean'
+          # Inside the workspace: fresh exes under the agent temp directory can
+          # be blocked by Defender exclusions on Windows runners.
+          $smoke = Join-Path $env:GITHUB_WORKSPACE 'bslco-smoke-clean'
           if (Test-Path $smoke) { Remove-Item $smoke -Recurse -Force }
           New-Item -ItemType Directory $smoke | Out-Null
           Expand-Archive -Path artifact/bslco-windows-x64.zip -DestinationPath $smoke
           Set-Location $smoke
-          Set-Content -Path hello.os -Value 'Сообщить("привет из AOT");' -Encoding utf8
+          Set-Content -Path hello.os -Value 'Сообщить("привет из AOT");' -Encoding utf8NoBOM
+          Write-Host "script bytes: $((Get-Item hello.os).Length)"
           ./bslco build hello.os -o hello
-          $out = ./hello
-          if ("$out" -ne 'привет из AOT') { throw "unexpected output: $out" }
+          Write-Host "build exit: $LASTEXITCODE"
+          $out = & ./hello 2>&1
+          Write-Host "hello exit: $LASTEXITCODE"
+          Write-Host "hello output: [$($out -join '|')]"
+          if ($LASTEXITCODE -ne 0) { throw "hello.exe exited with $LASTEXITCODE" }
+          $joined = $out -join ''
+          if ($joined -ne 'привет из AOT') { throw "unexpected output: $joined" }
 
   publish:
     needs: [build, smoke]
