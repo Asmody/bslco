@@ -11,6 +11,8 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+// Only the Windows toolchain discovery (vswhere/MSVC) spawns processes.
+#[cfg(windows)]
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
