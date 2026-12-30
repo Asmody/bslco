@@ -44,8 +44,11 @@ struct FunctionPlan {
     needs_retval: bool,
     needs_scratch: bool,
     has_return: bool,
-    /// True when the function can reach a safepoint (call, back edge, catch
-    /// scope) and therefore must register a GC-visible shadow frame.
+    /// Every function registers a GC-visible shadow frame: leaves without
+    /// calls can still take the `Ref`-alias slow paths (`bsl_local_get/set`,
+    /// `bsl_ref_make_local`), which require an active frame for the bounds
+    /// check and keep the leaf's slot values rooted. The runtime call-depth
+    /// limit then counts every BSL call, in lockstep with the VM.
     needs_frame: bool,
 }
 
@@ -58,12 +61,8 @@ fn plan_function(function: &AirFunction) -> FunctionPlan {
         has_return: false,
         // Module entry functions are invoked directly from the runtime and
         // default-thunk calls can reach a safepoint during prologue binding;
-        // both keep a frame even without internal block calls.
-        needs_frame: function.name == "$entry"
-            || function
-                .params
-                .iter()
-                .any(|param| param.default_thunk.is_some()),
+        // frames are registered unconditionally, see the field docs.
+        needs_frame: true,
     };
     let mut note_args = |args: &[ValueId]| {
         if args.len() > plan.arg_buffer_len {
@@ -617,9 +616,16 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
                     true,
                 );
             }
-            AirInstr::This { dest } => {
-                let dest_ptr = self.value_ptr(*dest);
-                self.store_const(&dest_ptr, 0, 0);
+            AirInstr::This { .. } => {
+                // Silently emitting `Неопределено` changed VM semantics
+                // without a diagnostic; a script relying on `ЭтотОбъект`
+                // must fail the build with a clear message instead
+                // (audit item 2.7).
+                return Err(LlvmError::Unsupported(format!(
+                    "unsupported AIR instruction {} in module '{}' function '{}': ЭтотОбъект/This недоступен в статическом AOT",
+                    instr_name(&AirInstr::This { dest: 0 }),
+                    self.module.name, self.function.name
+                )));
             }
             AirInstr::ToBool { dest, value } => {
                 let value_ptr = self.value_ptr(*value);

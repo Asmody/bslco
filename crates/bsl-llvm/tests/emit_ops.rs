@@ -275,7 +275,13 @@ fn simple_function(id: u32, name: &str) -> AirFunction {
 
 fn advanced_module() -> AirModule {
     let ops = vec![
-        AirInstr::This { dest: 0 },
+        AirInstr::New {
+            dest: 0,
+            type_ref: AirNewType::Unresolved {
+                name: "Структура".to_string(),
+            },
+            args: Vec::new(),
+        },
         AirInstr::Const {
             dest: 1,
             value: AirConst::Number("1".to_string()),
@@ -449,7 +455,7 @@ fn advanced_ops_emit_expected_helpers_strings_and_status_routing() {
         .lines()
         .filter(|line| line.contains("@bsl_new("))
         .collect();
-    assert_eq!(new_lines.len(), 2, "{new_lines:?}");
+    assert_eq!(new_lines.len(), 3, "{new_lines:?}");
     let array_new = new_lines
         .iter()
         .find(|line| line.contains(&array_type))
@@ -518,17 +524,9 @@ fn advanced_ops_emit_expected_helpers_strings_and_status_routing() {
         .expect("dynamic call with scratch destination");
     assert!(without_args.contains("@bsl_call_dynamic(ptr %rt, ptr "));
 
-    // This is emitted as an Undefined constant stored into its SSA slot.
-    let body = &function[function.find("air.b0:").expect("body label")..];
-    let first_gep = body
-        .lines()
-        .find(|line| line.contains("getelementptr inbounds %bsl.Value, ptr %slots"))
-        .expect("this slot gep");
-    assert!(first_gep.contains("i64 0"), "{first_gep}");
-    assert!(
-        body.contains("store %bsl.Value { i8 0, [7 x i8] zeroinitializer, i64 0 }, ptr %slotp"),
-        "{body}"
-    );
+    // ЭтотОбъект/This is rejected at emit time; the module builds its object
+    // with New(Структура) instead (see advanced_module).
+    assert!(function.contains("@bsl_new"));
 
     for helper in [
         "bsl_member_get",

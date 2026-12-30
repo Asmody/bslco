@@ -519,11 +519,12 @@ fn frame_layout_slot_access_and_zero_slot_function() {
     assert!(ir.contains(&format!(
         "@bsl.frame.m0.f{fid} = private unnamed_addr constant %bsl.FrameDesc {{ i32 {total_slots}, i32 0 }}, align 4"
     )));
-    // Leaf functions without calls, back edges, exception scopes or default
-    // thunks do not register a GC frame or emit safepoints.
-    assert!(!function_ir.contains("@bsl_frame_push"));
-    assert!(!function_ir.contains("@bsl_frame_pop"));
-    assert!(!function_ir.contains("@bsl_safepoint"));
+    // Every function registers a GC shadow frame (leaves can still take the
+    // Ref-alias slow paths, and the runtime depth limit counts every call);
+    // exit paths emit safepoints so leaf allocations stay visible to GC.
+    assert!(function_ir.contains("@bsl_frame_push"));
+    assert!(function_ir.contains("@bsl_frame_pop"));
+    assert!(function_ir.contains("@bsl_safepoint"));
 
     let entry = &function_ir[..function_ir
         .find("%argc.too_many")
@@ -944,11 +945,6 @@ fn ref_ops_and_this_are_emitted() {
                         unwind: None,
                         span: Span::default(),
                     },
-                    AirOp {
-                        instr: AirInstr::This { dest: 6 },
-                        unwind: None,
-                        span: Span::default(),
-                    },
                 ],
                 terminator: AirTerminator::Return { value: Some(6) },
                 span: Span::default(),
@@ -978,13 +974,21 @@ fn ref_ops_and_this_are_emitted() {
     assert!(function.contains("call i32 @bsl_ref_set(ptr %rt, ptr "));
     assert!(!function.contains("@bsl_local_get"));
     assert!(!function.contains("@bsl_local_set"));
+}
 
-    let body = &function[function.find("air.b0:").unwrap()..];
-    assert!(
-        body.contains("getelementptr inbounds %bsl.Value, ptr %slots, i64 7"),
-        "This temp slot access missing\n{body}"
-    );
-    assert!(body.contains("store %bsl.Value { i8 0, [7 x i8] zeroinitializer, i64 0 }, ptr "));
+#[test]
+fn this_is_rejected_in_static_aot() {
+    // ЭтотОбъект/This used to be emitted as `Неопределено` silently; the
+    // static build now fails with a clear unsupported-AIR diagnostic.
+    let module = module_with_instr(AirInstr::This { dest: 6 }, 7);
+    let error = emit_handcrafted(module).unwrap_err();
+    match &error {
+        LlvmError::Unsupported(message) => {
+            assert!(message.contains("unsupported AIR instruction This"));
+            assert!(message.contains("ЭтотОбъект"));
+        }
+        other => panic!("expected Unsupported, got {other:?}"),
+    }
 }
 
 // ---------------------------------------------------------------------------
