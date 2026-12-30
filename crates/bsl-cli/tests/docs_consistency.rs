@@ -54,7 +54,7 @@ fn readme_documents_release_state_and_limitations() {
     let readme = read_repo_file("README.md");
     for needle in [
         "bslco run <script.os>",
-        "1.3.1",
+        "1.4.0",
         "docs/architecture.md",
         "docs/versioning.md",
         "docs/decisions/2026-12-27-aot-dynamic-code-policy.md",
