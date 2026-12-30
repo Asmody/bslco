@@ -39,7 +39,9 @@ impl AotTarget {
         if cfg!(windows) {
             Self::WindowsX64Msvc
         } else {
-            debug_assert!(cfg!(target_os = "linux"));
+            // cfg!(target_os) is a constant, so asserting it here would trip
+            // clippy::assertions_on_constants; unsupported hosts surface at
+            // toolchain discovery instead.
             Self::LinuxX64Gnu
         }
     }
