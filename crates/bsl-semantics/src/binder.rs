@@ -111,7 +111,13 @@ impl<'a> Binder<'a> {
         for (decl, predecl) in ast.methods.iter().zip(predecls.iter()) {
             methods.push(self.bind_method(decl, predecl));
         }
-        let module_scope = HashMap::new();
+        let mut module_scope = HashMap::new();
+        // OneScript oracle: assignments in the module body define implicit
+        // variables visible to the body's statements but NOT to the module's
+        // procedures/functions ("Неизвестный символ" inside a procedure).
+        // Collecting body assignments here gives exactly that scope, for file
+        // modules and dynamic snippets alike.
+        self.collect_locals(&ast.body, &mut module_scope);
         let body = self.bind_statements(&ast.body, &module_scope);
         let imports = self.context.imports.clone();
         let module_objects = self.context.module_objects.clone();

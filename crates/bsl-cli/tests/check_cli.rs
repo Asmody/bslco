@@ -73,8 +73,8 @@ fn check_reports_semantic_errors_like_run() {
     let dir = std::env::temp_dir().join(format!("bslco_check_sem_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let script = dir.join("implicit.os");
-    std::fs::write(&script, "X = 1;\nСообщить(X);\n").unwrap();
+    let script = dir.join("unknown.os");
+    std::fs::write(&script, "Сообщить(Неизвестно);\n").unwrap();
     let output = bslco()
         .args(["check", script.to_str().unwrap()])
         .output()
@@ -91,7 +91,7 @@ fn check_reports_semantic_errors_like_run() {
         "check must report the same bind error run fails on: {stdout}"
     );
     assert!(
-        stdout.contains("1 files checked, 2 errors"),
+        stdout.contains("1 files checked, 1 errors"),
         "stdout: {stdout}"
     );
     let _ = std::fs::remove_dir_all(&dir);

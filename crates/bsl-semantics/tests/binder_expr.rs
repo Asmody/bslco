@@ -357,8 +357,16 @@ fn calls_types_operators_and_simple_statements_bind() {
 
 #[test]
 fn module_body_unknown_identifier_is_an_error() {
-    let result = bind("Неизвестно = 1;");
+    // Body assignments define implicit variables (OneScript oracle), so an
+    // unknown identifier must appear in an expression, not in an assignment.
+    let result = bind("Сообщить(Неизвестно);");
     assert!(error_codes(&result).contains(&"sem.unknown_identifier"));
+}
+
+#[test]
+fn module_body_assignment_defines_implicit_variable() {
+    let result = bind("Значение = 1;");
+    assert!(error_codes(&result).is_empty(), "{:?}", result.diagnostics);
 }
 
 #[test]
