@@ -86,6 +86,9 @@ jobs:
         env:
           BSLCO_REFERENCE_TESTS: ${{ github.workspace }}/corpus/tests
         run: |
+          # reference_m4b links AOT executables: the runtime staticlib must
+          # exist (cargo test does not build it).
+          cargo build --locked -p bsl-runtime
           cargo test --locked -p bsl-cli --test parse_all -- --ignored
           for suite in reference_m2 reference_m3 reference_m3b reference_m3b2 \
                        reference_m3b3 reference_m3c1 reference_m3c2 reference_m3c3 \
