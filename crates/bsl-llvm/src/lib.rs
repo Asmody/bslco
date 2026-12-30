@@ -1,4 +1,13 @@
 //! LLVM AOT backend for the clean-room BSL compiler.
+
+// Clippy-level judgment calls, documented instead of restructured:
+// - `result_large_err`: `LlvmError` carries structured diagnostics
+//   (module/function context, searched paths); boxing it would allocate
+//   on every error path of a build tool where errors are rare but large
+//   diagnostic payloads are the point.
+// - `too_many_arguments` on the IR emitter helpers mirrors the AIR op
+//   shapes they emit; a parameter struct would just move the list.
+#![allow(clippy::result_large_err, clippy::too_many_arguments)]
 //!
 //! The emitter produces deterministic opaque-pointer textual LLVM IR for the
 //! M4a AIR subset (values, slots, references, control flow, static/imported/

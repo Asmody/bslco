@@ -374,10 +374,7 @@ fn binary_data_size_and_write_after_gc_stress_collects() {
     rt.call_method(data, "Записать", &[target_value]).unwrap();
     rt.heap.collect(&[data]);
     assert_eq!(fs::read(&target).unwrap(), payload);
-    let missing_path = s(
-        &mut rt,
-        &dir.join("missing.bin").to_string_lossy().to_string(),
-    );
+    let missing_path = s(&mut rt, dir.join("missing.bin").to_string_lossy().as_ref());
     let missing = err_text(rt.new_object("ДвоичныеДанные", &[missing_path]));
     assert!(missing.contains("Ошибка чтения файла"));
     let _ = fs::remove_dir_all(&dir);

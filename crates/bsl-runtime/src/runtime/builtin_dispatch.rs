@@ -63,7 +63,7 @@ impl Runtime {
     fn call_core_builtin(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
         match name {
             "тип" => {
-                let arg = single_builtin_arg(name, &args)?;
+                let arg = single_builtin_arg(name, args)?;
                 if arg.tag() != ValueTag::Str {
                     return Err(RuntimeError::TypeMismatch {
                         expected: "Строка",
@@ -74,20 +74,20 @@ impl Runtime {
                 Ok(self.new_type(&type_name))
             }
             "типзнч" => {
-                let arg = single_builtin_arg(name, &args)?;
+                let arg = single_builtin_arg(name, args)?;
                 Ok(self.type_of(arg))
             }
             "строка" => {
-                let arg = single_builtin_arg(name, &args)?;
+                let arg = single_builtin_arg(name, args)?;
                 let rendered = ops::value_to_string(&self.heap, arg)?;
                 Ok(self.alloc_string(&rendered))
             }
             "число" => {
-                let arg = single_builtin_arg(name, &args)?;
+                let arg = single_builtin_arg(name, args)?;
                 self.builtin_number(arg)
             }
             "стрдлина" => {
-                let arg = single_builtin_arg(name, &args)?;
+                let arg = single_builtin_arg(name, args)?;
                 let length = {
                     let units = ops::string_units(&self.heap, arg)?;
                     units.len() as i64
@@ -110,7 +110,7 @@ impl Runtime {
                 Ok(Value::undefined())
             }
             "загрузитьсценарийизстроки" => {
-                let arg = single_builtin_arg(name, &args)?;
+                let arg = single_builtin_arg(name, args)?;
                 if arg.tag() != ValueTag::Str {
                     return Err(RuntimeError::TypeMismatch {
                         expected: "Строка",
@@ -180,17 +180,17 @@ impl Runtime {
                 Ok(self.alloc_string(&filesystem::join_paths(&parts)))
             }
             "подробноепредставлениеошибки" => {
-                let arg = single_builtin_arg(name, &args)?;
+                let arg = single_builtin_arg(name, args)?;
                 let text = error_info::detailed_description(&self.heap, arg);
                 Ok(self.alloc_string(&text))
             }
             "краткоепредставлениеошибки" => {
-                let arg = single_builtin_arg(name, &args)?;
+                let arg = single_builtin_arg(name, args)?;
                 let text = error_info::short_description(&self.heap, arg);
                 Ok(self.alloc_string(&text))
             }
             "сокрлп" | "сокрп" => {
-                let arg = single_builtin_arg(name, &args)?;
+                let arg = single_builtin_arg(name, args)?;
                 let text = match arg.tag() {
                     ValueTag::Str => ops::decode_string(&self.heap, arg)?,
                     ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => String::new(),
@@ -266,9 +266,9 @@ impl Runtime {
                 };
                 crate::format::format_value(self, value, &format)
             }
-            "текущаядата" => self.builtin_current_date(name, &args),
+            "текущаядата" => self.builtin_current_date(name, args),
             "текущаяуниверсальнаядата" => {
-                self.builtin_current_utc_date(name, &args)
+                self.builtin_current_utc_date(name, args)
             }
             "местноевремя" => self.builtin_timezone_conversion(name, &args, true),
             "универсальноевремя" => {
@@ -280,15 +280,15 @@ impl Runtime {
             "конецнедели" | "endofweek" => {
                 self.builtin_week_boundary(name, &args, false)
             }
-            "часовойпояс" | "timezone" => self.builtin_timezone(name, &args),
+            "часовойпояс" | "timezone" => self.builtin_timezone(name, args),
             "получитьдопустимыечасовыепояса" | "getavailabletimezones" => {
-                self.builtin_available_time_zones(name, &args)
+                self.builtin_available_time_zones(name, args)
             }
             "представлениечасовогопояса" | "timezonepresentation" => {
-                self.builtin_timezone_presentation(name, &args)
+                self.builtin_timezone_presentation(name, args)
             }
             "смещениестандартноговремени" | "standardtimeoffset" => {
-                self.builtin_standard_time_offset(name, &args)
+                self.builtin_standard_time_offset(name, args)
             }
             "год" => self.builtin_date_component(name, &args, 0),
             "месяц" => self.builtin_date_component(name, &args, 1),
@@ -296,12 +296,12 @@ impl Runtime {
             "час" => self.builtin_date_component(name, &args, 3),
             "минута" => self.builtin_date_component(name, &args, 4),
             "секунда" => self.builtin_date_component(name, &args, 5),
-            "цел" => self.builtin_ceil(name, &args),
+            "цел" => self.builtin_ceil(name, args),
             "xmlстрока" => crate::xml::xml_string_builtin(self, name, &args),
             "xmlзначение" => crate::xml::xml_value_builtin(self, name, &args),
-            "кодироватьстроку" => self.builtin_url_encode(name, &args),
-            "раскодироватьстроку" => self.builtin_url_decode(name, &args),
-            "дата" | "date" => self.builtin_date(name, &args),
+            "кодироватьстроку" => self.builtin_url_encode(name, args),
+            "раскодироватьстроку" => self.builtin_url_decode(name, args),
+            "дата" | "date" => self.builtin_date(name, args),
             "текущийкаталог" => {
                 if !args.is_empty() {
                     return Err(RuntimeError::TypeMismatch {
@@ -354,10 +354,10 @@ impl Runtime {
             "этофайл" | "isfile" => self.builtin_path_kind(name, &args, false),
             "этокаталог" | "isdir" => self.builtin_path_kind(name, &args, true),
             "текущаяуниверсальнаядатавмиллисекундах" => {
-                self.builtin_current_universal_date_millis(name, &args)
+                self.builtin_current_universal_date_millis(name, args)
             }
             "пустаястрока" => {
-                let arg = single_builtin_arg(name, &args)?;
+                let arg = single_builtin_arg(name, args)?;
                 match arg.tag() {
                     ValueTag::Str => {
                         let text = ops::decode_string(&self.heap, arg)?;
@@ -373,9 +373,9 @@ impl Runtime {
                 }
             }
             "получитьимявременногофайла" => {
-                self.builtin_temp_file_name(name, &args)
+                self.builtin_temp_file_name(name, args)
             }
-            "удалитьфайлы" | "deletefiles" => self.builtin_delete_files(name, &args),
+            "удалитьфайлы" | "deletefiles" => self.builtin_delete_files(name, args),
             "каталогвременныхфайлов" => {
                 if !args.is_empty() {
                     return Err(RuntimeError::TypeMismatch {
@@ -385,8 +385,8 @@ impl Runtime {
                 }
                 Ok(self.alloc_string(&filesystem::temp_directory()))
             }
-            "создатькаталог" => self.builtin_create_directory(name, &args),
-            "найтифайлы" | "findfiles" => self.builtin_find_files(name, &args),
+            "создатькаталог" => self.builtin_create_directory(name, args),
+            "найтифайлы" | "findfiles" => self.builtin_find_files(name, args),
             "получитьмаскувсефайлы" | "getallfilesmask" => {
                 if !args.is_empty() {
                     return Err(RuntimeError::TypeMismatch {
@@ -396,40 +396,40 @@ impl Runtime {
                 }
                 Ok(self.alloc_string(filesystem::all_files_mask()))
             }
-            "копироватьфайл" | "copyfile" => self.builtin_copy_file(name, &args),
-            "переместитьфайл" | "movefile" => self.builtin_move_file(name, &args),
+            "копироватьфайл" | "copyfile" => self.builtin_copy_file(name, args),
+            "переместитьфайл" | "movefile" => self.builtin_move_file(name, args),
             "получитьпеременнуюсреды" | "getenvironmentvariable" => {
-                self.builtin_environment_variable(name, &args)
+                self.builtin_environment_variable(name, args)
             }
             "переменныесреды" | "environmentvariables" => {
-                self.builtin_environment_variables(name, &args)
+                self.builtin_environment_variables(name, args)
             }
             "установитьпеременнуюсреды" | "setenvironmentvariable" => {
-                self.builtin_set_environment_variable(name, &args)
+                self.builtin_set_environment_variable(name, args)
             }
-            "завершитьработу" | "exit" => self.builtin_exit(name, &args),
+            "завершитьработу" | "exit" => self.builtin_exit(name, args),
             "значениезаполнено" => {
-                let arg = single_builtin_arg(name, &args)?;
+                let arg = single_builtin_arg(name, args)?;
                 Ok(Value::bool(self.value_is_filled(arg)?))
             }
-            "приостановить" => self.builtin_pause(name, &args),
+            "приостановить" => self.builtin_pause(name, args),
             "подключитьвнешнююкомпоненту" => {
-                self.builtin_connect_component(name, &args)
+                self.builtin_connect_component(name, args)
             }
             "создатьпроцесс" | "createprocess" => {
-                crate::process::new_process_object(self, &args)
+                crate::process::new_process_object(self, args)
             }
             "запуститьприложение" | "runapp" => {
-                crate::process::run_application(self, &args)
+                crate::process::run_application(self, args)
             }
             "текущийпроцесс" | "currentprocess" => {
-                crate::process::current_process(self, &args)
+                crate::process::current_process(self, args)
             }
             "найтипроцессыпоимени" | "findprocessesbyname" => {
-                crate::process::find_processes_by_name(self, &args)
+                crate::process::find_processes_by_name(self, args)
             }
             "найтипроцесспоидентификатору" | "findprocessbyid" => {
-                crate::process::find_process_by_id(self, &args)
+                crate::process::find_process_by_id(self, args)
             }
             _ => Err(RuntimeError::UnknownMethod(name.to_string())),
         }

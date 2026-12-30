@@ -514,7 +514,7 @@ fn advanced_ops_emit_expected_helpers_strings_and_status_routing() {
         .find(|line| line.contains("ptr %bsl.args, i32 2"))
         .expect("dynamic call with args");
     assert!(
-        with_args.contains(&format!("call i32 @bsl_call_dynamic(ptr %rt, ptr %slotp"),)
+        with_args.contains("call i32 @bsl_call_dynamic(ptr %rt, ptr %slotp",)
             && with_args.contains(", i32 2, ptr %slotp"),
         "{with_args}"
     );

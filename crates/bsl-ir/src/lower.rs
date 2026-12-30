@@ -805,19 +805,19 @@ impl<'a> FunctionLowerer<'a> {
             args: Vec::new(),
         });
         self.push(AirInstr::SlotSet {
-            slot: result_slot.clone(),
+            slot: result_slot,
             value: array,
         });
         for item in items {
             if item.spread {
                 let source = self.lower_expr(&item.value);
-                self.lower_spread_iteration(result_slot.clone(), source, item.span, false);
+                self.lower_spread_iteration(result_slot, source, item.span, false);
             } else {
                 let value = self.lower_expr(&item.value);
                 let receiver = self.alloc_value();
                 self.push(AirInstr::SlotGet {
                     dest: receiver,
-                    slot: result_slot.clone(),
+                    slot: result_slot,
                 });
                 self.emit_dynamic_member_call(receiver, "Добавить", vec![value]);
             }
@@ -842,21 +842,21 @@ impl<'a> FunctionLowerer<'a> {
             args: Vec::new(),
         });
         self.push(AirInstr::SlotSet {
-            slot: result_slot.clone(),
+            slot: result_slot,
             value: structure,
         });
         let has_spread = fields.iter().any(|field| field.spread);
         for field in fields {
             if field.spread {
                 let source = self.lower_expr(&field.value);
-                self.lower_spread_iteration(result_slot.clone(), source, field.span, true);
+                self.lower_spread_iteration(result_slot, source, field.span, true);
             } else {
                 let key = self.emit_const(AirConst::String(quote_string_literal(&field.key)));
                 let value = self.lower_expr(&field.value);
                 let receiver = self.alloc_value();
                 self.push(AirInstr::SlotGet {
                     dest: receiver,
-                    slot: result_slot.clone(),
+                    slot: result_slot,
                 });
                 if has_spread {
                     self.emit_dynamic_member_call(receiver, "Удалить", vec![key]);
@@ -1329,14 +1329,14 @@ impl<'a> FunctionLowerer<'a> {
         self.switch_to(then_block);
         let value = self.lower_expr(when_true);
         self.push(AirInstr::SlotSet {
-            slot: result_slot.clone(),
+            slot: result_slot,
             value,
         });
         self.set_terminator(AirTerminator::Jump(merge));
         self.switch_to(else_block);
         let value = self.lower_expr(when_false);
         self.push(AirInstr::SlotSet {
-            slot: result_slot.clone(),
+            slot: result_slot,
             value,
         });
         self.set_terminator(AirTerminator::Jump(merge));
@@ -1399,7 +1399,7 @@ impl<'a> FunctionLowerer<'a> {
         self.switch_to(short_block);
         let value = self.emit_const(AirConst::Bool(op == BinaryOp::Or));
         self.push(AirInstr::SlotSet {
-            slot: result_slot.clone(),
+            slot: result_slot,
             value,
         });
         self.set_terminator(AirTerminator::Jump(merge));
@@ -1408,7 +1408,7 @@ impl<'a> FunctionLowerer<'a> {
         let dest = self.alloc_value();
         self.push(AirInstr::ToBool { dest, value: right });
         self.push(AirInstr::SlotSet {
-            slot: result_slot.clone(),
+            slot: result_slot,
             value: dest,
         });
         self.set_terminator(AirTerminator::Jump(merge));
@@ -1511,13 +1511,13 @@ impl<'a> FunctionLowerer<'a> {
         let from_value = self.lower_expr(from);
         let counter_slot = self.slot_for(symbol);
         self.push(AirInstr::SlotSet {
-            slot: counter_slot.clone(),
+            slot: counter_slot,
             value: from_value,
         });
         let to_value = self.lower_expr(to);
         let to_slot = self.temp_slot("for_to");
         self.push(AirInstr::SlotSet {
-            slot: to_slot.clone(),
+            slot: to_slot,
             value: to_value,
         });
         let header = self.new_block();
@@ -1563,7 +1563,7 @@ impl<'a> FunctionLowerer<'a> {
         let current = self.alloc_value();
         self.push(AirInstr::SlotGet {
             dest: current,
-            slot: counter_slot.clone(),
+            slot: counter_slot,
         });
         let one = self.emit_const(AirConst::Number("1".to_string()));
         let next = self.alloc_value();

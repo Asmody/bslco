@@ -4,6 +4,11 @@
 //! `ПолучитьСписокТестов` export and each exported test method directly via
 //! `NativeEntry`, records assertion failures and uncaught BSL exceptions, and
 //! appends deterministic `AOT-FAIL`/`AOT-REPORT` lines to the captured output.
+//!
+//! These are `#[no_mangle]` C ABI symbols with the same pointer contract as
+//! the rest of the AOT helpers (see `aot.rs`); clippy's
+//! `not_unsafe_ptr_arg_deref` is silenced for the module.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::cell::RefCell;
 use std::collections::HashMap;

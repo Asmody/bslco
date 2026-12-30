@@ -54,11 +54,7 @@ fn catalog_functions_resolve_to_runtime_builtins() {
 fn builtin_canonical_names_are_in_catalog() {
     let catalog: BTreeMap<String, &str> = FUNCTIONS
         .iter()
-        .flat_map(|spec| {
-            spec_names(spec)
-                .into_iter()
-                .map(move |name| (name.to_lowercase(), spec.name))
-        })
+        .flat_map(|spec| spec_names(spec).map(move |name| (name.to_lowercase(), spec.name)))
         .collect();
     for id in BuiltinId::ALL {
         let canonical = id.canonical();
@@ -98,7 +94,7 @@ fn catalog_function_aliases_do_not_collide() {
 fn vm_only_policy_is_single_source() {
     let catalog_names: std::collections::BTreeSet<String> = FUNCTIONS
         .iter()
-        .flat_map(|spec| spec_names(spec))
+        .flat_map(spec_names)
         .map(|name| name.to_lowercase())
         .collect();
     for name in VM_ONLY_GLOBALS {

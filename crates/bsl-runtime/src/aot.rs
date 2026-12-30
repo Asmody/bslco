@@ -41,6 +41,19 @@
 //! `internal_error` instead of entering BSL exception handling.
 //! `ТекущийСценарий` is supported natively from script path metadata, and
 //! `bsl_new` rejects reflector construction under the static-only policy.
+//!
+//! # Safety contract of the exported helpers
+//!
+//! These are `#[no_mangle]` C ABI symbols: the C caller cannot enforce Rust's
+//! `unsafe` discipline, so clippy's `not_unsafe_ptr_arg_deref` (which fires on
+//! safe-looking Rust signatures) is a false positive here, silenced at module
+//! level. The pointer contract instead is: `rt` must be a live handle from
+//! `bsl_rt_new`; `slots` pointers must belong to a registered frame;
+//! `out`/`value` pointers must point to valid, correctly aligned `Value`s;
+//! string/byte pointers must be readable for the given length. Violations are
+//! handled defensively at run time (null checks, frame membership, bounds)
+//! with [`STATUS_INTERNAL`], as documented per helper.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::collections::HashMap;
 use std::io::Write;

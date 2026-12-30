@@ -13,7 +13,7 @@ use super::{
     TOO_MANY_ARGS_MESSAGE, UNREACHABLE_MESSAGE,
 };
 
-pub(super) fn emit_function_into<'a, 's, 'o>(
+pub(super) fn emit_function_into<'a, 's>(
     program: &'a LinkedProgram,
     modules: &'a [AirModule],
     index: &'a ProgramIndex,
@@ -22,7 +22,7 @@ pub(super) fn emit_function_into<'a, 's, 'o>(
     function: &'a AirFunction,
     strings: &'a StringPool,
     module_source: Option<&'s SourceLines<'s>>,
-    out: &'o mut String,
+    out: &mut String,
 ) -> Result<(), LlvmError> {
     let mut emitter = FunctionEmitter::new(
         program,

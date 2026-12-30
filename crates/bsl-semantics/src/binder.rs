@@ -203,9 +203,7 @@ impl<'a> Binder<'a> {
                 decl.name.span,
                 Some(params.clone()),
             );
-            if !self.module_methods.contains_key(&key) {
-                self.module_methods.insert(key, symbol);
-            }
+            self.module_methods.entry(key).or_insert(symbol);
             predecls.push(MethodPredecl { symbol, params });
         }
         predecls
@@ -239,9 +237,7 @@ impl<'a> Binder<'a> {
                 param.name.span,
                 None,
             );
-            if !locals.contains_key(&key) {
-                locals.insert(key, id);
-            }
+            locals.entry(key).or_insert(id);
             param_symbols.push(id);
         }
 
@@ -288,13 +284,7 @@ impl<'a> Binder<'a> {
             Stmt::Var(decl) => {
                 for name in &decl.names {
                     let key = name.name.to_lowercase();
-                    if locals.contains_key(&key) {
-                        self.diag(
-                            name.span,
-                            "sem.duplicate_local",
-                            format!("Локальная переменная '{}' уже объявлена", name.name),
-                        );
-                    } else {
+                    if let std::collections::hash_map::Entry::Vacant(e) = locals.entry(key) {
                         let id = self.symbols.add(
                             &name.name,
                             SymbolKind::LocalVar,
@@ -302,7 +292,13 @@ impl<'a> Binder<'a> {
                             name.span,
                             None,
                         );
-                        locals.insert(key, id);
+                        e.insert(id);
+                    } else {
+                        self.diag(
+                            name.span,
+                            "sem.duplicate_local",
+                            format!("Локальная переменная '{}' уже объявлена", name.name),
+                        );
                     }
                 }
             }

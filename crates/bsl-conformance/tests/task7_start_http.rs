@@ -323,7 +323,7 @@ fn reference_http_os_select_host_uses_local_environment_host() {
     };
     let http_path = root.join("http.os");
     let server = LocalGetServer::start();
-    let _env = EnvGuard::set("OS_HTTP_TEST_HOST", &server.base_url());
+    let _env = EnvGuard::set("OS_HTTP_TEST_HOST", server.base_url());
 
     let dir = temp_dir("http_select_host");
     let script = format!(

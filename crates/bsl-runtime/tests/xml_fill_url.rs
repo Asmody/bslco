@@ -426,11 +426,11 @@ fn standard_globals_install_new_enums_and_sort_direction() {
         rt.call_method(list, "Добавить", &[Value::int(value)])
             .unwrap();
     }
-    rt.call_method(list, "СортироватьПоЗначению", &[descending.clone()])
+    rt.call_method(list, "СортироватьПоЗначению", &[descending])
         .unwrap();
     assert_eq!(list_values(&mut rt, list), vec![3, 2, 1]);
 
-    rt.call_method(list, "СортироватьПоЗначению", &[ascending.clone()])
+    rt.call_method(list, "СортироватьПоЗначению", &[ascending])
         .unwrap();
     assert_eq!(list_values(&mut rt, list), vec![1, 2, 3]);
 
@@ -884,12 +884,12 @@ fn url_encode_and_decode_exact_vectors() {
     let in_url = enum_member(&mut rt, "СпособКодированияСтроки", "URLВКодировкеURL");
 
     let input = s(&mut rt, "%1Script рулит!%");
-    let encoded = call_builtin!(rt, "КодироватьСтроку", input, standard.clone()).unwrap();
+    let encoded = call_builtin!(rt, "КодироватьСтроку", input, standard).unwrap();
     assert_eq!(
         text_of!(rt, encoded),
         "%251Script%20%D1%80%D1%83%D0%BB%D0%B8%D1%82%21%25"
     );
-    let encoded_in_url = call_builtin!(rt, "КодироватьСтроку", input, in_url.clone()).unwrap();
+    let encoded_in_url = call_builtin!(rt, "КодироватьСтроку", input, in_url).unwrap();
     assert_eq!(
         text_of!(rt, encoded_in_url),
         "%1Script%20%D1%80%D1%83%D0%BB%D0%B8%D1%82!%"
@@ -899,7 +899,7 @@ fn url_encode_and_decode_exact_vectors() {
     assert_eq!(
         text_of!(
             rt,
-            call_builtin!(rt, "КодироватьСтроку", unreserved, standard.clone()).unwrap()
+            call_builtin!(rt, "КодироватьСтроку", unreserved, standard).unwrap()
         ),
         "AZaz09-_.~"
     );
@@ -907,28 +907,28 @@ fn url_encode_and_decode_exact_vectors() {
     assert_eq!(
         text_of!(
             rt,
-            call_builtin!(rt, "КодироватьСтроку", special, standard.clone()).unwrap()
+            call_builtin!(rt, "КодироватьСтроку", special, standard).unwrap()
         ),
         "%20%21%27%28%29%2A%25%2B%2F%5C"
     );
     assert_eq!(
         text_of!(
             rt,
-            call_builtin!(rt, "КодироватьСтроку", special, in_url.clone()).unwrap()
+            call_builtin!(rt, "КодироватьСтроку", special, in_url).unwrap()
         ),
         "%20!'()*%%2B%2F%5C"
     );
     assert_eq!(
         text_of!(
             rt,
-            call_builtin!(rt, "КодироватьСтроку", s(&mut rt, ""), standard.clone()).unwrap()
+            call_builtin!(rt, "КодироватьСтроку", s(&mut rt, ""), standard).unwrap()
         ),
         ""
     );
     assert_eq!(
         text_of!(
             rt,
-            call_builtin!(rt, "КодироватьСтроку", s(&mut rt, "\0"), standard.clone()).unwrap()
+            call_builtin!(rt, "КодироватьСтроку", s(&mut rt, "\0"), standard).unwrap()
         ),
         "%00"
     );
@@ -937,7 +937,7 @@ fn url_encode_and_decode_exact_vectors() {
         rt,
         "РаскодироватьСтроку",
         s(&mut rt, "%251Script%20%D1%80%D1%83%D0%BB%D0%B8%D1%82%21%25"),
-        standard.clone()
+        standard
     )
     .unwrap();
     assert_eq!(text_of!(rt, decoded), "%1Script рулит!%");
@@ -945,63 +945,36 @@ fn url_encode_and_decode_exact_vectors() {
         rt,
         "РаскодироватьСтроку",
         s(&mut rt, "%1Script%20%D1%80%D1%83%D0%BB%D0%B8%D1%82!%"),
-        in_url.clone(),
+        in_url,
     )
     .unwrap();
     assert_eq!(text_of!(rt, decoded_in_url), "%1Script рулит!%");
-    let lower_hex = call_builtin!(
-        rt,
-        "РаскодироватьСтроку",
-        s(&mut rt, "%d1%80"),
-        standard.clone()
-    )
-    .unwrap();
+    let lower_hex =
+        call_builtin!(rt, "РаскодироватьСтроку", s(&mut rt, "%d1%80"), standard).unwrap();
     assert_eq!(text_of!(rt, lower_hex), "р");
 
     // Malformed or incomplete percent sequences pass through literally.
     for source in ["%1S", "abc%", "%", "%ZZ", "%2", "%2G", "100%"] {
-        let value = call_builtin!(
-            rt,
-            "РаскодироватьСтроку",
-            s(&mut rt, source),
-            standard.clone()
-        )
-        .unwrap();
+        let value = call_builtin!(rt, "РаскодироватьСтроку", s(&mut rt, source), standard).unwrap();
         assert_eq!(text_of!(rt, value), source, "malformed percent {source:?}");
     }
     assert_eq!(
         text_of!(
             rt,
-            call_builtin!(
-                rt,
-                "РаскодироватьСтроку",
-                s(&mut rt, "%41%2f"),
-                standard.clone()
-            )
-            .unwrap()
+            call_builtin!(rt, "РаскодироватьСтроку", s(&mut rt, "%41%2f"), standard).unwrap()
         ),
         "A/"
     );
-    let invalid_utf8 = call_builtin!(
-        rt,
-        "РаскодироватьСтроку",
-        s(&mut rt, "%FF"),
-        standard.clone()
-    )
-    .unwrap();
+    let invalid_utf8 =
+        call_builtin!(rt, "РаскодироватьСтроку", s(&mut rt, "%FF"), standard).unwrap();
     assert_eq!(text_of!(rt, invalid_utf8), "\u{FFFD}");
-    let incomplete_utf8 = call_builtin!(
-        rt,
-        "РаскодироватьСтроку",
-        s(&mut rt, "%D0"),
-        standard.clone()
-    )
-    .unwrap();
+    let incomplete_utf8 =
+        call_builtin!(rt, "РаскодироватьСтроку", s(&mut rt, "%D0"), standard).unwrap();
     assert_eq!(text_of!(rt, incomplete_utf8), "\u{FFFD}");
 
     // Undefined and Null decode to an empty string.
     for empty in [Value::undefined(), Value::null()] {
-        let value = call_builtin!(rt, "РаскодироватьСтроку", empty, standard.clone()).unwrap();
+        let value = call_builtin!(rt, "РаскодироватьСтроку", empty, standard).unwrap();
         assert_eq!(type_name(&rt.heap, value), "Строка");
         assert_eq!(text_of!(rt, value), "");
     }
@@ -1011,7 +984,7 @@ fn url_encode_and_decode_exact_vectors() {
         rt,
         "КодироватьСтроку",
         Value::int(1),
-        standard.clone()
+        standard
     ));
     assert_bsl_err(call_builtin!(
         rt,
@@ -1035,13 +1008,13 @@ fn url_encode_and_decode_exact_vectors() {
         rt,
         "КодироватьСтроку",
         Value::undefined(),
-        standard.clone()
+        standard
     ));
     assert_bsl_err(call_builtin!(
         rt,
         "РаскодироватьСтроку",
         Value::int(1),
-        standard.clone()
+        standard
     ));
     assert_bsl_err(call_builtin!(
         rt,
@@ -1057,21 +1030,14 @@ fn url_encode_and_decode_exact_vectors() {
     ));
 
     assert!(call_builtin!(rt, "КодироватьСтроку",).is_err());
-    assert!(call_builtin!(
-        rt,
-        "КодироватьСтроку",
-        s(&mut rt, "x"),
-        standard.clone(),
-        standard.clone()
-    )
-    .is_err());
+    assert!(call_builtin!(rt, "КодироватьСтроку", s(&mut rt, "x"), standard, standard).is_err());
     assert!(call_builtin!(rt, "РаскодироватьСтроку",).is_err());
     assert!(call_builtin!(
         rt,
         "РаскодироватьСтроку",
         s(&mut rt, "x"),
-        standard.clone(),
-        standard.clone()
+        standard,
+        standard
     )
     .is_err());
 }

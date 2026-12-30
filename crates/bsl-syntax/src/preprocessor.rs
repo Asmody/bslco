@@ -87,11 +87,8 @@ pub fn preprocess_with_defines(source: &SourceText, defines: &Defines) -> Prepro
             line_end
         };
         let line = &scan[line_start..content_end];
-        let indent = line.len()
-            - line
-                .trim_start_matches(|c: char| c == ' ' || c == '\t')
-                .len();
-        let current_active = stack.last().map_or(true, |f| f.active);
+        let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+        let current_active = stack.last().is_none_or(|f| f.active);
 
         if line[indent..].starts_with('#') {
             let directive_span = Span::new(source.id, line_start + indent, content_end);

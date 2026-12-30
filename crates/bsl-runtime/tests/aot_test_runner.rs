@@ -14,7 +14,7 @@ use bsl_runtime::aot_test::bsl_run_test_module;
 use bsl_runtime::{value_to_string, HeapObject};
 
 thread_local! {
-    static SAVED_UNIT_HOST: RefCell<Option<Value>> = RefCell::new(None);
+    static SAVED_UNIT_HOST: RefCell<Option<Value>> = const { RefCell::new(None) };
 }
 
 static SETUP_TEMP_PATH: Mutex<Option<String>> = Mutex::new(None);
@@ -84,7 +84,7 @@ fn save_unit_host(value: Value) {
 }
 
 fn saved_unit_host() -> Value {
-    SAVED_UNIT_HOST.with(|slot| slot.borrow().clone().expect("unit host saved"))
+    SAVED_UNIT_HOST.with(|slot| (*slot.borrow()).expect("unit host saved"))
 }
 
 fn write_temp_via_host(rt: *mut Rt, host: Value) -> String {

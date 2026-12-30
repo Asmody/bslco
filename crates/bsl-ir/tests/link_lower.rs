@@ -257,8 +257,7 @@ fn lower_program_keeps_source_ids_distinct() {
         })
         .collect();
     assert!(
-        source_ids.iter().any(|id| *id == SourceId(0))
-            && source_ids.iter().any(|id| *id == SourceId(1)),
+        source_ids.contains(&SourceId(0)) && source_ids.contains(&SourceId(1)),
         "{source_ids:?}"
     );
     let _ = fs::remove_dir_all(dir);

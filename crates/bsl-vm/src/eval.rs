@@ -1019,9 +1019,9 @@ fn exec_var_decl(
 ) -> Result<Flow, StepError> {
     for name in &decl.names {
         let key = bsl_runtime::ops::lower_name(&name.name).into_owned();
-        if !ctx.locals.contains_key(&key) {
+        if let std::collections::hash_map::Entry::Vacant(e) = ctx.locals.entry(key) {
             let cell = vm.runtime_mut().make_ref_cell(Value::undefined());
-            ctx.locals.insert(key, cell);
+            e.insert(cell);
             vm.eval_root_push(Value::ref_value(cell));
         }
     }

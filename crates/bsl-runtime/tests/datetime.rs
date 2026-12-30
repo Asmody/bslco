@@ -829,7 +829,7 @@ fn json_reader_named_dates_and_read_date_json() {
 
     let iso = iso_format(&mut rt);
     let names = ["a", "b", "c", "d", "e"];
-    let data = parse_json_with_dates(&mut rt, source, &names, Some(iso.clone()))
+    let data = parse_json_with_dates(&mut rt, source, &names, Some(iso))
         .expect("ПрочитатьJSON with date names");
     let expected_c = Value::date_ticks(local_from_utc_ticks(base_ticks));
     let expected_d = Value::date_ticks(local_from_utc_ticks(date_ticks(date(

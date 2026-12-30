@@ -771,7 +771,7 @@ fn prologue_param_binding_paths() {
     assert!(function.params[1].by_value);
     assert!(function.params[1].optional);
     let thunk_id = function.params[1].default_thunk.expect("default thunk");
-    assert_eq!(function.symbol.is_some(), true);
+    assert!(function.symbol.is_some());
 
     let emitted = emit_program_core(&linked, &modules, AotTarget::WindowsX64Msvc).unwrap();
     let ir = &emitted.modules[0].ir;
@@ -1148,9 +1148,7 @@ fn status_routing_and_exception_helpers() {
 
     // Only status 1 may branch to an unwind target; status 2 is the default
     // internal exit and never enters a handler.
-    assert!(function.contains(&format!(
-        "label %bsl.exit.internal [ i32 0, label %air.cont."
-    )));
+    assert!(function.contains("label %bsl.exit.internal [ i32 0, label %air.cont."));
     assert!(function.lines().any(|line| line.contains("switch i32")
         && line.contains(&format!("i32 1, label %{handler_label}"))));
     assert!(function.lines().any(|line| line.contains("switch i32")

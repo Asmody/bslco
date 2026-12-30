@@ -892,10 +892,10 @@ impl Vm {
             BytecodeInstr::RefMakeMember { dest, object, name } => {
                 let object_value = self.frames[frame_index].regs[*object as usize];
                 if self.is_script_instance(object_value) {
-                    let reference = self.script_instance_ref_member(object_value, &name)?;
+                    let reference = self.script_instance_ref_member(object_value, name)?;
                     self.frames[frame_index].regs[*dest as usize] = reference;
                 } else {
-                    let id = self.runtime.make_ref_member(object_value, &name);
+                    let id = self.runtime.make_ref_member(object_value, name);
                     self.frames[frame_index].regs[*dest as usize] = Value::ref_value(id);
                 }
                 self.advance(frame_index, pc);
@@ -1104,7 +1104,7 @@ impl Vm {
                 Ok(StepOutcome::Continue)
             }
             BytecodeInstr::GlobalProperty { dest, id: _, name } => {
-                let value = match self.runtime.global_property(&name) {
+                let value = match self.runtime.global_property(name) {
                     Ok(value) => value,
                     Err(RuntimeError::UnknownMember(_)) => {
                         return Err(self.bsl_message_error("Свойство не найдено"))
@@ -1178,7 +1178,7 @@ impl Vm {
             }
             BytecodeInstr::MemberGet { dest, object, name } => {
                 let object_value = self.frames[frame_index].regs[*object as usize];
-                let value = self.get_member_value(frame_index, object_value, &name)?;
+                let value = self.get_member_value(frame_index, object_value, name)?;
                 self.frames[frame_index].regs[*dest as usize] = value;
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
@@ -1191,8 +1191,8 @@ impl Vm {
                 let object_value = self.frames[frame_index].regs[*object as usize];
                 let assigned = self.frames[frame_index].regs[*value as usize];
                 if self.is_script_instance(object_value) {
-                    self.script_instance_member_set(object_value, &name, assigned)?;
-                } else if let Err(error) = self.runtime.member_set(object_value, &name, assigned) {
+                    self.script_instance_member_set(object_value, name, assigned)?;
+                } else if let Err(error) = self.runtime.member_set(object_value, name, assigned) {
                     return Err(self.runtime_step_error(error));
                 }
                 self.advance(frame_index, pc);
@@ -2970,7 +2970,7 @@ impl Vm {
             self.transient_roots.push(*parameter);
         }
         let result = (|| -> Result<(), StepError> {
-            for handler in handlers.iter().copied().collect::<Vec<_>>() {
+            for handler in handlers.to_vec() {
                 self.invoke_dynamic_callee(frame_index, handler, &parameters)?;
             }
             Ok(())
@@ -3253,10 +3253,8 @@ impl Vm {
                 push_slot_root(&mut roots, slot);
             }
         }
-        for instance in &self.default_instances {
-            if let Some(value) = instance {
-                roots.push(*value);
-            }
+        for value in self.default_instances.iter().flatten() {
+            roots.push(*value);
         }
         roots.extend(self.runtime.named_global_roots());
         roots.extend(self.runtime.host_roots());

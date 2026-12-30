@@ -318,6 +318,7 @@ impl ResponseClock {
     }
 
     /// A clock for in-memory readers (tests): never arms a timeout.
+    #[cfg(test)]
     pub(crate) fn for_tests() -> Self {
         Self {
             op_timeout: Duration::from_secs(3600),

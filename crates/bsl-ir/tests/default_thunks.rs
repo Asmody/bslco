@@ -92,9 +92,9 @@ fn param_without_default_has_no_thunk_and_non_literal_default_is_diagnosed() {
         .iter()
         .find(|f| f.name == "П")
         .unwrap();
-    assert_eq!(method.params[0].optional, false);
+    assert!(!method.params[0].optional);
     assert_eq!(method.params[0].default_thunk, None);
-    assert_eq!(method.params[1].optional, true);
+    assert!(method.params[1].optional);
     let thunk_id = method.params[1]
         .default_thunk
         .expect("thunk exists even for diagnosed default");

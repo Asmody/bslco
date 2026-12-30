@@ -284,15 +284,9 @@ fn remove_line_is_one_based_and_validates() {
             "index {invalid} must fail"
         );
     }
-    assert!(matches!(
-        call(&mut rt, doc, "УдалитьСтроку", &[Value::int(1)]),
-        Ok(_)
-    ));
+    assert!(call(&mut rt, doc, "УдалитьСтроку", &[Value::int(1)]).is_ok());
     assert_eq!(doc_count(&mut rt, doc), 1);
-    assert!(matches!(
-        call(&mut rt, doc, "УдалитьСтроку", &[Value::int(1)]),
-        Ok(_)
-    ));
+    assert!(call(&mut rt, doc, "УдалитьСтроку", &[Value::int(1)]).is_ok());
     assert_eq!(doc_count(&mut rt, doc), 0);
     assert!(call(&mut rt, doc, "УдалитьСтроку", &[Value::int(1)]).is_err());
 }

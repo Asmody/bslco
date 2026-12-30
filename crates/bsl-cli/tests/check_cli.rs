@@ -44,9 +44,7 @@ fn check_invalid_file_reports_position_and_exits_one() {
 
 #[test]
 fn check_directory_recursively_finds_os_files() {
-    let dir = fixture("")
-        .trim_end_matches(|c: char| c == '/' || c == '\\')
-        .to_string();
+    let dir = fixture("").trim_end_matches(['/', '\\']).to_string();
     let output = bslco().args(["check", &dir]).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&output.stdout);

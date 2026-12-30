@@ -431,10 +431,7 @@ fn is_valid_date_literal(content: &str) -> bool {
             return false;
         }
     }
-    if count == 14 && number(12, 14) > 59 {
-        return false;
-    }
-    true
+    !(count == 14 && number(12, 14) > 59)
 }
 
 fn days_in_month(year: u32, month: u32) -> u32 {
