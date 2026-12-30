@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bsl_runtime::encoding::{base64_decode, base64_encode, format_uuid, parse_uuid};
@@ -41,7 +41,7 @@ fn binary_bytes(rt: &Runtime, value: Value) -> Vec<u8> {
     }
 }
 
-fn new_binary_file(rt: &mut Runtime, dir: &PathBuf, name: &str, bytes: &[u8]) -> Value {
+fn new_binary_file(rt: &mut Runtime, dir: &Path, name: &str, bytes: &[u8]) -> Value {
     let path = dir.join(name);
     fs::write(&path, bytes).unwrap();
     let path_value = s(rt, &path.to_string_lossy());

@@ -45,7 +45,7 @@ pub(crate) fn is_numeric(tag: ValueTag) -> bool {
     matches!(tag, ValueTag::Int | ValueTag::Decimal)
 }
 
-pub(crate) fn string_units<'a>(heap: &'a Heap, value: Value) -> Result<&'a [u16], RuntimeError> {
+pub(crate) fn string_units(heap: &Heap, value: Value) -> Result<&[u16], RuntimeError> {
     if value.tag() != ValueTag::Str {
         return Err(RuntimeError::TypeMismatch {
             expected: "Строка",
@@ -864,7 +864,7 @@ pub fn values_equal(heap: &Heap, a: Value, b: Value) -> Result<bool, RuntimeErro
         | (ValueTag::Decimal, ValueTag::Decimal) => {
             let left = decimal_from_value(heap, a)?;
             let right = decimal_from_value(heap, b)?;
-            Ok(left.cmp(&right) == Ordering::Equal)
+            Ok(left.compare(&right) == Ordering::Equal)
         }
         (ValueTag::Str, ValueTag::Str) => Ok(string_units(heap, a)? == string_units(heap, b)?),
         (ValueTag::Date, ValueTag::Date) => Ok(a.as_date_ticks() == b.as_date_ticks()),
@@ -1019,7 +1019,7 @@ fn compare_values(heap: &Heap, left: Value, right: Value) -> Result<Ordering, Ru
         }
         let l = decimal_from_value(heap, left)?;
         let r = decimal_from_value(heap, right)?;
-        return Ok(l.cmp(&r));
+        return Ok(l.compare(&r));
     }
     if left.tag() == ValueTag::Str && right.tag() == ValueTag::Str {
         let l = string_units(heap, left)?;

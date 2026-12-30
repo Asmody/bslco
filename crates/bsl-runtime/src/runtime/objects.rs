@@ -258,8 +258,8 @@ impl Runtime {
             ]
         };
         let mut state = 0u64;
-        for chunk in seed_bytes.chunks_exact(8) {
-            let value = u64::from_le_bytes(chunk.try_into().unwrap_or([0u8; 8]));
+        for chunk in seed_bytes.as_chunks::<8>().0 {
+            let value = u64::from_le_bytes(*chunk);
             state = state.rotate_left(13) ^ value;
             state = state
                 .wrapping_mul(0x9E3779B97F4A7C15)
@@ -398,10 +398,10 @@ impl Runtime {
         if let Some(stack) = args.get(1).copied() {
             let valid_stack = match stack.tag() {
                 ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => true,
-                ValueTag::Obj => match stack.as_obj().map(|id| self.heap.get(id)) {
-                    Some(Ok(HeapObject::Array(_))) | Some(Ok(HeapObject::FixedArray(_))) => true,
-                    _ => false,
-                },
+                ValueTag::Obj => matches!(
+                    stack.as_obj().map(|id| self.heap.get(id)),
+                    Some(Ok(HeapObject::Array(_))) | Some(Ok(HeapObject::FixedArray(_)))
+                ),
                 _ => false,
             };
             if !valid_stack {

@@ -633,7 +633,7 @@ fn compare_numbers(heap: &Heap, left: Value, right: Value) -> Result<Ordering, R
     }
     let left = ops::decimal_from_value(heap, left)?;
     let right = ops::decimal_from_value(heap, right)?;
-    Ok(left.cmp(&right))
+    Ok(left.compare(&right))
 }
 
 #[cfg(test)]

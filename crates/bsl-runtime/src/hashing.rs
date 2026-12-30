@@ -106,7 +106,7 @@ fn md5(data: &[u8]) -> [u8; 16] {
     let mut b0 = 0xefcdab89u32;
     let mut c0 = 0x98badcfeu32;
     let mut d0 = 0x10325476u32;
-    for chunk in message.chunks_exact(64) {
+    for chunk in message.as_chunks::<64>().0 {
         let mut m = [0u32; 16];
         for (i, word) in m.iter_mut().enumerate() {
             *word = u32::from_le_bytes([
@@ -160,7 +160,7 @@ fn sha1(data: &[u8]) -> [u8; 20] {
     let mut h2 = 0x98BADCFEu32;
     let mut h3 = 0x10325476u32;
     let mut h4 = 0xC3D2E1F0u32;
-    for chunk in message.chunks_exact(64) {
+    for chunk in message.as_chunks::<64>().0 {
         let mut w = [0u32; 80];
         for (i, word) in w.iter_mut().take(16).enumerate() {
             *word = u32::from_be_bytes([
@@ -233,7 +233,7 @@ fn sha256(data: &[u8]) -> [u8; 32] {
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
         0x5be0cd19,
     ];
-    for chunk in message.chunks_exact(64) {
+    for chunk in message.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for (i, word) in w.iter_mut().take(16).enumerate() {
             *word = u32::from_be_bytes([
@@ -375,7 +375,7 @@ fn sha512_impl(data: &[u8], initial: [u64; 8], output_len: usize) -> Vec<u8> {
     }
     message.extend_from_slice(&bit_len.to_be_bytes());
     let mut h = initial;
-    for chunk in message.chunks_exact(128) {
+    for chunk in message.as_chunks::<128>().0 {
         let mut w = [0u64; 80];
         for (i, word) in w.iter_mut().take(16).enumerate() {
             *word = u64::from_be_bytes([

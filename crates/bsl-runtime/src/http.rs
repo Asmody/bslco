@@ -394,11 +394,7 @@ fn read_line_bounded<R: HttpRead>(
 fn decode_http_line(bytes: Vec<u8>) -> String {
     match String::from_utf8(bytes) {
         Ok(text) => text,
-        Err(error) => error
-            .into_bytes()
-            .into_iter()
-            .map(|byte| char::from(byte))
-            .collect(),
+        Err(error) => error.into_bytes().into_iter().map(char::from).collect(),
     }
 }
 
@@ -1270,7 +1266,7 @@ fn update_connection(
 ) -> Result<(), RuntimeError> {
     match runtime.heap.get_mut(id)? {
         HeapObject::HttpConnection(slot) => {
-            *slot = Box::new(state);
+            **slot = state;
             Ok(())
         }
         _ => Err(bsl("Ожидался объект HTTPСоединение".to_string())),
@@ -1284,7 +1280,7 @@ fn update_request(
 ) -> Result<(), RuntimeError> {
     match runtime.heap.get_mut(id)? {
         HeapObject::HttpRequest(slot) => {
-            *slot = Box::new(state);
+            **slot = state;
             Ok(())
         }
         _ => Err(bsl("Ожидался объект HTTPЗапрос".to_string())),

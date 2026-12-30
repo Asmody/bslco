@@ -207,10 +207,7 @@ impl<'a> Parser<'a> {
     fn continue_infix(&mut self, mut lhs: Expr, min_bp: u8) -> Expr {
         // One left-associative spine; nested `parse_bp` calls start their own.
         let mut chain_len = 0usize;
-        loop {
-            let Some((op, prec)) = infix_op(self.peek()) else {
-                break;
-            };
+        while let Some((op, prec)) = infix_op(self.peek()) {
             if prec < min_bp {
                 break;
             }

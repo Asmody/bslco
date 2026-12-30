@@ -173,23 +173,22 @@ pub fn compile_file_air_with_paths(
     ))
 }
 
+/// Linked AIR with module path metadata, the entry module id and retained
+/// per-module source texts aligned by module id (source-aware AOT errors).
+pub type CompiledAirWithSources = (
+    LinkedProgram,
+    Vec<AirModule>,
+    Vec<PathBuf>,
+    ModuleId,
+    Vec<Option<String>>,
+);
+
 /// Compiles a BSL source file into linked optimized AIR, module path metadata,
 /// the actual entry module id, and retained per-module source texts aligned by
 /// module id for source-aware AOT error descriptions.
 ///
 /// Entry module resolution follows [`compile_file_air_with_paths`].
-pub fn compile_file_air_with_sources(
-    path: &Path,
-) -> Result<
-    (
-        LinkedProgram,
-        Vec<AirModule>,
-        Vec<PathBuf>,
-        ModuleId,
-        Vec<Option<String>>,
-    ),
-    CompileError,
-> {
+pub fn compile_file_air_with_sources(path: &Path) -> Result<CompiledAirWithSources, CompileError> {
     let compiled = compile_to_air_standard(path)?;
     Ok((
         compiled.linked,

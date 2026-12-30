@@ -2075,15 +2075,15 @@ fn clang_compiles_emitted_ir() {
         return;
     };
 
-    let mut cases: Vec<(&str, LlvmProgram)> = Vec::new();
-    cases.push((
-        "empty",
-        emit_with_target("Перем Значение;", AotTarget::host()),
-    ));
-    cases.push((
-        "control",
-        emit_with_target(
-            "Функция Ф(А, Б = 2)\n\
+    let mut cases: Vec<(&str, LlvmProgram)> = vec![
+        (
+            "empty",
+            emit_with_target("Перем Значение;", AotTarget::host()),
+        ),
+        (
+            "control",
+            emit_with_target(
+                "Функция Ф(А, Б = 2)\n\
                  Сумма = 0;\n\
                  Пока А > 0 Цикл\n\
                      Сумма = Сумма + А;\n\
@@ -2094,9 +2094,10 @@ fn clang_compiles_emitted_ir() {
                  КонецЕсли;\n\
                  Возврат Сумма;\n\
              КонецФункции",
-            AotTarget::host(),
+                AotTarget::host(),
+            ),
         ),
-    ));
+    ];
     cases.push((
         "exceptions",
         emit_with_target(

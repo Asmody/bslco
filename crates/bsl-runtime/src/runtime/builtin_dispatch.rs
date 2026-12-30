@@ -270,16 +270,14 @@ impl Runtime {
             "текущаяуниверсальнаядата" => {
                 self.builtin_current_utc_date(name, args)
             }
-            "местноевремя" => self.builtin_timezone_conversion(name, &args, true),
+            "местноевремя" => self.builtin_timezone_conversion(name, args, true),
             "универсальноевремя" => {
-                self.builtin_timezone_conversion(name, &args, false)
+                self.builtin_timezone_conversion(name, args, false)
             }
             "началонедели" | "begofweek" => {
-                self.builtin_week_boundary(name, &args, true)
+                self.builtin_week_boundary(name, args, true)
             }
-            "конецнедели" | "endofweek" => {
-                self.builtin_week_boundary(name, &args, false)
-            }
+            "конецнедели" | "endofweek" => self.builtin_week_boundary(name, args, false),
             "часовойпояс" | "timezone" => self.builtin_timezone(name, args),
             "получитьдопустимыечасовыепояса" | "getavailabletimezones" => {
                 self.builtin_available_time_zones(name, args)
@@ -290,15 +288,15 @@ impl Runtime {
             "смещениестандартноговремени" | "standardtimeoffset" => {
                 self.builtin_standard_time_offset(name, args)
             }
-            "год" => self.builtin_date_component(name, &args, 0),
-            "месяц" => self.builtin_date_component(name, &args, 1),
-            "день" => self.builtin_date_component(name, &args, 2),
-            "час" => self.builtin_date_component(name, &args, 3),
-            "минута" => self.builtin_date_component(name, &args, 4),
-            "секунда" => self.builtin_date_component(name, &args, 5),
+            "год" => self.builtin_date_component(name, args, 0),
+            "месяц" => self.builtin_date_component(name, args, 1),
+            "день" => self.builtin_date_component(name, args, 2),
+            "час" => self.builtin_date_component(name, args, 3),
+            "минута" => self.builtin_date_component(name, args, 4),
+            "секунда" => self.builtin_date_component(name, args, 5),
             "цел" => self.builtin_ceil(name, args),
-            "xmlстрока" => crate::xml::xml_string_builtin(self, name, &args),
-            "xmlзначение" => crate::xml::xml_value_builtin(self, name, &args),
+            "xmlстрока" => crate::xml::xml_string_builtin(self, name, args),
+            "xmlзначение" => crate::xml::xml_value_builtin(self, name, args),
             "кодироватьстроку" => self.builtin_url_encode(name, args),
             "раскодироватьстроку" => self.builtin_url_decode(name, args),
             "дата" | "date" => self.builtin_date(name, args),
@@ -351,8 +349,8 @@ impl Runtime {
                 }
                 Ok(self.alloc_string(filesystem::path_separator()))
             }
-            "этофайл" | "isfile" => self.builtin_path_kind(name, &args, false),
-            "этокаталог" | "isdir" => self.builtin_path_kind(name, &args, true),
+            "этофайл" | "isfile" => self.builtin_path_kind(name, args, false),
+            "этокаталог" | "isdir" => self.builtin_path_kind(name, args, true),
             "текущаяуниверсальнаядатавмиллисекундах" => {
                 self.builtin_current_universal_date_millis(name, args)
             }

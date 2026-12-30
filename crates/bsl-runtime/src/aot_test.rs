@@ -305,7 +305,7 @@ pub extern "C" fn bsl_run_test_module(
             if exports_ptr.is_null() {
                 return record_internal(rt, "Нулевой указатель таблицы экспортов");
             }
-            if (exports_ptr as usize) % std::mem::align_of::<NativeExport>() != 0 {
+            if !(exports_ptr as usize).is_multiple_of(std::mem::align_of::<NativeExport>()) {
                 return record_internal(rt, "Некорректное выравнивание таблицы экспортов");
             }
             if exports_len as usize > isize::MAX as usize / std::mem::size_of::<NativeExport>() {

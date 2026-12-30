@@ -917,10 +917,8 @@ pub(crate) fn call_process_method(
                 let mut inner = state.inner.borrow_mut();
                 if inner.exited {
                     None
-                } else if let Some(child) = inner.child.take() {
-                    Some(child)
                 } else {
-                    None
+                    inner.child.take()
                 }
             };
             if let Some(mut child) = child {

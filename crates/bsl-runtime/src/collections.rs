@@ -252,24 +252,21 @@ pub(crate) fn array_index_set(
     }
 }
 
-fn array_items<'a>(runtime: &'a Runtime, id: ObjId) -> Result<&'a Vec<Value>, RuntimeError> {
+fn array_items(runtime: &Runtime, id: ObjId) -> Result<&Vec<Value>, RuntimeError> {
     match runtime.heap.get(id)? {
         HeapObject::Array(items) => Ok(items),
         _ => Err(RuntimeError::InvalidOperand("Ожидался массив".to_string())),
     }
 }
 
-fn array_items_mut<'a>(
-    runtime: &'a mut Runtime,
-    id: ObjId,
-) -> Result<&'a mut Vec<Value>, RuntimeError> {
+fn array_items_mut(runtime: &mut Runtime, id: ObjId) -> Result<&mut Vec<Value>, RuntimeError> {
     match runtime.heap.get_mut(id)? {
         HeapObject::Array(items) => Ok(items),
         _ => Err(RuntimeError::InvalidOperand("Ожидался массив".to_string())),
     }
 }
 
-fn fixed_array_items<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a Vec<Value>, RuntimeError> {
+fn fixed_array_items(heap: &Heap, id: ObjId) -> Result<&Vec<Value>, RuntimeError> {
     match heap.get(id)? {
         HeapObject::FixedArray(items) => Ok(items),
         _ => Err(RuntimeError::InvalidOperand(
@@ -1105,7 +1102,7 @@ pub(crate) fn is_value_list_item_method(name: &str) -> bool {
     )
 }
 
-fn list_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a ValueListState, RuntimeError> {
+fn list_state(heap: &Heap, id: ObjId) -> Result<&ValueListState, RuntimeError> {
     match heap.get(id)? {
         HeapObject::ValueList(state) => Ok(state),
         _ => Err(RuntimeError::InvalidOperand(
@@ -1114,10 +1111,7 @@ fn list_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a ValueListState, Runti
     }
 }
 
-fn list_state_mut<'a>(
-    heap: &'a mut Heap,
-    id: ObjId,
-) -> Result<&'a mut ValueListState, RuntimeError> {
+fn list_state_mut(heap: &mut Heap, id: ObjId) -> Result<&mut ValueListState, RuntimeError> {
     match heap.get_mut(id)? {
         HeapObject::ValueList(state) => Ok(state),
         _ => Err(RuntimeError::InvalidOperand(
@@ -1126,7 +1120,7 @@ fn list_state_mut<'a>(
     }
 }
 
-fn item_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a ValueListItemState, RuntimeError> {
+fn item_state(heap: &Heap, id: ObjId) -> Result<&ValueListItemState, RuntimeError> {
     match heap.get(id)? {
         HeapObject::ValueListItem(item) => Ok(item),
         _ => Err(RuntimeError::InvalidOperand(
@@ -1135,10 +1129,7 @@ fn item_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a ValueListItemState, R
     }
 }
 
-fn item_state_mut<'a>(
-    heap: &'a mut Heap,
-    id: ObjId,
-) -> Result<&'a mut ValueListItemState, RuntimeError> {
+fn item_state_mut(heap: &mut Heap, id: ObjId) -> Result<&mut ValueListItemState, RuntimeError> {
     match heap.get_mut(id)? {
         HeapObject::ValueListItem(item) => Ok(item),
         _ => Err(RuntimeError::InvalidOperand(
@@ -2242,7 +2233,7 @@ fn type_rank(name: &str) -> u8 {
     }
 }
 
-fn sort_type_names(types: &mut Vec<String>) {
+fn sort_type_names(types: &mut [String]) {
     types.sort_by_key(|name| type_rank(name));
 }
 
@@ -2577,7 +2568,7 @@ pub(crate) struct NumberQualifiersData {
     allow_negative: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct StringQualifiersData {
     length: u32,
     fixed: bool,
@@ -2602,15 +2593,6 @@ impl Default for NumberQualifiersData {
             digits: 0,
             fraction: 0,
             allow_negative: true,
-        }
-    }
-}
-
-impl Default for StringQualifiersData {
-    fn default() -> Self {
-        Self {
-            length: 0,
-            fixed: false,
         }
     }
 }
@@ -3246,9 +3228,9 @@ impl ListSortKey {
         match self.rank {
             0 | 1 | 8 => Ordering::Equal,
             2 => self.bool_value.cmp(&other.bool_value),
-            3 => self.number.cmp(&other.number),
+            3 => self.number.compare(&other.number),
             4 => self.date_key.cmp(&other.date_key),
-            5 | 6 | 7 => compare_sort_strings(&self.text, &other.text),
+            5..=7 => compare_sort_strings(&self.text, &other.text),
             _ => Ordering::Equal,
         }
     }

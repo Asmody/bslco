@@ -15,21 +15,11 @@ pub struct ErrorLocation {
 }
 
 /// Heap state of an `ИнформацияОбОшибке` object.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ErrorInfoState {
     pub description: Vec<u16>,
     pub cause: Option<Value>,
     pub location: Option<ErrorLocation>,
-}
-
-impl Default for ErrorInfoState {
-    fn default() -> Self {
-        Self {
-            description: Vec::new(),
-            cause: None,
-            location: None,
-        }
-    }
 }
 
 /// Returns a fresh empty error-info state (empty description, no cause/location).
@@ -75,7 +65,7 @@ pub fn location_from_source(module: &str, source: &str, offset: usize) -> ErrorL
 }
 
 /// Returns the error-info heap state if `value` is an `ИнформацияОбОшибке`.
-pub fn error_info_state<'a>(heap: &'a Heap, value: Value) -> Option<&'a ErrorInfoState> {
+pub fn error_info_state(heap: &Heap, value: Value) -> Option<&ErrorInfoState> {
     if value.tag() != ValueTag::Obj {
         return None;
     }

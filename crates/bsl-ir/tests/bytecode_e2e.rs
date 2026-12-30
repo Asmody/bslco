@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use bsl_frontend::ModuleLoader;
 use bsl_ir::*;
@@ -13,7 +13,7 @@ fn temp_dir(name: &str) -> PathBuf {
     path
 }
 
-fn write(dir: &PathBuf, name: &str, content: &str) -> PathBuf {
+fn write(dir: &Path, name: &str, content: &str) -> PathBuf {
     let path = dir.join(name);
     fs::write(&path, content).unwrap();
     path

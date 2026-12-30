@@ -186,7 +186,7 @@ pub(crate) fn is_table_indices_method(name: &str) -> bool {
     name_in(name, &["добавить", "удалить", "количество", "очистить"])
 }
 
-fn table_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a ValueTableState, RuntimeError> {
+fn table_state(heap: &Heap, id: ObjId) -> Result<&ValueTableState, RuntimeError> {
     match heap.get(id)? {
         HeapObject::ValueTable(state) => Ok(state),
         _ => Err(RuntimeError::InvalidOperand(
@@ -195,10 +195,7 @@ fn table_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a ValueTableState, Run
     }
 }
 
-fn table_state_mut<'a>(
-    heap: &'a mut Heap,
-    id: ObjId,
-) -> Result<&'a mut ValueTableState, RuntimeError> {
+fn table_state_mut(heap: &mut Heap, id: ObjId) -> Result<&mut ValueTableState, RuntimeError> {
     match heap.get_mut(id)? {
         HeapObject::ValueTable(state) => Ok(state),
         _ => Err(RuntimeError::InvalidOperand(
@@ -207,7 +204,7 @@ fn table_state_mut<'a>(
     }
 }
 
-fn column_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a TableColumnState, RuntimeError> {
+fn column_state(heap: &Heap, id: ObjId) -> Result<&TableColumnState, RuntimeError> {
     match heap.get(id)? {
         HeapObject::TableColumn(state) => Ok(state),
         _ => Err(RuntimeError::InvalidOperand(
@@ -216,7 +213,7 @@ fn column_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a TableColumnState, R
     }
 }
 
-fn row_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a TableRowState, RuntimeError> {
+fn row_state(heap: &Heap, id: ObjId) -> Result<&TableRowState, RuntimeError> {
     match heap.get(id)? {
         HeapObject::TableRow(state) => Ok(state),
         _ => Err(RuntimeError::InvalidOperand(
@@ -225,7 +222,7 @@ fn row_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a TableRowState, Runtime
     }
 }
 
-fn index_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a TableIndexState, RuntimeError> {
+fn index_state(heap: &Heap, id: ObjId) -> Result<&TableIndexState, RuntimeError> {
     match heap.get(id)? {
         HeapObject::TableIndex(state) => Ok(state),
         _ => Err(RuntimeError::InvalidOperand(
@@ -1897,7 +1894,7 @@ fn table_cmd_load_column(
     }
     let type_desc = column_type_desc_at(&runtime.heap, table_id, column_index)?;
     let values = tabular::coerce_column_values(runtime, type_desc, items)?;
-    for (handle, value) in rows.iter().copied().zip(values.into_iter()) {
+    for (handle, value) in rows.iter().copied().zip(values) {
         let Some(id) = handle.as_obj() else {
             continue;
         };
@@ -2258,7 +2255,7 @@ pub(crate) fn compare_sort_keys(left: &SortKey, right: &SortKey) -> Ordering {
         | (SortKey::Null, SortKey::Null)
         | (SortKey::Ref, SortKey::Ref) => Ordering::Equal,
         (SortKey::Bool(left), SortKey::Bool(right)) => left.cmp(right),
-        (SortKey::Number(left), SortKey::Number(right)) => left.cmp(right),
+        (SortKey::Number(left), SortKey::Number(right)) => left.compare(right),
         (SortKey::EmptyDate, SortKey::EmptyDate) => Ordering::Equal,
         (SortKey::EmptyDate, SortKey::Date(_)) => Ordering::Less,
         (SortKey::Date(_), SortKey::EmptyDate) => Ordering::Greater,

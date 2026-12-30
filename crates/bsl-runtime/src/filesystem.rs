@@ -501,7 +501,7 @@ fn encode_cp866(text: &str) -> Vec<u8> {
 
 fn decode_utf16_bytes(bytes: &[u8], big_endian: bool) -> String {
     let mut units = Vec::with_capacity(bytes.len() / 2);
-    for chunk in bytes.chunks_exact(2) {
+    for chunk in bytes.as_chunks::<2>().0 {
         units.push(if big_endian {
             u16::from_be_bytes([chunk[0], chunk[1]])
         } else {
@@ -513,7 +513,7 @@ fn decode_utf16_bytes(bytes: &[u8], big_endian: bool) -> String {
 
 fn decode_utf32_le(bytes: &[u8]) -> String {
     let mut text = String::new();
-    for chunk in bytes.chunks_exact(4) {
+    for chunk in bytes.as_chunks::<4>().0 {
         let code = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         if let Some(character) = char::from_u32(code) {
             text.push(character);
@@ -526,7 +526,7 @@ fn decode_utf32_le(bytes: &[u8]) -> String {
 
 fn decode_utf32_be(bytes: &[u8]) -> String {
     let mut text = String::new();
-    for chunk in bytes.chunks_exact(4) {
+    for chunk in bytes.as_chunks::<4>().0 {
         let code = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         if let Some(character) = char::from_u32(code) {
             text.push(character);

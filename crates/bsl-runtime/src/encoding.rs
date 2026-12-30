@@ -9,16 +9,16 @@ const BASE64_ALPHABET: &[u8; 64] =
 
 /// Encodes raw bytes as standard Base64 (uppercase alphabet, `=` padding).
 pub fn base64_encode(bytes: &[u8]) -> String {
-    let mut output = String::with_capacity((bytes.len() + 2) / 3 * 4);
-    let mut chunks = bytes.chunks_exact(3);
-    for chunk in &mut chunks {
+    let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    let (chunks, remainder) = bytes.as_chunks::<3>();
+    for chunk in chunks {
         let value = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
         output.push(BASE64_ALPHABET[((value >> 18) & 63) as usize] as char);
         output.push(BASE64_ALPHABET[((value >> 12) & 63) as usize] as char);
         output.push(BASE64_ALPHABET[((value >> 6) & 63) as usize] as char);
         output.push(BASE64_ALPHABET[(value & 63) as usize] as char);
     }
-    match chunks.remainder() {
+    match remainder {
         [first] => {
             let value = u32::from(*first) << 16;
             output.push(BASE64_ALPHABET[((value >> 18) & 63) as usize] as char);
@@ -101,7 +101,7 @@ pub fn base64_decode(text: &str) -> Result<Vec<u8>, RuntimeError> {
         }
         let mut output = Vec::with_capacity(bytes.len() / 4 * 3);
         let chunk_count = bytes.len() / 4;
-        for (index, chunk) in bytes.chunks_exact(4).enumerate() {
+        for (index, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
             let array = [chunk[0], chunk[1], chunk[2], chunk[3]];
             decode_base64_chunk(&array, index + 1 == chunk_count, &mut output)?;
         }

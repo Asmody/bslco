@@ -20,24 +20,13 @@ use crate::{decode_utf16, Decimal, Heap, HeapObject, HostObject, RuntimeError, V
 /// the method reports a deterministic unsupported failure.
 pub type CodeChecker = Rc<dyn Fn(&str, &str) -> Result<(), String>>;
 
+#[derive(Default)]
 pub struct UnitTestState {
     pub checks: usize,
     pub failures: Vec<String>,
     pub current_test: Option<String>,
     pub temp_files: Vec<PathBuf>,
     pub code_checker: Option<CodeChecker>,
-}
-
-impl Default for UnitTestState {
-    fn default() -> Self {
-        Self {
-            checks: 0,
-            failures: Vec::new(),
-            current_test: None,
-            temp_files: Vec::new(),
-            code_checker: None,
-        }
-    }
 }
 
 impl UnitTestState {
@@ -600,7 +589,7 @@ fn require_arg(name: &str, args: &[Value], index: usize) -> Result<Value, Runtim
         .ok_or_else(|| RuntimeError::InsufficientArguments(name.to_string()))
 }
 
-fn heap_string_units<'a>(heap: &'a Heap, value: Value) -> Option<&'a [u16]> {
+fn heap_string_units(heap: &Heap, value: Value) -> Option<&[u16]> {
     let id = value.heap_obj()?;
     match heap.get(id).ok()? {
         HeapObject::String(units) => Some(units.as_slice()),
@@ -744,7 +733,7 @@ fn numeric_cmp(heap: &Heap, left: Value, right: Value) -> Result<Option<Ordering
     else {
         return Ok(None);
     };
-    Ok(Some(left_decimal.cmp(&right_decimal)))
+    Ok(Some(left_decimal.compare(&right_decimal)))
 }
 
 fn remove_temp_path(path: &Path) {

@@ -73,10 +73,10 @@ pub fn add_handler(
     if handler.tag() != ValueTag::Obj {
         return Err(bsl("Обработчик события должен быть вызываемым значением"));
     }
-    let is_callable = match runtime.heap.get(handler.as_obj().unwrap())? {
-        HeapObject::BoundMethod { .. } | HeapObject::Callable(_) => true,
-        _ => false,
-    };
+    let is_callable = matches!(
+        runtime.heap.get(handler.as_obj().unwrap())?,
+        HeapObject::BoundMethod { .. } | HeapObject::Callable(_)
+    );
     if !is_callable {
         return Err(bsl("Обработчик события должен быть вызываемым значением"));
     }

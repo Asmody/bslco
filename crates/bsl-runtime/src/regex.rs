@@ -1084,6 +1084,10 @@ impl Regex {
         Ok(output)
     }
 
+    // The parameters mirror the backtracking matcher's state (input position,
+    // budget, scratch arena and two mode flags); a parameter struct would add
+    // a construction step to the matcher's hot path.
+    #[allow(clippy::too_many_arguments)]
     fn match_at(
         &self,
         input: &[u16],
@@ -2368,7 +2372,7 @@ fn regex_find(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, Run
     };
     let start = optional_regex_int(rt, args.get(3), default_start, "начальная позиция")?;
     if start < 1
-        || (input.len() > 0 && start as u128 > input.len() as u128)
+        || (!input.is_empty() && start as u128 > input.len() as u128)
         || (input.is_empty() && start != 1)
     {
         return Err(invalid_regex_parameter("начальная позиция"));

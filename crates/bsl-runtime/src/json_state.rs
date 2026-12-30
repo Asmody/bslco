@@ -1487,7 +1487,7 @@ pub(crate) fn call_reader_method(
             Ok(Value::undefined())
         }
         "открытьфайл" => {
-            if args.len() < 1 || args.len() > 2 {
+            if args.is_empty() || args.len() > 2 {
                 return Err(bsl_error("метод ОткрытьФайл ожидает 1 или 2 аргумента"));
             }
             let path = string_arg(&rt.heap, args[0])?;

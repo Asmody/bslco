@@ -209,7 +209,7 @@ pub(crate) fn new_binary_data(
     Ok(Value::obj(id))
 }
 
-fn binary_data_slice<'a>(runtime: &'a Runtime, value: Value) -> Result<&'a [u8], RuntimeError> {
+fn binary_data_slice(runtime: &Runtime, value: Value) -> Result<&[u8], RuntimeError> {
     if value.tag() == ValueTag::Obj {
         if let Some(id) = value.as_obj() {
             if let Ok(HeapObject::BinaryData(state)) = runtime.heap.get(id) {
@@ -223,7 +223,7 @@ fn binary_data_slice<'a>(runtime: &'a Runtime, value: Value) -> Result<&'a [u8],
     })
 }
 
-fn binary_data_slice_by_id<'a>(runtime: &'a Runtime, id: ObjId) -> Result<&'a [u8], RuntimeError> {
+fn binary_data_slice_by_id(runtime: &Runtime, id: ObjId) -> Result<&[u8], RuntimeError> {
     match runtime.heap.get(id)? {
         HeapObject::BinaryData(state) => Ok(state.data.as_slice()),
         _ => Err(RuntimeError::InvalidOperand(
@@ -601,7 +601,7 @@ pub(crate) fn stream_value_bytes(
 ) -> Result<Vec<u8>, RuntimeError> {
     if let Some(id) = value.as_obj() {
         match runtime.heap.get(id)? {
-            HeapObject::MemoryStream(state) => return read_bytes(&state, limit),
+            HeapObject::MemoryStream(state) => return read_bytes(state, limit),
             HeapObject::FileStream(state) => {
                 if state.closed {
                     return Err(closed_stream_error());
@@ -788,7 +788,7 @@ pub(crate) fn call_memory_stream_method(
             if let Some(target_id) = target.as_obj() {
                 match runtime.heap.get(target_id)? {
                     HeapObject::MemoryStream(target_state) => {
-                        write_bytes(&target_state, &bytes)?;
+                        write_bytes(target_state, &bytes)?;
                         return Ok(Value::undefined());
                     }
                     HeapObject::FileStream(_) => {
@@ -1069,10 +1069,7 @@ fn open_file_stream_value(
                     .read(true)
                     .open(filesystem::os_path(&path))
             } else {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::Other,
-                    "open failed",
-                ))
+                Err(std::io::Error::other("open failed"))
             }
         })
         .map_err(|error| RuntimeError::Bsl(format!("Ошибка открытия файла '{path}': {error}")))?;
@@ -1179,9 +1176,9 @@ pub(crate) fn call_file_stream_method(
                     })?;
                 return Ok(Value::int(pos as i64));
             }
-            return Err(RuntimeError::InvalidOperand(
+            Err(RuntimeError::InvalidOperand(
                 "Ожидался файловый поток".into(),
-            ));
+            ))
         }
         "закрыть" | "close" => {
             expect_exact_arg_count(name, &args, 0)?;

@@ -111,12 +111,14 @@ fn builtin_call_with_variable_argument_targets_global() {
     let mut found = false;
     for function in &program.modules[0].bytecode.functions {
         for op in &function.ops {
-            if let BytecodeInstr::Call { target, .. } = &op.instr {
-                if let BytecodeCallTarget::Global { id, name } = target {
-                    if name.as_ref() == "Строка" {
-                        assert_eq!(*id, expected, "global function id");
-                        found = true;
-                    }
+            if let BytecodeInstr::Call {
+                target: BytecodeCallTarget::Global { id, name },
+                ..
+            } = &op.instr
+            {
+                if name.as_ref() == "Строка" {
+                    assert_eq!(*id, expected, "global function id");
+                    found = true;
                 }
             }
         }

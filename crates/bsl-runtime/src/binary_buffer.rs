@@ -592,7 +592,9 @@ fn hex_digits(text: &str) -> Vec<u8> {
 fn decode_hex_lenient(text: &str) -> Vec<u8> {
     let digits = hex_digits(text);
     digits
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| (pair[0] << 4) | pair[1])
         .collect()
 }
@@ -620,7 +622,9 @@ fn decode_hex_strict(text: &str) -> Result<Vec<u8>, RuntimeError> {
         ));
     }
     Ok(digits
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| (pair[0] << 4) | pair[1])
         .collect())
 }
@@ -799,14 +803,14 @@ pub(crate) fn call_builtin(
         "соединитьдвоичныеданные" => (|| {
             expect_args(name, args, 1, 1)?;
             let id = args[0].as_obj().ok_or_else(|| RuntimeError::TypeMismatch {
-                expected: "Массив".into(),
+                expected: "Массив",
                 actual: ops::type_name(&runtime.heap, args[0]),
             })?;
             let items = match runtime.heap.get(id)? {
                 HeapObject::Array(items) | HeapObject::FixedArray(items) => items.clone(),
                 _ => {
                     return Err(RuntimeError::TypeMismatch {
-                        expected: "Массив".into(),
+                        expected: "Массив",
                         actual: ops::type_name(&runtime.heap, args[0]),
                     })
                 }

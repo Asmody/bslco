@@ -130,7 +130,7 @@ fn starts_with(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, Ru
             "{INVALID_PARAMETER}: пустая строка поиска"
         )));
     }
-    let matches = haystack.len() >= needle.len() && &haystack[..needle.len()] == &needle[..];
+    let matches = haystack.len() >= needle.len() && haystack[..needle.len()] == needle[..];
     Ok(Value::bool(matches))
 }
 
@@ -440,7 +440,7 @@ fn find(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeEr
         }
         for position in first..=last_match_start {
             let offset = position - 1;
-            if &haystack[offset..offset + needle.len()] == &needle[..] {
+            if haystack[offset..offset + needle.len()] == needle[..] {
                 remaining -= 1;
                 if remaining == 0 {
                     return Ok(Value::int(position as i64));
@@ -451,7 +451,7 @@ fn find(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeEr
         let mut position = (start as usize).min(last_match_start);
         while position >= 1 {
             let offset = position - 1;
-            if &haystack[offset..offset + needle.len()] == &needle[..] {
+            if haystack[offset..offset + needle.len()] == needle[..] {
                 remaining -= 1;
                 if remaining == 0 {
                     return Ok(Value::int(position as i64));
@@ -473,7 +473,7 @@ fn count_occurrences(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Val
     let mut count = 0i64;
     let mut index = 0usize;
     while index + needle.len() <= source.len() {
-        if &source[index..index + needle.len()] == &needle[..] {
+        if source[index..index + needle.len()] == needle[..] {
             count += 1;
             index += needle.len();
         } else {
@@ -619,7 +619,7 @@ fn symbol(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, Runtime
             })
         }
     };
-    if code < 0 || code > 0xFFFF {
+    if !(0..=0xFFFF).contains(&code) {
         return Ok(rt.alloc_string_utf16(Vec::new()));
     }
     Ok(rt.alloc_string_utf16(vec![code as u16]))
