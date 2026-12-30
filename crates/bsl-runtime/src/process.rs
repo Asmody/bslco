@@ -521,6 +521,16 @@ pub(crate) fn run_application(rt: &mut Runtime, args: &[Value]) -> Result<Value,
         }
         return Ok(Value::int(code));
     }
+    // Fire-and-forget: reap the child in a detached thread so long-running
+    // scripts do not accumulate zombie processes until they exit (audit
+    // finding: the OS process table keeps `Z` entries while the parent
+    // lives). Dropping the thread handle detaches it.
+    std::thread::Builder::new()
+        .name("bslco-process-reaper".to_string())
+        .spawn(move || {
+            let _ = child.wait();
+        })
+        .map_err(|error| bsl(format!("Не удалось создать поток reaper: {error}")))?;
     Ok(Value::undefined())
 }
 
