@@ -519,13 +519,16 @@ fn frame_layout_slot_access_and_zero_slot_function() {
     assert!(ir.contains(&format!(
         "@bsl.frame.m0.f{fid} = private unnamed_addr constant %bsl.FrameDesc {{ i32 {total_slots}, i32 0 }}, align 4"
     )));
-    // Leaf functions without calls, back edges, exception scopes or default
-    // thunks do not register a GC frame or emit safepoints.
-    assert!(!function_ir.contains("@bsl_frame_push"));
-    assert!(!function_ir.contains("@bsl_frame_pop"));
-    assert!(!function_ir.contains("@bsl_safepoint"));
+    // Every function registers a GC shadow frame (leaves can still take the
+    // Ref-alias slow paths, and the runtime depth limit counts every call);
+    // exit paths emit safepoints so leaf allocations stay visible to GC.
+    assert!(function_ir.contains("@bsl_frame_push"));
+    assert!(function_ir.contains("@bsl_frame_pop"));
+    assert!(function_ir.contains("@bsl_safepoint"));
 
-    let entry = &function_ir[..function_ir.find("%argc.too_many").expect("prologue arity check")];
+    let entry = &function_ir[..function_ir
+        .find("%argc.too_many")
+        .expect("prologue arity check")];
     let init_stores = entry
         .lines()
         .filter(|line| {
@@ -768,13 +771,13 @@ fn prologue_param_binding_paths() {
     assert!(function.params[1].by_value);
     assert!(function.params[1].optional);
     let thunk_id = function.params[1].default_thunk.expect("default thunk");
-    assert_eq!(function.symbol.is_some(), true);
+    assert!(function.symbol.is_some());
 
     let emitted = emit_program_core(&linked, &modules, AotTarget::WindowsX64Msvc).unwrap();
     let ir = &emitted.modules[0].ir;
     let function_ir = extract_function(ir, "bsl_fn_m0_f1");
 
-    let push_pos = function_ir.find("call void @bsl_frame_push").unwrap();
+    let push_pos = function_ir.find("call i32 @bsl_frame_push").unwrap();
     let arity_pos = function_ir
         .find("%argc.too_many = icmp ugt i32 %argc, 2")
         .unwrap();
@@ -942,11 +945,6 @@ fn ref_ops_and_this_are_emitted() {
                         unwind: None,
                         span: Span::default(),
                     },
-                    AirOp {
-                        instr: AirInstr::This { dest: 6 },
-                        unwind: None,
-                        span: Span::default(),
-                    },
                 ],
                 terminator: AirTerminator::Return { value: Some(6) },
                 span: Span::default(),
@@ -976,13 +974,21 @@ fn ref_ops_and_this_are_emitted() {
     assert!(function.contains("call i32 @bsl_ref_set(ptr %rt, ptr "));
     assert!(!function.contains("@bsl_local_get"));
     assert!(!function.contains("@bsl_local_set"));
+}
 
-    let body = &function[function.find("air.b0:").unwrap()..];
-    assert!(
-        body.contains("getelementptr inbounds %bsl.Value, ptr %slots, i64 7"),
-        "This temp slot access missing\n{body}"
-    );
-    assert!(body.contains("store %bsl.Value { i8 0, [7 x i8] zeroinitializer, i64 0 }, ptr "));
+#[test]
+fn this_is_rejected_in_static_aot() {
+    // ЭтотОбъект/This used to be emitted as `Неопределено` silently; the
+    // static build now fails with a clear unsupported-AIR diagnostic.
+    let module = module_with_instr(AirInstr::This { dest: 6 }, 7);
+    let error = emit_handcrafted(module).unwrap_err();
+    match &error {
+        LlvmError::Unsupported(message) => {
+            assert!(message.contains("unsupported AIR instruction This"));
+            assert!(message.contains("ЭтотОбъект"));
+        }
+        other => panic!("expected Unsupported, got {other:?}"),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1142,9 +1148,7 @@ fn status_routing_and_exception_helpers() {
 
     // Only status 1 may branch to an unwind target; status 2 is the default
     // internal exit and never enters a handler.
-    assert!(function.contains(&format!(
-        "label %bsl.exit.internal [ i32 0, label %air.cont."
-    )));
+    assert!(function.contains("label %bsl.exit.internal [ i32 0, label %air.cont."));
     assert!(function.lines().any(|line| line.contains("switch i32")
         && line.contains(&format!("i32 1, label %{handler_label}"))));
     assert!(function.lines().any(|line| line.contains("switch i32")
@@ -1303,12 +1307,20 @@ fn emit_program_core_with_script_path_sets_metadata_before_ensure() {
          КонецФункции",
     );
     let script_path = "C:\\тест\\main.os";
-    let first =
-        emit_program_core_with_script_path(&program, &modules, AotTarget::WindowsX64Msvc, script_path)
-            .expect("emit with script path");
-    let second =
-        emit_program_core_with_script_path(&program, &modules, AotTarget::WindowsX64Msvc, script_path)
-            .expect("emit with script path second");
+    let first = emit_program_core_with_script_path(
+        &program,
+        &modules,
+        AotTarget::WindowsX64Msvc,
+        script_path,
+    )
+    .expect("emit with script path");
+    let second = emit_program_core_with_script_path(
+        &program,
+        &modules,
+        AotTarget::WindowsX64Msvc,
+        script_path,
+    )
+    .expect("emit with script path second");
     assert_eq!(first, second, "script path main must be deterministic");
 
     let main_ir = &first.main_ir;
@@ -1342,7 +1354,9 @@ fn emit_program_core_with_script_path_sets_metadata_before_ensure() {
         "script path must be set after registration and before ensure:\n{main_ir}"
     );
     assert!(
-        main_ir.contains("switch i32 %st.path, label %main.exit.internal [ i32 0, label %main.ensure.0 ]"),
+        main_ir.contains(
+            "switch i32 %st.path, label %main.exit.internal [ i32 0, label %main.ensure.0 ]"
+        ),
         "{main_ir}"
     );
 
@@ -1418,12 +1432,22 @@ fn emit_test_program_core_emits_export_table_and_routing() {
         .expect("hidden method function");
 
     let script_path = "/opt/tests/main.os";
-    let emitted =
-        emit_test_program_core(&program, &modules, AotTarget::WindowsX64Msvc, 0, script_path)
-            .expect("emit test program");
-    let repeated =
-        emit_test_program_core(&program, &modules, AotTarget::WindowsX64Msvc, 0, script_path)
-            .expect("emit test program again");
+    let emitted = emit_test_program_core(
+        &program,
+        &modules,
+        AotTarget::WindowsX64Msvc,
+        0,
+        script_path,
+    )
+    .expect("emit test program");
+    let repeated = emit_test_program_core(
+        &program,
+        &modules,
+        AotTarget::WindowsX64Msvc,
+        0,
+        script_path,
+    )
+    .expect("emit test program again");
     assert_eq!(emitted, repeated, "test main must be deterministic");
 
     let main_ir = &emitted.main_ir;
@@ -1465,7 +1489,9 @@ fn emit_test_program_core_emits_export_table_and_routing() {
     assert!(!main_ir.contains("\\00"), "{main_ir}");
     assert!(!main_ir.contains("@bsl.main.export_name.2"), "{main_ir}");
     assert!(
-        main_ir.contains("@bsl.main.exports = private unnamed_addr constant [2 x %bsl.NativeExport] ["),
+        main_ir.contains(
+            "@bsl.main.exports = private unnamed_addr constant [2 x %bsl.NativeExport] ["
+        ),
         "{main_ir}"
     );
     assert!(main_ir.contains("], align 8"), "{main_ir}");
@@ -1509,20 +1535,16 @@ fn emit_test_program_core_emits_export_table_and_routing() {
         ),
         "{main_ir}"
     );
-    assert!(block_lines(main_ir, "main.success")
-        .contains(&"  ret i32 0"));
-    assert!(block_lines(main_ir, "main.exit.bsl")
-        .contains(&"  ret i32 1"));
-    assert!(block_lines(main_ir, "main.exit.internal")
-        .contains(&"  ret i32 2"));
+    assert!(block_lines(main_ir, "main.success").contains(&"  ret i32 0"));
+    assert!(block_lines(main_ir, "main.exit.bsl").contains(&"  ret i32 1"));
+    assert!(block_lines(main_ir, "main.exit.internal").contains(&"  ret i32 2"));
 }
 
 #[test]
 fn emit_test_program_core_without_exports_passes_null_table() {
     let (program, modules) = compile_single("Перем Значение;");
-    let emitted =
-        emit_test_program_core(&program, &modules, AotTarget::WindowsX64Msvc, 0, "")
-            .expect("emit test program without exports");
+    let emitted = emit_test_program_core(&program, &modules, AotTarget::WindowsX64Msvc, 0, "")
+        .expect("emit test program without exports");
     let main_ir = &emitted.main_ir;
     assert!(
         main_ir.contains("%bsl.NativeExport = type { ptr, i32, i32, ptr }"),
@@ -1566,9 +1588,14 @@ fn emit_test_program_core_rejects_unresolved_and_duplicate_exports() {
         .find(|export| export.name == "Тест")
         .expect("Тест export");
     export.target_symbol = None;
-    let error =
-        emit_test_program_core(&missing_symbol, &modules, AotTarget::WindowsX64Msvc, 0, "/x")
-            .unwrap_err();
+    let error = emit_test_program_core(
+        &missing_symbol,
+        &modules,
+        AotTarget::WindowsX64Msvc,
+        0,
+        "/x",
+    )
+    .unwrap_err();
     assert!(
         matches!(&error, LlvmError::InvalidProgram(message)
             if message.contains("Тест") && message.contains("export")),
@@ -1582,9 +1609,14 @@ fn emit_test_program_core_rejects_unresolved_and_duplicate_exports() {
         .find(|export| export.name == "Тест")
         .expect("Тест export");
     export.target_symbol = Some(9999);
-    let error =
-        emit_test_program_core(&missing_function, &modules, AotTarget::WindowsX64Msvc, 0, "/x")
-            .unwrap_err();
+    let error = emit_test_program_core(
+        &missing_function,
+        &modules,
+        AotTarget::WindowsX64Msvc,
+        0,
+        "/x",
+    )
+    .unwrap_err();
     assert!(
         matches!(&error, LlvmError::InvalidProgram(message)
             if message.contains("Тест") && message.contains("9999")),
@@ -1631,9 +1663,14 @@ fn emit_test_program_exports_come_from_entry_module_not_module_zero() {
     );
     let entry_module = module_id_by_name(&program, "main");
     assert_eq!(entry_module, 1, "imports load before the entry module");
-    let emitted =
-        emit_test_program_core(&program, &modules, AotTarget::WindowsX64Msvc, entry_module, "/x")
-            .expect("emit multi-module test program");
+    let emitted = emit_test_program_core(
+        &program,
+        &modules,
+        AotTarget::WindowsX64Msvc,
+        entry_module,
+        "/x",
+    )
+    .expect("emit multi-module test program");
     let main_ir = &emitted.main_ir;
     let export = program
         .module_exports(entry_module)
@@ -1746,10 +1783,15 @@ fn static_policy_rejects_reflector_new_with_diagnostic() {
             match error {
                 LlvmError::Unsupported(message) => {
                     assert!(message.contains("unsupported AIR"), "{message}");
-                    assert!(message.contains(name), "message {message:?} must name {name}");
+                    assert!(
+                        message.contains(name),
+                        "message {message:?} must name {name}"
+                    );
                     assert!(message.contains("static AOT"), "{message}");
                     assert!(
-                        message.contains(&format!("type '{name}' is unavailable in static AOT builds")),
+                        message.contains(&format!(
+                            "type '{name}' is unavailable in static AOT builds"
+                        )),
                         "{message}"
                     );
                 }
@@ -2202,14 +2244,8 @@ fn source_aware_emit_uses_located_raise_without_sources_fallback() {
     assert!(test_with.modules[0]
         .ir
         .contains("call i32 @bsl_raise_value_at(ptr %rt, ptr "));
-    let test_without = emit_test_program_core(
-        &linked,
-        &modules,
-        AotTarget::WindowsX64Msvc,
-        0,
-        "main.os",
-    )
-    .unwrap();
+    let test_without =
+        emit_test_program_core(&linked, &modules, AotTarget::WindowsX64Msvc, 0, "main.os").unwrap();
     assert!(test_without.modules[0]
         .ir
         .contains("call i32 @bsl_raise_value(ptr %rt, ptr "));

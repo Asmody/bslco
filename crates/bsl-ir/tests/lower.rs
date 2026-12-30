@@ -7,36 +7,75 @@ use bsl_syntax::{parse_module, BinaryOp, SourceId, SourceText, Span};
 fn lower(src: &str) -> LowerResult {
     let text = SourceText::new(SourceId(0), "t.os", src);
     let parsed = parse_module(&text);
-    assert!(parsed.diagnostics.is_empty(), "parse: {:?}", parsed.diagnostics);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "parse: {:?}",
+        parsed.diagnostics
+    );
     let mut registry = ContextRegistry::new();
     registry.register_type("Массив", &["Array"], true);
     let result = bind_module(&parsed.module, &registry);
-    assert!(result.diagnostics.is_empty(), "bind: {:?}", result.diagnostics);
+    assert!(
+        result.diagnostics.is_empty(),
+        "bind: {:?}",
+        result.diagnostics
+    );
     let lowered = lower_module(&result.module, "test");
-    assert_eq!(lowered.module.validate(), Ok(()), "{:?}", lowered.module.validate());
+    assert_eq!(
+        lowered.module.validate(),
+        Ok(()),
+        "{:?}",
+        lowered.module.validate()
+    );
     lowered
 }
 
 fn lower_with_hir(src: &str) -> (HirModule, LowerResult) {
     let text = SourceText::new(SourceId(0), "t.os", src);
     let parsed = parse_module(&text);
-    assert!(parsed.diagnostics.is_empty(), "parse: {:?}", parsed.diagnostics);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "parse: {:?}",
+        parsed.diagnostics
+    );
     let mut registry = ContextRegistry::new();
     registry.register_type("Массив", &["Array"], true);
     let result = bind_module(&parsed.module, &registry);
-    assert!(result.diagnostics.is_empty(), "bind: {:?}", result.diagnostics);
+    assert!(
+        result.diagnostics.is_empty(),
+        "bind: {:?}",
+        result.diagnostics
+    );
     let lowered = lower_module(&result.module, "test");
-    assert_eq!(lowered.module.validate(), Ok(()), "{:?}", lowered.module.validate());
+    assert_eq!(
+        lowered.module.validate(),
+        Ok(()),
+        "{:?}",
+        lowered.module.validate()
+    );
     (result.module, lowered)
 }
 
 fn fn_body<'a>(lower: &'a LowerResult, name: &str) -> Vec<&'a AirInstr> {
-    let f = lower.module.functions.iter().find(|f| f.name == name).unwrap();
-    f.blocks.iter().flat_map(|b| b.ops.iter().map(|o| &o.instr)).collect()
+    let f = lower
+        .module
+        .functions
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap();
+    f.blocks
+        .iter()
+        .flat_map(|b| b.ops.iter().map(|o| &o.instr))
+        .collect()
 }
 
 fn find_function<'a>(lower: &'a LowerResult, name: &str) -> &'a AirFunction {
-    lower.module.functions.iter().find(|f| f.name == name).unwrap()
+    lower
+        .module
+        .functions
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap()
 }
 
 #[test]
@@ -53,10 +92,27 @@ fn lowers_globals_locals_arithmetic_and_calls() {
          КонецФункции",
     );
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-    let f = result.module.functions.iter().find(|f| f.name == "Ф").unwrap();
+    let f = result
+        .module
+        .functions
+        .iter()
+        .find(|f| f.name == "Ф")
+        .unwrap();
     let ops = fn_body(&result, "Ф");
-    assert!(ops.iter().any(|i| matches!(i, AirInstr::Binary { op: bsl_syntax::BinaryOp::Add, .. })));
-    assert!(ops.iter().any(|i| matches!(i, AirInstr::SlotSet { slot: SlotRef::Global(_), .. })));
+    assert!(ops.iter().any(|i| matches!(
+        i,
+        AirInstr::Binary {
+            op: bsl_syntax::BinaryOp::Add,
+            ..
+        }
+    )));
+    assert!(ops.iter().any(|i| matches!(
+        i,
+        AirInstr::SlotSet {
+            slot: SlotRef::Global(_),
+            ..
+        }
+    )));
     assert!(ops.iter().any(|i| matches!(i, AirInstr::Call { target: AirCallTarget::Method { name, .. }, .. } if name == "Удвоить")));
     assert!(f.name == "Ф");
 }
@@ -76,9 +132,23 @@ fn lowers_new_member_index_and_dynamic_calls() {
     let ops = fn_body(&result, "П");
     assert!(ops.iter().any(|i| matches!(i, AirInstr::New { type_ref: AirNewType::Resolved { name, .. }, .. } if name == "Массив")));
     assert!(ops.iter().any(|i| matches!(i, AirInstr::IndexGet { .. })));
-    assert!(ops.iter().any(|i| matches!(i, AirInstr::MemberGet { name, .. } if name == "Поле")));
-    assert!(ops.iter().any(|i| matches!(i, AirInstr::Call { target: AirCallTarget::Dynamic(_), .. })));
-    assert!(ops.iter().any(|i| matches!(i, AirInstr::New { type_ref: AirNewType::Dynamic(_), .. })));
+    assert!(ops
+        .iter()
+        .any(|i| matches!(i, AirInstr::MemberGet { name, .. } if name == "Поле")));
+    assert!(ops.iter().any(|i| matches!(
+        i,
+        AirInstr::Call {
+            target: AirCallTarget::Dynamic(_),
+            ..
+        }
+    )));
+    assert!(ops.iter().any(|i| matches!(
+        i,
+        AirInstr::New {
+            type_ref: AirNewType::Dynamic(_),
+            ..
+        }
+    )));
 }
 
 #[test]
@@ -91,10 +161,26 @@ fn lowers_ternary_and_short_circuit_with_branches_and_temps() {
          КонецФункции",
     );
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-    let f = result.module.functions.iter().find(|f| f.name == "Ф").unwrap();
-    let branch_count = f.blocks.iter().filter(|b| matches!(b.terminator, AirTerminator::Branch { .. })).count();
-    assert!(branch_count >= 3, "expected ternary and short-circuit branches, got {branch_count}");
-    let has_to_bool = f.blocks.iter().flat_map(|b| &b.ops).any(|o| matches!(o.instr, AirInstr::ToBool { .. }));
+    let f = result
+        .module
+        .functions
+        .iter()
+        .find(|f| f.name == "Ф")
+        .unwrap();
+    let branch_count = f
+        .blocks
+        .iter()
+        .filter(|b| matches!(b.terminator, AirTerminator::Branch { .. }))
+        .count();
+    assert!(
+        branch_count >= 3,
+        "expected ternary and short-circuit branches, got {branch_count}"
+    );
+    let has_to_bool = f
+        .blocks
+        .iter()
+        .flat_map(|b| &b.ops)
+        .any(|o| matches!(o.instr, AirInstr::ToBool { .. }));
     assert!(has_to_bool);
 }
 
@@ -124,10 +210,27 @@ fn lowers_if_while_for_foreach_and_iterators() {
     );
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     let ops = fn_body(&result, "П");
-    assert!(ops.iter().any(|i| matches!(i, AirInstr::IteratorCreate { .. })));
-    assert!(ops.iter().any(|i| matches!(i, AirInstr::IteratorNext { .. })));
-    assert!(ops.iter().any(|i| matches!(i, AirInstr::IteratorClose { .. })));
-    assert!(ops.iter().filter(|i| matches!(i, AirInstr::Binary { op: bsl_syntax::BinaryOp::Le, .. })).count() >= 1);
+    assert!(ops
+        .iter()
+        .any(|i| matches!(i, AirInstr::IteratorCreate { .. })));
+    assert!(ops
+        .iter()
+        .any(|i| matches!(i, AirInstr::IteratorNext { .. })));
+    assert!(ops
+        .iter()
+        .any(|i| matches!(i, AirInstr::IteratorClose { .. })));
+    assert!(
+        ops.iter()
+            .filter(|i| matches!(
+                i,
+                AirInstr::Binary {
+                    op: bsl_syntax::BinaryOp::Le,
+                    ..
+                }
+            ))
+            .count()
+            >= 1
+    );
 }
 
 #[test]
@@ -144,17 +247,33 @@ fn lowers_try_raise_and_sets_unwind_edges() {
          КонецПроцедуры",
     );
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-    let f = result.module.functions.iter().find(|f| f.name == "П").unwrap();
+    let f = result
+        .module
+        .functions
+        .iter()
+        .find(|f| f.name == "П")
+        .unwrap();
     let catch_blocks: Vec<_> = f
         .blocks
         .iter()
-        .filter(|b| b.ops.iter().any(|o| matches!(o.instr, AirInstr::CatchException { .. })))
+        .filter(|b| {
+            b.ops
+                .iter()
+                .any(|o| matches!(o.instr, AirInstr::CatchException { .. }))
+        })
         .map(|b| b.id)
         .collect();
     assert_eq!(catch_blocks.len(), 1);
-    assert!(f.blocks.iter().flat_map(|b| &b.ops).any(|o| matches!(o.unwind, Some(t) if t == catch_blocks[0])));
+    assert!(f
+        .blocks
+        .iter()
+        .flat_map(|b| &b.ops)
+        .any(|o| matches!(o.unwind, Some(t) if t == catch_blocks[0])));
     assert!(f.blocks.iter().any(|b| matches!(b.terminator, AirTerminator::Raise { unwind: Some(t), .. } if t == catch_blocks[0])));
-    assert!(f.blocks.iter().any(|b| matches!(b.terminator, AirTerminator::Raise { value: None, .. })));
+    assert!(f
+        .blocks
+        .iter()
+        .any(|b| matches!(b.terminator, AirTerminator::Raise { value: None, .. })));
 }
 
 #[test]
@@ -175,9 +294,15 @@ fn lowers_goto_labels_handlers_execute_and_reports_bad_targets() {
     let ops = fn_body(&result, "П");
     assert!(ops.iter().any(|i| matches!(i, AirInstr::Execute { .. })));
     assert!(ops.iter().any(|i| matches!(i, AirInstr::AddHandler { .. })));
-    assert!(ops.iter().any(|i| matches!(i, AirInstr::RemoveHandler { .. })));
+    assert!(ops
+        .iter()
+        .any(|i| matches!(i, AirInstr::RemoveHandler { .. })));
 
-    let text = SourceText::new(SourceId(0), "bad.os", "Процедура П()\nПерейти ~Нет;\nПрервать;\nКонецПроцедуры");
+    let text = SourceText::new(
+        SourceId(0),
+        "bad.os",
+        "Процедура П()\nПерейти ~Нет;\nПрервать;\nКонецПроцедуры",
+    );
     let parsed = parse_module(&text);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let bound = bind_module(&parsed.module, &ContextRegistry::new());
@@ -211,9 +336,10 @@ fn lower_assign_evaluates_target_before_rhs() {
     let calls: Vec<_> = ops
         .iter()
         .filter_map(|instr| match instr {
-            AirInstr::Call { target: AirCallTarget::Method { name, .. }, .. } => {
-                Some(name.as_str())
-            }
+            AirInstr::Call {
+                target: AirCallTarget::Method { name, .. },
+                ..
+            } => Some(name.as_str()),
             _ => None,
         })
         .collect();
@@ -227,7 +353,10 @@ fn lower_assign_evaluates_target_before_rhs() {
         .position(|i| matches!(i, AirInstr::MemberSet { .. }))
         .expect("MemberSet");
     assert!(index_set_pos > 1, "{index_set_pos}");
-    assert!(member_set_pos > index_set_pos, "{member_set_pos} <= {index_set_pos}");
+    assert!(
+        member_set_pos > index_set_pos,
+        "{member_set_pos} <= {index_set_pos}"
+    );
 }
 
 #[test]
@@ -291,7 +420,10 @@ fn lower_invalid_assignment_target_skips_rhs() {
         vars: vec![],
         methods: vec![],
         body: vec![HirStmt::Assign {
-            target: HirExpr::Number { raw: "1".to_string(), span },
+            target: HirExpr::Number {
+                raw: "1".to_string(),
+                span,
+            },
             value: HirExpr::Call {
                 target: HirCallTarget::Dynamic(Box::new(HirExpr::Number {
                     raw: "2".to_string(),
@@ -316,7 +448,10 @@ fn lower_invalid_assignment_target_skips_rhs() {
         lowered.diagnostics
     );
     let ops = fn_body(&lowered, "$entry");
-    assert!(!ops.iter().any(|i| matches!(i, AirInstr::Call { .. })), "{ops:?}");
+    assert!(
+        !ops.iter().any(|i| matches!(i, AirInstr::Call { .. })),
+        "{ops:?}"
+    );
     assert_eq!(lowered.module.validate(), Ok(()));
 }
 
@@ -344,7 +479,11 @@ fn conditions_convert_to_bool_with_unwind_inside_try() {
     let catch_id = f
         .blocks
         .iter()
-        .find(|b| b.ops.iter().any(|o| matches!(o.instr, AirInstr::CatchException { .. })))
+        .find(|b| {
+            b.ops
+                .iter()
+                .any(|o| matches!(o.instr, AirInstr::CatchException { .. }))
+        })
         .expect("catch block")
         .id;
     let to_bool: Vec<_> = f
@@ -355,7 +494,11 @@ fn conditions_convert_to_bool_with_unwind_inside_try() {
         .collect();
     assert_eq!(to_bool.len(), 7, "{to_bool:?}");
     for op in &to_bool {
-        assert_eq!(op.unwind, Some(catch_id), "ToBool without catch unwind: {op:?}");
+        assert_eq!(
+            op.unwind,
+            Some(catch_id),
+            "ToBool without catch unwind: {op:?}"
+        );
     }
 }
 
@@ -378,7 +521,11 @@ fn throwing_reference_lookups_inside_try_unwind_to_handler() {
     let catch_id = f
         .blocks
         .iter()
-        .find(|b| b.ops.iter().any(|o| matches!(o.instr, AirInstr::CatchException { .. })))
+        .find(|b| {
+            b.ops
+                .iter()
+                .any(|o| matches!(o.instr, AirInstr::CatchException { .. }))
+        })
         .expect("catch block")
         .id;
     let method_ref = f
@@ -426,7 +573,10 @@ fn return_inside_foreach_closes_iterator() {
         .iter()
         .find(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
         .expect("close op");
-    assert_eq!(close.unwind, None, "unexpected own cleanup unwind: {close:?}");
+    assert_eq!(
+        close.unwind, None,
+        "unexpected own cleanup unwind: {close:?}"
+    );
 }
 
 #[test]
@@ -447,7 +597,11 @@ fn foreach_cleanup_handles_body_exception_before_try_handler() {
     let catch = f
         .blocks
         .iter()
-        .find(|b| b.ops.iter().any(|o| matches!(o.instr, AirInstr::CatchException { .. })))
+        .find(|b| {
+            b.ops
+                .iter()
+                .any(|o| matches!(o.instr, AirInstr::CatchException { .. }))
+        })
         .expect("catch block");
     assert!(catch.handler);
     let cleanup = f
@@ -456,7 +610,9 @@ fn foreach_cleanup_handles_body_exception_before_try_handler() {
         .find(|b| {
             b.id != catch.id
                 && b.handler
-                && b.ops.iter().any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
+                && b.ops
+                    .iter()
+                    .any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
                 && matches!(
                     b.terminator,
                     AirTerminator::Raise { value: None, unwind: Some(t), .. } if t == catch.id
@@ -467,7 +623,15 @@ fn foreach_cleanup_handles_body_exception_before_try_handler() {
         .blocks
         .iter()
         .flat_map(|b| &b.ops)
-        .find(|o| matches!(o.instr, AirInstr::Binary { op: BinaryOp::Add, .. }))
+        .find(|o| {
+            matches!(
+                o.instr,
+                AirInstr::Binary {
+                    op: BinaryOp::Add,
+                    ..
+                }
+            )
+        })
         .expect("body Binary op");
     assert_eq!(body_op.unwind, Some(cleanup.id), "{body_op:?}");
     assert_ne!(body_op.unwind, Some(catch.id));
@@ -502,7 +666,9 @@ fn goto_out_of_foreach_closes_iterator() {
         .id;
     let goto_block = f.blocks.iter().find(|b| {
         matches!(b.terminator, AirTerminator::Jump(t) if t == label_block)
-            && b.ops.iter().any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
+            && b.ops
+                .iter()
+                .any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
     });
     let goto_block = goto_block.unwrap_or_else(|| {
         panic!("goto block closing iterator not found: {:#?}", f.blocks);
@@ -512,7 +678,10 @@ fn goto_out_of_foreach_closes_iterator() {
         .iter()
         .find(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
         .expect("close op");
-    assert_eq!(close.unwind, None, "unexpected own cleanup unwind: {close:?}");
+    assert_eq!(
+        close.unwind, None,
+        "unexpected own cleanup unwind: {close:?}"
+    );
 }
 
 #[test]
@@ -545,7 +714,16 @@ fn nested_foreach_iterator_cleanup_chain_validates() {
         .expect("inner cleanup");
     let outer_cleanup = cleanups
         .iter()
-        .find(|b| matches!(b.terminator, AirTerminator::Raise { value: None, unwind: None, .. }))
+        .find(|b| {
+            matches!(
+                b.terminator,
+                AirTerminator::Raise {
+                    value: None,
+                    unwind: None,
+                    ..
+                }
+            )
+        })
         .expect("outer cleanup");
     assert!(matches!(
         inner_cleanup.terminator,
@@ -563,7 +741,15 @@ fn nested_foreach_iterator_cleanup_chain_validates() {
         .blocks
         .iter()
         .flat_map(|b| &b.ops)
-        .find(|o| matches!(o.instr, AirInstr::Binary { op: BinaryOp::Add, .. }))
+        .find(|o| {
+            matches!(
+                o.instr,
+                AirInstr::Binary {
+                    op: BinaryOp::Add,
+                    ..
+                }
+            )
+        })
         .expect("body Binary op");
     assert_eq!(body_op.unwind, Some(inner_cleanup.id));
     assert_eq!(result.module.validate(), Ok(()));
@@ -588,18 +774,26 @@ fn call_lowering_emits_ref_ops_for_byref_args_and_value_ops_otherwise() {
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     let ops = fn_body(&result, "П");
     assert_eq!(
-        ops.iter().filter(|i| matches!(i, AirInstr::RefMakeSlot { .. })).count(),
+        ops.iter()
+            .filter(|i| matches!(i, AirInstr::RefMakeSlot { .. }))
+            .count(),
         1
     );
     assert_eq!(
-        ops.iter().filter(|i| matches!(i, AirInstr::RefMakeMember { .. })).count(),
+        ops.iter()
+            .filter(|i| matches!(i, AirInstr::RefMakeMember { .. }))
+            .count(),
         1
     );
     assert_eq!(
-        ops.iter().filter(|i| matches!(i, AirInstr::RefMakeIndex { .. })).count(),
+        ops.iter()
+            .filter(|i| matches!(i, AirInstr::RefMakeIndex { .. }))
+            .count(),
         1
     );
-    assert!(ops.iter().any(|i| matches!(i, AirInstr::RefMakeMember { name, .. } if name == "Поле")));
+    assert!(ops
+        .iter()
+        .any(|i| matches!(i, AirInstr::RefMakeMember { name, .. } if name == "Поле")));
     let value_call_pos = ops
         .iter()
         .rposition(|i| matches!(i, AirInstr::Call { target: AirCallTarget::Method { name, .. }, .. } if name == "Значение"))
@@ -647,12 +841,21 @@ fn air_spans_and_annotations_are_preserved() {
         other => panic!("expected if, got {other:?}"),
     };
     let ops: Vec<_> = f.blocks.iter().flat_map(|b| &b.ops).collect();
-    let assign_a_ops: Vec<_> = ops.iter().filter(|o| o.span == stmt_assign_a.span()).collect();
+    let assign_a_ops: Vec<_> = ops
+        .iter()
+        .filter(|o| o.span == stmt_assign_a.span())
+        .collect();
     assert_eq!(assign_a_ops.len(), 2, "Const + SlotSet for A = 1");
-    let assign_v_ops: Vec<_> = ops.iter().filter(|o| o.span == stmt_assign_v.span()).collect();
+    let assign_v_ops: Vec<_> = ops
+        .iter()
+        .filter(|o| o.span == stmt_assign_v.span())
+        .collect();
     assert_eq!(assign_v_ops.len(), 2, "Const + SlotSet for V = 3");
     assert_ne!(assign_a_ops[0].span, assign_v_ops[0].span);
-    let inner_ops: Vec<_> = ops.iter().filter(|o| o.span == inner_assign_b.span()).collect();
+    let inner_ops: Vec<_> = ops
+        .iter()
+        .filter(|o| o.span == inner_assign_b.span())
+        .collect();
     assert_eq!(inner_ops.len(), 2, "Const + SlotSet for B = 2");
     assert!(f
         .blocks
@@ -697,11 +900,17 @@ fn nested_lowering_restores_enclosing_statement_spans() {
         .flat_map(|b| &b.ops)
         .find(|o| matches!(o.instr, AirInstr::Const { value: AirConst::Number(ref n), .. } if n == "2"))
         .expect("second condition const");
-    assert_eq!(num2.span, if_span, "stale span on second condition: {num2:?}");
+    assert_eq!(
+        num2.span, if_span,
+        "stale span on second condition: {num2:?}"
+    );
     assert!(
         if_f.blocks.iter().filter(|b| b.span == if_span).count() >= 5,
         "expected all If branch/end block spans to be If span: {:?}",
-        if_f.blocks.iter().map(|b| (b.id, b.span)).collect::<Vec<_>>()
+        if_f.blocks
+            .iter()
+            .map(|b| (b.id, b.span))
+            .collect::<Vec<_>>()
     );
 
     let for_span = hir.methods[1].body[0].span();
@@ -710,7 +919,15 @@ fn nested_lowering_restores_enclosing_statement_spans() {
         .blocks
         .iter()
         .flat_map(|b| &b.ops)
-        .find(|o| matches!(o.instr, AirInstr::Binary { op: BinaryOp::Add, .. }))
+        .find(|o| {
+            matches!(
+                o.instr,
+                AirInstr::Binary {
+                    op: BinaryOp::Add,
+                    ..
+                }
+            )
+        })
         .expect("increment Add");
     assert_eq!(inc_add.span, for_span, "increment op span: {inc_add:?}");
 
@@ -755,7 +972,11 @@ fn iterator_close_on_return_uses_outer_handler() {
     let catch_id = f
         .blocks
         .iter()
-        .find(|b| b.ops.iter().any(|o| matches!(o.instr, AirInstr::CatchException { .. })))
+        .find(|b| {
+            b.ops
+                .iter()
+                .any(|o| matches!(o.instr, AirInstr::CatchException { .. }))
+        })
         .expect("catch block")
         .id;
     let cleanup_id = f
@@ -763,7 +984,9 @@ fn iterator_close_on_return_uses_outer_handler() {
         .iter()
         .find(|b| {
             b.handler
-                && b.ops.iter().any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
+                && b.ops
+                    .iter()
+                    .any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
                 && matches!(
                     b.terminator,
                     AirTerminator::Raise { value: None, unwind: Some(t), .. } if t == catch_id
@@ -776,7 +999,9 @@ fn iterator_close_on_return_uses_outer_handler() {
         .iter()
         .find(|b| {
             matches!(b.terminator, AirTerminator::Return { .. })
-                && b.ops.iter().any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
+                && b.ops
+                    .iter()
+                    .any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
         })
         .expect("return block with close");
     let close = return_block
@@ -784,7 +1009,11 @@ fn iterator_close_on_return_uses_outer_handler() {
         .iter()
         .find(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
         .expect("close op");
-    assert_eq!(close.unwind, Some(catch_id), "return close unwind: {close:?}");
+    assert_eq!(
+        close.unwind,
+        Some(catch_id),
+        "return close unwind: {close:?}"
+    );
     assert_ne!(close.unwind, Some(cleanup_id));
 }
 
@@ -809,7 +1038,16 @@ fn iterator_close_on_return_uses_outer_iterator_cleanup() {
     assert_eq!(cleanups.len(), 2, "{cleanups:?}");
     let outer_cleanup = cleanups
         .iter()
-        .find(|b| matches!(b.terminator, AirTerminator::Raise { value: None, unwind: None, .. }))
+        .find(|b| {
+            matches!(
+                b.terminator,
+                AirTerminator::Raise {
+                    value: None,
+                    unwind: None,
+                    ..
+                }
+            )
+        })
         .expect("outer cleanup");
     let inner_cleanup = cleanups
         .iter()
@@ -825,7 +1063,9 @@ fn iterator_close_on_return_uses_outer_iterator_cleanup() {
         .iter()
         .find(|b| {
             matches!(b.terminator, AirTerminator::Return { .. })
-                && b.ops.iter().any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
+                && b.ops
+                    .iter()
+                    .any(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
         })
         .expect("return block with close");
     let closes: Vec<_> = return_block
@@ -834,7 +1074,12 @@ fn iterator_close_on_return_uses_outer_iterator_cleanup() {
         .filter(|o| matches!(o.instr, AirInstr::IteratorClose { .. }))
         .collect();
     assert_eq!(closes.len(), 2, "{closes:?}");
-    assert_eq!(closes[0].unwind, Some(outer_cleanup.id), "inner close: {:?}", closes[0]);
+    assert_eq!(
+        closes[0].unwind,
+        Some(outer_cleanup.id),
+        "inner close: {:?}",
+        closes[0]
+    );
     assert_eq!(closes[1].unwind, None, "outer close: {:?}", closes[1]);
     assert_ne!(closes[0].unwind, Some(inner_cleanup.id));
     assert_ne!(closes[1].unwind, Some(outer_cleanup.id));
@@ -884,10 +1129,17 @@ fn raise_span_propagates_to_bytecode_and_survives_optimization() {
         .iter()
         .find(|function| function.name == "П")
         .and_then(|function| {
-            function.blocks.iter().find_map(|block| match &block.terminator {
-                AirTerminator::Raise { value: Some(_), span, .. } => Some(*span),
-                _ => None,
-            })
+            function
+                .blocks
+                .iter()
+                .find_map(|block| match &block.terminator {
+                    AirTerminator::Raise {
+                        value: Some(_),
+                        span,
+                        ..
+                    } => Some(*span),
+                    _ => None,
+                })
         })
         .expect("optimized explicit raise span");
     assert_eq!(optimized_span, span);

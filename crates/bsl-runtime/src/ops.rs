@@ -90,10 +90,12 @@ pub(crate) fn index_to_i64(heap: &Heap, index: Value) -> Result<i64, RuntimeErro
         ValueTag::Int => Ok(index.as_int().unwrap_or(0)),
         ValueTag::Decimal => {
             let decimal = decimal_from_value(heap, index)?;
-            decimal.to_i64_exact().ok_or_else(|| RuntimeError::TypeMismatch {
-                expected: "целое число",
-                actual: "Число".to_string(),
-            })
+            decimal
+                .to_i64_exact()
+                .ok_or_else(|| RuntimeError::TypeMismatch {
+                    expected: "целое число",
+                    actual: "Число".to_string(),
+                })
         }
         _ => Err(RuntimeError::TypeMismatch {
             expected: "Число",
@@ -194,7 +196,10 @@ const CANONICAL_TYPE_NAMES: &[&str] = &[
 /// spelling used by `Тип`, `ТипЗнч` and `Строка(Type)`. The canonical-static
 /// case borrows without allocating.
 pub(crate) fn canonical_type_name_ref(name: &str) -> std::borrow::Cow<'_, str> {
-    if let Some(canonical) = CANONICAL_TYPE_NAMES.iter().find(|&&candidate| candidate == name) {
+    if let Some(canonical) = CANONICAL_TYPE_NAMES
+        .iter()
+        .find(|&&candidate| candidate == name)
+    {
         return std::borrow::Cow::Borrowed(canonical);
     }
     let lower = lower_name(name);
@@ -209,11 +214,17 @@ pub(crate) fn canonical_type_name_ref(name: &str) -> std::borrow::Cow<'_, str> {
         "structure" | "структура" => Some("Структура"),
         "map" | "соответствие" => Some("Соответствие"),
         "fixedarray" | "фиксированныймассив" => Some("ФиксированныйМассив"),
-        "fixedstructure" | "фиксированнаяструктура" => Some("ФиксированнаяСтруктура"),
-        "fixedmap" | "фиксированноесоответствие" => Some("ФиксированноеСоответствие"),
+        "fixedstructure" | "фиксированнаяструктура" => {
+            Some("ФиксированнаяСтруктура")
+        }
+        "fixedmap" | "фиксированноесоответствие" => {
+            Some("ФиксированноеСоответствие")
+        }
         "type" | "тип" => Some("Тип"),
         "script" | "сценарий" => Some("Сценарий"),
-        "uuid" | "уникальныйидентификатор" => Some("УникальныйИдентификатор"),
+        "uuid" | "уникальныйидентификатор" => {
+            Some("УникальныйИдентификатор")
+        }
         "jsonreader" | "чтениеjson" => Some("ЧтениеJSON"),
         "jsonwriter" | "записьjson" => Some("ЗаписьJSON"),
         "valuelist" | "списокзначений" => Some("СписокЗначений"),
@@ -222,7 +233,9 @@ pub(crate) fn canonical_type_name_ref(name: &str) -> std::borrow::Cow<'_, str> {
         }
         "typedescription" | "описаниетипов" => Some("ОписаниеТипов"),
         "numberqualifiers" | "квалификаторычисла" => Some("КвалификаторыЧисла"),
-        "stringqualifiers" | "квалификаторыстроки" => Some("КвалификаторыСтроки"),
+        "stringqualifiers" | "квалификаторыстроки" => {
+            Some("КвалификаторыСтроки")
+        }
         "datequalifiers" | "квалификаторыдаты" => Some("КвалификаторыДаты"),
         "binaryqualifiers" | "квалификаторыдвоичныхданных" => {
             Some("КвалификаторыДвоичныхДанных")
@@ -237,8 +250,9 @@ pub(crate) fn canonical_type_name_ref(name: &str) -> std::borrow::Cow<'_, str> {
         "специальнаяпапка" | "specialfolder" => Some("СпециальнаяПапка"),
         "xmlreader" | "чтениеxml" => Some("ЧтениеXML"),
         "action" | "действие" => Some("Действие"),
-        "генераторслучайныхчисел" | "randomnumbergenerator"
-        | "randomgenerator" => Some("ГенераторСлучайныхЧисел"),
+        "генераторслучайныхчисел" | "randomnumbergenerator" | "randomgenerator" => {
+            Some("ГенераторСлучайныхЧисел")
+        }
         "textwriter" | "записьтекста" => Some("ЗаписьТекста"),
         "textreader" | "чтениетекста" => Some("ЧтениеТекста"),
         "textdocument" | "текстовыйдокумент" => Some("ТекстовыйДокумент"),
@@ -251,14 +265,26 @@ pub(crate) fn canonical_type_name_ref(name: &str) -> std::borrow::Cow<'_, str> {
         "кодировкатекста" => Some("КодировкаТекста"),
         "reflector" | "рефлектор" => Some("Рефлектор"),
         "valuetable" | "таблицазначений" => Some("ТаблицаЗначений"),
-        "tablecolumns" | "колонкитаблицызначений" => Some("КолонкиТаблицыЗначений"),
-        "tablecolumn" | "колонкатаблицызначений" => Some("КолонкаТаблицыЗначений"),
+        "tablecolumns" | "колонкитаблицызначений" => {
+            Some("КолонкиТаблицыЗначений")
+        }
+        "tablecolumn" | "колонкатаблицызначений" => {
+            Some("КолонкаТаблицыЗначений")
+        }
         "tablerow" | "строкатаблицызначений" => Some("СтрокаТаблицыЗначений"),
-        "tableindices" | "индексытаблицызначений" => Some("ИндексыТаблицыЗначений"),
-        "tableindex" | "индекстаблицызначений" => Some("ИндексТаблицыЗначений"),
+        "tableindices" | "индексытаблицызначений" => {
+            Some("ИндексыТаблицыЗначений")
+        }
+        "tableindex" | "индекстаблицызначений" => {
+            Some("ИндексТаблицыЗначений")
+        }
         "valuetree" | "деревозначений" => Some("ДеревоЗначений"),
-        "treecolumns" | "колонкидеревазначений" => Some("КолонкиДереваЗначений"),
-        "treecolumn" | "колонкадеревазначений" => Some("КолонкаДереваЗначений"),
+        "treecolumns" | "колонкидеревазначений" => {
+            Some("КолонкиДереваЗначений")
+        }
+        "treecolumn" | "колонкадеревазначений" => {
+            Some("КолонкаДереваЗначений")
+        }
         "treerow" | "строкадеревазначений" => Some("СтрокаДереваЗначений"),
         "treerows" | "строкидеревазначений" => Some("СтрокиДереваЗначений"),
         "object" | "объект" => Some("Объект"),
@@ -273,7 +299,9 @@ pub(crate) fn canonical_type_name_ref(name: &str) -> std::borrow::Cow<'_, str> {
         "regexgroupcollection" | "коллекциягруппрегулярноговыражения" => {
             Some("КоллекцияГруппРегулярногоВыражения")
         }
-        "regexgroup" | "группарегулярноговыражения" => Some("ГруппаРегулярногоВыражения"),
+        "regexgroup" | "группарегулярноговыражения" => {
+            Some("ГруппаРегулярногоВыражения")
+        }
         "regexsearchresult"
         | "resultofsearchbyregularexpression"
         | "searchresultbyregularexpression"
@@ -474,14 +502,10 @@ pub enum NumberLiteral {
 /// plain integers (no `.`, `e`, or `E`) that fit in `i64` become `Int`, all
 /// other accepted forms are parsed as `Decimal`.
 pub fn parse_number_literal(raw: &str) -> Result<NumberLiteral, RuntimeError> {
-    let text = raw.trim();
-    let plain_integer = !text.contains('.') && !text.contains('e') && !text.contains('E');
-    if plain_integer {
-        if let Ok(value) = text.parse::<i64>() {
-            return Ok(NumberLiteral::Int(value));
-        }
+    match parse_number_text(raw.trim())? {
+        ParsedNumber::Int(value) => Ok(NumberLiteral::Int(value)),
+        ParsedNumber::Decimal(decimal) => Ok(NumberLiteral::Decimal(decimal)),
     }
-    Decimal::parse(text).map(NumberLiteral::Decimal)
 }
 
 pub(crate) fn parse_number_text(text: &str) -> Result<ParsedNumber, RuntimeError> {
@@ -655,11 +679,7 @@ pub fn value_to_string(heap: &Heap, value: Value) -> Result<String, RuntimeError
     value_to_string_at(heap, value, 0)
 }
 
-fn value_to_string_at(
-    heap: &Heap,
-    value: Value,
-    depth: usize,
-) -> Result<String, RuntimeError> {
+fn value_to_string_at(heap: &Heap, value: Value, depth: usize) -> Result<String, RuntimeError> {
     if depth > 64 {
         return Ok("...".to_string());
     }
@@ -689,9 +709,7 @@ fn value_to_string_at(
                 HeapObject::Array(_) => Ok("Массив".to_string()),
                 HeapObject::FixedArray(_) => Ok("ФиксированныйМассив".to_string()),
                 HeapObject::Structure(_) => Ok("Структура".to_string()),
-                HeapObject::FixedStructure(_) => {
-                    Ok("ФиксированнаяСтруктура".to_string())
-                }
+                HeapObject::FixedStructure(_) => Ok("ФиксированнаяСтруктура".to_string()),
                 HeapObject::Map(_) => Ok("Соответствие".to_string()),
                 HeapObject::FixedMap(_) => Ok("ФиксированноеСоответствие".to_string()),
                 HeapObject::Host { type_name, .. } => Ok(type_name.clone()),
@@ -703,16 +721,12 @@ fn value_to_string_at(
                 HeapObject::JsonWriteParams(_) => Ok("ПараметрыЗаписиJSON".to_string()),
                 HeapObject::ScriptInstance { type_name, .. } => Ok(type_name.clone()),
                 HeapObject::ValueList(state) => value_list_to_string(heap, state, depth),
-                HeapObject::ValueListItem(item) => {
-                    value_list_item_to_string(heap, item, depth)
-                }
+                HeapObject::ValueListItem(item) => value_list_item_to_string(heap, item, depth),
                 HeapObject::TypeDescription(_) => Ok("ОписаниеТипов".to_string()),
                 HeapObject::NumberQualifiers(_) => Ok("КвалификаторыЧисла".to_string()),
                 HeapObject::StringQualifiers(_) => Ok("КвалификаторыСтроки".to_string()),
                 HeapObject::DateQualifiers(_) => Ok("КвалификаторыДаты".to_string()),
-                HeapObject::BinaryQualifiers(_) => {
-                    Ok("КвалификаторыДвоичныхДанных".to_string())
-                }
+                HeapObject::BinaryQualifiers(_) => Ok("КвалификаторыДвоичныхДанных".to_string()),
                 HeapObject::XmlWriter(_) => Ok("ЗаписьXML".to_string()),
                 HeapObject::XmlReader(_) => Ok("ЧтениеXML".to_string()),
                 HeapObject::XmlContext { .. } => Ok("КонтекстПространствИменXML".to_string()),
@@ -724,9 +738,7 @@ fn value_to_string_at(
                 HeapObject::DriveInfo(_) => Ok("ИнформацияОДиске".to_string()),
                 HeapObject::InternetProxy(_) => Ok("ИнтернетПрокси".to_string()),
                 HeapObject::Action(_) => Ok("Действие".to_string()),
-                HeapObject::RandomGenerator(_) => {
-                    Ok("ГенераторСлучайныхЧисел".to_string())
-                }
+                HeapObject::RandomGenerator(_) => Ok("ГенераторСлучайныхЧисел".to_string()),
                 HeapObject::ValueTable(_) => Ok("ТаблицаЗначений".to_string()),
                 HeapObject::TableColumns(_) => Ok("КолонкиТаблицыЗначений".to_string()),
                 HeapObject::TableColumn(_) => Ok("КолонкаТаблицыЗначений".to_string()),
@@ -758,9 +770,7 @@ fn value_to_string_at(
                 HeapObject::RegexMatchCollection(_) => {
                     Ok("КоллекцияСовпаденийРегулярногоВыражения".to_string())
                 }
-                HeapObject::RegexMatch(_) => {
-                    Ok("СовпадениеРегулярногоВыражения".to_string())
-                }
+                HeapObject::RegexMatch(_) => Ok("СовпадениеРегулярногоВыражения".to_string()),
                 HeapObject::RegexGroupCollection(_) => {
                     Ok("КоллекцияГруппРегулярногоВыражения".to_string())
                 }
@@ -774,9 +784,7 @@ fn value_to_string_at(
                 HeapObject::HttpConnection(_) => Ok("HTTPСоединение".to_string()),
                 HeapObject::HttpRequest(_) => Ok("HTTPЗапрос".to_string()),
                 HeapObject::HttpResponse(_) => Ok("HTTPОтвет".to_string()),
-                HeapObject::ErrorInfo(state) => {
-                    Ok(crate::decode_utf16(&state.description))
-                }
+                HeapObject::ErrorInfo(state) => Ok(crate::decode_utf16(&state.description)),
                 HeapObject::Decimal(_)
                 | HeapObject::String(_)
                 | HeapObject::Ref(_)
@@ -887,17 +895,13 @@ pub fn values_equal(heap: &Heap, a: Value, b: Value) -> Result<bool, RuntimeErro
             {
                 return Ok(left.data == right.data);
             }
-            if let (
-                HeapObject::NumberQualifiers(left),
-                HeapObject::NumberQualifiers(right),
-            ) = (left_object, right_object)
+            if let (HeapObject::NumberQualifiers(left), HeapObject::NumberQualifiers(right)) =
+                (left_object, right_object)
             {
                 return Ok(left == right);
             }
-            if let (
-                HeapObject::StringQualifiers(left),
-                HeapObject::StringQualifiers(right),
-            ) = (left_object, right_object)
+            if let (HeapObject::StringQualifiers(left), HeapObject::StringQualifiers(right)) =
+                (left_object, right_object)
             {
                 return Ok(left == right);
             }
@@ -906,17 +910,13 @@ pub fn values_equal(heap: &Heap, a: Value, b: Value) -> Result<bool, RuntimeErro
             {
                 return Ok(left == right);
             }
-            if let (
-                HeapObject::BinaryQualifiers(left),
-                HeapObject::BinaryQualifiers(right),
-            ) = (left_object, right_object)
+            if let (HeapObject::BinaryQualifiers(left), HeapObject::BinaryQualifiers(right)) =
+                (left_object, right_object)
             {
                 return Ok(left == right);
             }
-            if let (
-                HeapObject::TypeDescription(left),
-                HeapObject::TypeDescription(right),
-            ) = (left_object, right_object)
+            if let (HeapObject::TypeDescription(left), HeapObject::TypeDescription(right)) =
+                (left_object, right_object)
             {
                 if left.types.len() != right.types.len() {
                     return Ok(false);
@@ -930,7 +930,7 @@ pub fn values_equal(heap: &Heap, a: Value, b: Value) -> Result<bool, RuntimeErro
                     values_equal(heap, left.number_qualifiers, right.number_qualifiers)?
                         && values_equal(heap, left.string_qualifiers, right.string_qualifiers)?
                         && values_equal(heap, left.date_qualifiers, right.date_qualifiers)?
-                        && values_equal(heap, left.binary_qualifiers, right.binary_qualifiers)?
+                        && values_equal(heap, left.binary_qualifiers, right.binary_qualifiers)?,
                 );
             }
             if let (
@@ -1257,8 +1257,12 @@ impl Runtime {
             let remainder = l.checked_rem(r).unwrap_or(0);
             return Ok(Value::int(remainder));
         }
-        Err(RuntimeError::Unsupported(
-            "Операция Остаток не поддерживается для десятичных чисел".to_string(),
-        ))
+        // Decimal remainder with C# semantics (the result keeps the sign of
+        // the dividend): OneScript computes `5.5 % 2 = 1.5`, `i64::MIN % -1`
+        // must not overflow the integer fast path above.
+        let l = decimal_from_value(&self.heap, left)?;
+        let r = decimal_from_value(&self.heap, right)?;
+        let remainder = l.rem(&r)?;
+        Ok(self.alloc_decimal(remainder))
     }
 }

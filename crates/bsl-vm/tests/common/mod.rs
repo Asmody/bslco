@@ -29,7 +29,11 @@ pub fn test_registry() -> ContextRegistry {
     registry.register_type("ДвоичныеДанные", &["BinaryData"], true);
     registry.register_type("ЗаписьДанных", &["DataWriter"], true);
     registry.register_type("ИнформацияОбОшибке", &[], true);
-    registry.register_type("HTTPСоединение", &["HttpСоединение", "HTTPConnection"], true);
+    registry.register_type(
+        "HTTPСоединение",
+        &["HttpСоединение", "HTTPConnection"],
+        true,
+    );
     registry.register_type("HTTPЗапрос", &["HttpЗапрос", "HTTPRequest"], true);
     registry.register_type("HTTPОтвет", &["HttpОтвет", "HTTPResponse"], true);
     for name in [
@@ -134,7 +138,8 @@ pub fn test_registry() -> ContextRegistry {
         ],
         true,
     );
-    for name in ["ОписаниеОшибки", "ИнформацияОбОшибке", "ТекущийСценарий"] {
+    for name in ["ОписаниеОшибки", "ИнформацияОбОшибке", "ТекущийСценарий"]
+    {
         registry.register_global_function(name, &[], Vec::new(), true);
     }
     registry.register_global_property("Курс", &[]);
@@ -213,7 +218,12 @@ pub fn test_registry() -> ContextRegistry {
         ],
         true,
     );
-    for name in ["СоздатьКаталог", "Символ", "ЗначениеЗаполнено", "Приостановить"] {
+    for name in [
+        "СоздатьКаталог",
+        "Символ",
+        "ЗначениеЗаполнено",
+        "Приостановить",
+    ] {
         registry.register_global_function(
             name,
             &[],
@@ -240,10 +250,15 @@ pub fn test_registry() -> ContextRegistry {
         ],
         true,
     );
-    for name in ["ТекущийКаталог", "КаталогПрограммы", "ПолучитьРазделительПути"] {
+    for name in [
+        "ТекущийКаталог",
+        "КаталогПрограммы",
+        "ПолучитьРазделительПути",
+    ] {
         registry.register_global_function(name, &[], Vec::new(), true);
     }
-    for name in ["УстановитьТекущийКаталог", "ЭтоФайл", "ЭтоКаталог"] {
+    for name in ["УстановитьТекущийКаталог", "ЭтоФайл", "ЭтоКаталог"]
+    {
         registry.register_global_function(
             name,
             &[],
@@ -279,7 +294,10 @@ pub fn test_registry() -> ContextRegistry {
 pub fn temp_dir(name: &str) -> PathBuf {
     let id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
     let mut path = std::env::temp_dir();
-    path.push(format!("bslco_m2_vm_features_{name}_{}_{id}", std::process::id()));
+    path.push(format!(
+        "bslco_m2_vm_features_{name}_{}_{id}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
     path
@@ -304,7 +322,9 @@ fn build_vm_internal(files: &[(&str, &str)], keep_dir: bool) -> (Vm, PathBuf) {
         }
     }
     let entry = entry.expect("main.os entry file is required");
-    let graph = ModuleLoader::new(Vec::new()).load(&entry).expect("load modules");
+    let graph = ModuleLoader::new(Vec::new())
+        .load(&entry)
+        .expect("load modules");
     assert!(
         graph.diagnostics.is_empty(),
         "module diagnostics: {:?}",

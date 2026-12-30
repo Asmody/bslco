@@ -80,10 +80,7 @@ fn error_info_constructor_validates_arguments() {
     );
 
     let bad_cause = rt
-        .new_object(
-            "ИнформацияОбОшибке",
-            &[description, stack, cause_value],
-        )
+        .new_object("ИнформацияОбОшибке", &[description, stack, cause_value])
         .expect_err("non-ErrorInfo cause must fail");
     assert!(
         matches!(bad_cause, RuntimeError::Bsl(ref message) if message.contains("ИнформацияОбОшибке")),
@@ -112,7 +109,10 @@ fn error_info_cause_is_gc_traced() {
     );
     let cause_now = rt.member_get(wrapper, "Причина").expect(".Причина");
     assert_eq!(cause_now, cause);
-    assert!(matches!(rt.heap.get(cause_id), Ok(HeapObject::ErrorInfo(_))));
+    assert!(matches!(
+        rt.heap.get(cause_id),
+        Ok(HeapObject::ErrorInfo(_))
+    ));
 }
 
 #[test]
@@ -174,13 +174,22 @@ fn located_error_info_formatting_and_prepare_raise_semantics() {
 
     assert_eq!(error_info::short_description(&rt.heap, info), "бум");
     let rich = error_info::rich_description(&rt.heap, info);
-    assert!(rich.starts_with("{Модуль main, Ошибка в строке: 7, "), "rich: {rich:?}");
+    assert!(
+        rich.starts_with("{Модуль main, Ошибка в строке: 7, "),
+        "rich: {rich:?}"
+    );
     assert!(rich.contains("Ошибка в строке: 7"), "rich: {rich:?}");
     assert!(rich.contains("бум}"), "rich: {rich:?}");
     assert!(!rich.contains("ВызватьИсключение"), "rich: {rich:?}");
     let detailed = error_info::detailed_description(&rt.heap, info);
-    assert!(detailed.starts_with("{Модуль main, Ошибка в строке: 7\n"), "detailed: {detailed:?}");
-    assert!(detailed.contains("ВызватьИсключение \"бум\";"), "detailed: {detailed:?}");
+    assert!(
+        detailed.starts_with("{Модуль main, Ошибка в строке: 7\n"),
+        "detailed: {detailed:?}"
+    );
+    assert!(
+        detailed.contains("ВызватьИсключение \"бум\";"),
+        "detailed: {detailed:?}"
+    );
     assert!(detailed.contains("бум}"), "detailed: {detailed:?}");
 
     let plain = rt.alloc_error_info("простой");
@@ -207,7 +216,9 @@ fn located_error_info_formatting_and_prepare_raise_semantics() {
     let cause = rt.member_get(wrapped, "Причина").expect(".Причина");
     assert_eq!(cause, raised);
     assert_eq!(
-        rt.member_get(wrapped, "Описание").map(|v| text(&rt, v)).unwrap(),
+        rt.member_get(wrapped, "Описание")
+            .map(|v| text(&rt, v))
+            .unwrap(),
         "новый текст"
     );
     assert!(error_info::rich_description(&rt.heap, wrapped)

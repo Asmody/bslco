@@ -13,7 +13,7 @@ use super::{
     TOO_MANY_ARGS_MESSAGE, UNREACHABLE_MESSAGE,
 };
 
-pub(super) fn emit_function_into<'a, 's, 'o>(
+pub(super) fn emit_function_into<'a, 's>(
     program: &'a LinkedProgram,
     modules: &'a [AirModule],
     index: &'a ProgramIndex,
@@ -22,7 +22,7 @@ pub(super) fn emit_function_into<'a, 's, 'o>(
     function: &'a AirFunction,
     strings: &'a StringPool,
     module_source: Option<&'s SourceLines<'s>>,
-    out: &'o mut String,
+    out: &mut String,
 ) -> Result<(), LlvmError> {
     let mut emitter = FunctionEmitter::new(
         program,
@@ -44,8 +44,11 @@ struct FunctionPlan {
     needs_retval: bool,
     needs_scratch: bool,
     has_return: bool,
-    /// True when the function can reach a safepoint (call, back edge, catch
-    /// scope) and therefore must register a GC-visible shadow frame.
+    /// Every function registers a GC-visible shadow frame: leaves without
+    /// calls can still take the `Ref`-alias slow paths (`bsl_local_get/set`,
+    /// `bsl_ref_make_local`), which require an active frame for the bounds
+    /// check and keep the leaf's slot values rooted. The runtime call-depth
+    /// limit then counts every BSL call, in lockstep with the VM.
     needs_frame: bool,
 }
 
@@ -58,12 +61,8 @@ fn plan_function(function: &AirFunction) -> FunctionPlan {
         has_return: false,
         // Module entry functions are invoked directly from the runtime and
         // default-thunk calls can reach a safepoint during prologue binding;
-        // both keep a frame even without internal block calls.
-        needs_frame: function.name == "$entry"
-            || function
-                .params
-                .iter()
-                .any(|param| param.default_thunk.is_some()),
+        // frames are registered unconditionally, see the field docs.
+        needs_frame: true,
     };
     let mut note_args = |args: &[ValueId]| {
         if args.len() > plan.arg_buffer_len {
@@ -310,9 +309,15 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
         }
         if self.plan.needs_frame {
             let frame_desc = self.frame_desc_symbol();
-            self.emit_line(&format!(
-                "call void @bsl_frame_push(ptr %rt, ptr %slots, ptr @{frame_desc})"
-            ));
+            // `bsl_frame_push` enforces the shared BSL call-depth limit and
+            // returns a `Status`; nonzero routes through the standard exit
+            // paths (BSL exception or internal failure).
+            self.emit_status_invoke(
+                "@bsl_frame_push",
+                &format!("ptr %rt, ptr %slots, ptr @{frame_desc}"),
+                None,
+                false,
+            );
         }
         self.emit_prologue_binding();
         for block in &self.function.blocks {
@@ -611,9 +616,16 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
                     true,
                 );
             }
-            AirInstr::This { dest } => {
-                let dest_ptr = self.value_ptr(*dest);
-                self.store_const(&dest_ptr, 0, 0);
+            AirInstr::This { .. } => {
+                // Silently emitting `Неопределено` changed VM semantics
+                // without a diagnostic; a script relying on `ЭтотОбъект`
+                // must fail the build with a clear message instead
+                // (audit item 2.7).
+                return Err(LlvmError::Unsupported(format!(
+                    "unsupported AIR instruction {} in module '{}' function '{}': ЭтотОбъект/This недоступен в статическом AOT",
+                    instr_name(&AirInstr::This { dest: 0 }),
+                    self.module.name, self.function.name
+                )));
             }
             AirInstr::ToBool { dest, value } => {
                 let value_ptr = self.value_ptr(*value);
@@ -656,13 +668,7 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
                         | BinaryOp::Gt
                         | BinaryOp::Ge
                 ) {
-                    self.emit_binary_fast(
-                        *op,
-                        &left_ptr,
-                        &right_ptr,
-                        &dest_ptr,
-                        unwind,
-                    );
+                    self.emit_binary_fast(*op, &left_ptr, &right_ptr, &dest_ptr, unwind);
                 } else {
                     self.emit_status_invoke(
                         "@bsl_binary",
@@ -942,9 +948,7 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
             "{existing} = load %bsl.Value, ptr {slot_ptr}, align 8"
         ));
         let tag = self.temp("tag");
-        self.emit_line(&format!(
-            "{tag} = extractvalue %bsl.Value {existing}, 0"
-        ));
+        self.emit_line(&format!("{tag} = extractvalue %bsl.Value {existing}, 0"));
         let is_ref = self.temp("isref");
         self.emit_line(&format!("{is_ref} = icmp eq i8 {tag}, 9"));
         let fast = self.next_label("loc.set.fast");
@@ -1056,9 +1060,7 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
         let fast = self.next_label("bin.fast");
         let slow = self.next_label("bin.slow");
         let join = self.next_label("bin.join");
-        self.emit_line(&format!(
-            "br i1 {both_int}, label %{fast}, label %{slow}"
-        ));
+        self.emit_line(&format!("br i1 {both_int}, label %{fast}, label %{slow}"));
         self.label(&fast);
         let left = self.temp("l");
         self.emit_line(&format!("{left} = extractvalue %bsl.Value {left_value}, 2"));
@@ -1080,11 +1082,11 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
                 let result = self.temp("sum");
                 self.emit_line(&format!("{result} = extractvalue {{ i64, i1 }} {pair}, 0"));
                 let overflow = self.temp("ov");
-                self.emit_line(&format!("{overflow} = extractvalue {{ i64, i1 }} {pair}, 1"));
-                let ok = self.next_label("bin.ok");
                 self.emit_line(&format!(
-                    "br i1 {overflow}, label %{slow}, label %{ok}"
+                    "{overflow} = extractvalue {{ i64, i1 }} {pair}, 1"
                 ));
+                let ok = self.next_label("bin.ok");
+                self.emit_line(&format!("br i1 {overflow}, label %{slow}, label %{ok}"));
                 self.label(&ok);
                 Some((result, 3u8))
             }
@@ -1110,9 +1112,7 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
                     let inexact = self.temp("inexact");
                     self.emit_line(&format!("{inexact} = icmp ne i64 {remainder}, 0"));
                     let exact = self.next_label("bin.exact");
-                    self.emit_line(&format!(
-                        "br i1 {inexact}, label %{slow}, label %{exact}"
-                    ));
+                    self.emit_line(&format!("br i1 {inexact}, label %{slow}, label %{exact}"));
                     self.label(&exact);
                     let result = self.temp("q");
                     self.emit_line(&format!("{result} = sdiv i64 {left}, {right}"));
@@ -1361,7 +1361,11 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
                 ));
                 self.emit_line("br label %bsl.exit.ok");
             }
-            AirTerminator::Raise { value, unwind, span } => {
+            AirTerminator::Raise {
+                value,
+                unwind,
+                span,
+            } => {
                 let status = self.temp("st");
                 match value {
                     Some(value) => {

@@ -14,19 +14,37 @@ fn parse(src: &str) -> Expr {
 fn arithmetic_precedence_and_associativity() {
     let expr = parse("1 + 2 * 3");
     match expr {
-        Expr::Binary { op: BinaryOp::Add, left, right, .. } => {
+        Expr::Binary {
+            op: BinaryOp::Add,
+            left,
+            right,
+            ..
+        } => {
             assert!(matches!(*left, Expr::Number { ref raw, .. } if raw == "1"));
             assert!(matches!(
                 *right,
-                Expr::Binary { op: BinaryOp::Mul, .. }
+                Expr::Binary {
+                    op: BinaryOp::Mul,
+                    ..
+                }
             ));
         }
         other => panic!("unexpected AST: {other:?}"),
     }
     let expr = parse("1 - 2 - 3");
     match expr {
-        Expr::Binary { op: BinaryOp::Sub, left, .. } => {
-            assert!(matches!(*left, Expr::Binary { op: BinaryOp::Sub, .. }));
+        Expr::Binary {
+            op: BinaryOp::Sub,
+            left,
+            ..
+        } => {
+            assert!(matches!(
+                *left,
+                Expr::Binary {
+                    op: BinaryOp::Sub,
+                    ..
+                }
+            ));
         }
         other => panic!("unexpected AST: {other:?}"),
     }
@@ -37,9 +55,23 @@ fn not_binds_looser_than_comparison_but_tighter_than_and() {
     // Не (А = Б) И В
     let expr = parse("Не А = Б И В");
     match expr {
-        Expr::Binary { op: BinaryOp::And, left, .. } => match *left {
-            Expr::Unary { op: UnaryOp::Not, operand, .. } => {
-                assert!(matches!(*operand, Expr::Binary { op: BinaryOp::Eq, .. }));
+        Expr::Binary {
+            op: BinaryOp::And,
+            left,
+            ..
+        } => match *left {
+            Expr::Unary {
+                op: UnaryOp::Not,
+                operand,
+                ..
+            } => {
+                assert!(matches!(
+                    *operand,
+                    Expr::Binary {
+                        op: BinaryOp::Eq,
+                        ..
+                    }
+                ));
             }
             other => panic!("unexpected left: {other:?}"),
         },
@@ -86,7 +118,9 @@ fn new_forms_and_ternary() {
 
     let expr = parse("Новый Рефлектор");
     match expr {
-        Expr::New { type_expr, args, .. } => {
+        Expr::New {
+            type_expr, args, ..
+        } => {
             assert!(args.is_empty());
             assert!(matches!(*type_expr, Expr::Ident(ref id) if id.name == "Рефлектор"));
         }
@@ -98,7 +132,9 @@ fn new_forms_and_ternary() {
 
     let expr = parse("Новый(\"Рефлектор\", Новый Массив)");
     match expr {
-        Expr::New { type_expr, args, .. } => {
+        Expr::New {
+            type_expr, args, ..
+        } => {
             assert!(matches!(*type_expr, Expr::String { .. }));
             assert_eq!(args.len(), 1);
             assert!(matches!(args[0], Expr::New { .. }));
@@ -118,7 +154,9 @@ fn missing_operand_reports_diagnostic() {
     let text = SourceText::new(SourceId(0), "t.os", "1 +");
     let (expr, diagnostics) = parse_expression(&text);
     assert!(expr.is_none());
-    assert!(diagnostics.iter().any(|d| d.code == "parse.expected_expression"));
+    assert!(diagnostics
+        .iter()
+        .any(|d| d.code == "parse.expected_expression"));
 }
 
 #[test]
@@ -155,7 +193,9 @@ fn excessively_nested_expression_reports_depth_diagnostic() {
     let (expr, diagnostics) = parse_expression(&text);
     assert!(expr.is_none());
     assert!(
-        diagnostics.iter().any(|d| d.code == "parse.nesting_too_deep"),
+        diagnostics
+            .iter()
+            .any(|d| d.code == "parse.nesting_too_deep"),
         "expected nesting diagnostic, got {diagnostics:?}"
     );
 }

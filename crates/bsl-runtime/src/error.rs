@@ -3,7 +3,10 @@ use std::fmt;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeError {
     DivisionByZero,
-    TypeMismatch { expected: &'static str, actual: String },
+    TypeMismatch {
+        expected: &'static str,
+        actual: String,
+    },
     InvalidHandle,
     InvalidOperand(String),
     IndexOutOfBounds(String),

@@ -1,8 +1,6 @@
 mod common;
 
-use bsl_runtime::{
-    type_name, value_to_string, Heap, HostObject, RuntimeError, Value,
-};
+use bsl_runtime::{type_name, value_to_string, Heap, HostObject, RuntimeError, Value};
 
 use common::{build_vm, run_export, run_export_text, run_export_vm};
 
@@ -151,7 +149,8 @@ const TYPE_VALUES_SOURCE: &str = r#"
 #[test]
 fn vm_type_values_aliases_script_and_uuid() {
     let files = [("main.os", TYPE_VALUES_SOURCE)];
-    for function in ["ПроверитьТипы", "ПроверитьСценарий", "ПроверитьУник"] {
+    for function in ["ПроверитьТипы", "ПроверитьСценарий", "ПроверитьУник"]
+    {
         let value = run_export(&files, "main", function, vec![]).unwrap();
         assert_eq!(value.as_int(), Some(1), "{function}");
     }
@@ -355,9 +354,7 @@ fn vm_reads_named_globals_and_roots_them_during_gc() {
     vm.runtime_mut().set_named_global("курс", course);
     vm.runtime_mut().heap.set_gc_stress(true);
 
-    let direction = vm
-        .call_export("main", "ГраницыПоиска", vec![])
-        .unwrap();
+    let direction = vm.call_export("main", "ГраницыПоиска", vec![]).unwrap();
     assert_eq!(direction.as_int(), Some(1));
     let value = vm.call_export("main", "ПрочитатьГлобал", vec![]).unwrap();
     assert_eq!(value.as_int(), Some(55));
@@ -493,7 +490,9 @@ fn vm_roots_host_objects_and_returns_spawned_hosts() {
     let files = [("main.os", HOST_HOOKS_SOURCE)];
     let mut vm = build_vm(&files);
     let root_text = vm.runtime_mut().alloc_string("корень");
-    let host = vm.runtime_mut().add_host(Box::new(VmRootHost { root: root_text }));
+    let host = vm
+        .runtime_mut()
+        .add_host(Box::new(VmRootHost { root: root_text }));
     vm.runtime_mut().heap.set_gc_stress(true);
 
     let returned = vm
@@ -624,8 +623,14 @@ fn explicit_raise_creates_located_error_info_with_cause_and_short_runtime_errors
 
     let detailed = run_export_text(&files, "main", "ПодробноПойманной", vec![]).unwrap();
     assert!(detailed.starts_with("{Модуль"), "detailed: {detailed:?}");
-    assert!(detailed.contains("Ошибка в строке:"), "detailed: {detailed:?}");
-    assert!(detailed.contains("тест-тест-тест}"), "detailed: {detailed:?}");
+    assert!(
+        detailed.contains("Ошибка в строке:"),
+        "detailed: {detailed:?}"
+    );
+    assert!(
+        detailed.contains("тест-тест-тест}"),
+        "detailed: {detailed:?}"
+    );
     assert!(
         detailed.contains("ВызватьИсключение"),
         "detailed description must include the source line: {detailed:?}"

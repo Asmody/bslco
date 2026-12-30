@@ -22,7 +22,9 @@ pub(crate) fn call_builtin(
         "стршаблон" => template(rt, args, name),
         "стрсоединить" => join(rt, args, name),
         "стрнайти" | "найти" => find(rt, args, name),
-        "стрчисловхождений" | "stroccurrencecount" => count_occurrences(rt, args, name),
+        "стрчисловхождений" | "stroccurrencecount" => {
+            count_occurrences(rt, args, name)
+        }
         "стрчислострок" | "strlinecount" => line_count(rt, args, name),
         "стрполучитьстроку" | "strgetline" => get_line(rt, args, name),
         "сред" => substring(rt, args, name),
@@ -70,14 +72,12 @@ fn integer_arg(heap: &Heap, value: Value, label: &str) -> Result<i64, RuntimeErr
 fn numeric_integer_arg(heap: &Heap, value: Value, label: &str) -> Result<i64, RuntimeError> {
     match value.tag() {
         ValueTag::Int => Ok(value.as_int().unwrap_or(0)),
-        ValueTag::Decimal => {
-            ops::index_to_i64(heap, value).map_err(|_| {
-                RuntimeError::Bsl(format!(
-                    "{INVALID_PARAMETER}: {label} должно быть целым числом, получено {}",
-                    ops::type_name(heap, value)
-                ))
-            })
-        }
+        ValueTag::Decimal => ops::index_to_i64(heap, value).map_err(|_| {
+            RuntimeError::Bsl(format!(
+                "{INVALID_PARAMETER}: {label} должно быть целым числом, получено {}",
+                ops::type_name(heap, value)
+            ))
+        }),
         _ => Err(RuntimeError::Bsl(format!(
             "{INVALID_PARAMETER}: {label} должно быть целым числом, получено {}",
             ops::type_name(heap, value)
@@ -130,8 +130,7 @@ fn starts_with(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, Ru
             "{INVALID_PARAMETER}: пустая строка поиска"
         )));
     }
-    let matches = haystack.len() >= needle.len()
-        && &haystack[..needle.len()] == &needle[..];
+    let matches = haystack.len() >= needle.len() && &haystack[..needle.len()] == &needle[..];
     Ok(Value::bool(matches))
 }
 
@@ -396,12 +395,7 @@ fn find(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeEr
     } else {
         haystack.len().max(1) as i64
     };
-    let start = optional_integer(
-        &rt.heap,
-        args.get(3),
-        "начальная позиция",
-        default_start,
-    )?;
+    let start = optional_integer(&rt.heap, args.get(3), "начальная позиция", default_start)?;
     let occurrence = optional_integer(&rt.heap, args.get(4), "номер вхождения", 1)?;
     if start < 1 || start as u128 > haystack.len() as u128 + 1 {
         return Err(RuntimeError::Bsl(format!(
@@ -469,11 +463,7 @@ fn find(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeEr
     Ok(Value::int(0))
 }
 
-fn count_occurrences(
-    rt: &mut Runtime,
-    args: &[Value],
-    name: &str,
-) -> Result<Value, RuntimeError> {
+fn count_occurrences(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, RuntimeError> {
     expect_args(name, args, 2, 2)?;
     let source = units_or_empty(&rt.heap, args[0])?;
     let needle = units_or_empty(&rt.heap, args[1])?;
@@ -646,8 +636,7 @@ fn replace_all(rt: &mut Runtime, args: &[Value], name: &str) -> Result<Value, Ru
     let mut output = Vec::with_capacity(source.len());
     let mut index = 0usize;
     while index < source.len() {
-        if index + search.len() <= source.len()
-            && source[index..index + search.len()] == search[..]
+        if index + search.len() <= source.len() && source[index..index + search.len()] == search[..]
         {
             output.extend_from_slice(&replacement);
             index += search.len();
@@ -832,7 +821,10 @@ fn simple_case_unit(unit: u16, upper: bool) -> Option<u16> {
 
 fn convert_units_case(units: &[u16], upper: bool) -> Vec<u16> {
     let mut output = Vec::with_capacity(units.len());
-    if units.iter().all(|unit| simple_case_unit(*unit, upper).is_some()) {
+    if units
+        .iter()
+        .all(|unit| simple_case_unit(*unit, upper).is_some())
+    {
         output.extend(
             units
                 .iter()

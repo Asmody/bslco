@@ -66,10 +66,7 @@ fn unsupported_construct(instr: &AirInstr) -> String {
 }
 
 fn is_reflector_type_name(name: &str) -> bool {
-    matches!(
-        name.to_lowercase().as_str(),
-        "рефлектор" | "reflector"
-    )
+    matches!(name.to_lowercase().as_str(), "рефлектор" | "reflector")
 }
 
 fn unsupported_instruction(
@@ -174,11 +171,7 @@ fn scan_module(
                         }
                         AirNewType::Dynamic(_) => {
                             return Err(unsupported_instruction(
-                                module,
-                                function,
-                                block.id,
-                                op_index,
-                                &op.instr,
+                                module, function, block.id, op_index, &op.instr,
                             ));
                         }
                     },
@@ -244,7 +237,13 @@ pub(super) fn emit_module(
     let source_lines = source.map(SourceLines::new);
     let source_lines = source_lines.as_ref();
     let external_functions = scan_module(
-        program, modules, index, module_id, module, source_lines, &mut strings,
+        program,
+        modules,
+        index,
+        module_id,
+        module,
+        source_lines,
+        &mut strings,
     )?;
 
     let mut ir = String::new();

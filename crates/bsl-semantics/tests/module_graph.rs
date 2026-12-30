@@ -46,7 +46,11 @@ fn loads_single_module_without_imports() {
 #[test]
 fn loads_imports_before_importer_and_resolves_same_dir_path() {
     let dir = temp_dir("imports");
-    let entry = write(&dir, "main.os", "#Использовать lib\nПроцедура П()\nКонецПроцедуры");
+    let entry = write(
+        &dir,
+        "main.os",
+        "#Использовать lib\nПроцедура П()\nКонецПроцедуры",
+    );
     let lib = write(&dir, "lib.os", "Перем Х Экспорт;");
     let graph = ModuleLoader::new(Vec::new()).load(&entry).unwrap();
     assert!(graph.diagnostics.is_empty(), "{:?}", graph.diagnostics);
@@ -65,7 +69,10 @@ fn loads_imports_before_importer_and_resolves_same_dir_path() {
     assert_eq!(main.imports.len(), 1);
     assert_eq!(main.imports[0].target, Some(lib_id));
     assert_eq!(graph.order, vec![lib_id, main.id]);
-    assert!(graph.modules.iter().any(|m| m.path == lib.canonicalize().unwrap()));
+    assert!(graph
+        .modules
+        .iter()
+        .any(|m| m.path == lib.canonicalize().unwrap()));
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -78,7 +85,10 @@ fn resolves_search_path_and_package_loader_directory() {
     let graph = ModuleLoader::new(vec![libs.clone()]).load(&entry).unwrap();
     assert!(graph.diagnostics.is_empty(), "{:?}", graph.diagnostics);
     assert_eq!(graph.modules.len(), 2);
-    assert_eq!(graph.modules[1].imports[0].target, Some(graph.modules[0].id));
+    assert_eq!(
+        graph.modules[1].imports[0].target,
+        Some(graph.modules[0].id)
+    );
     assert!(graph.modules[0]
         .path
         .ends_with(std::path::Path::new("mylib").join("package-loader.os")));
@@ -115,14 +125,17 @@ fn parse_diagnostics_from_imported_modules_are_aggregated_with_source_ids() {
     write(&dir, "bad.os", "Если А Тогда\n");
     let graph = ModuleLoader::new(Vec::new()).load(&entry).unwrap();
     assert_eq!(graph.modules.len(), 2);
-    assert!(graph.diagnostics.iter().any(|d| d.code == "parse.expected_endif"));
-    let source_ids: std::collections::HashSet<_> = graph
+    assert!(graph
         .diagnostics
         .iter()
-        .map(|d| d.span.source)
-        .collect();
+        .any(|d| d.code == "parse.expected_endif"));
+    let source_ids: std::collections::HashSet<_> =
+        graph.diagnostics.iter().map(|d| d.span.source).collect();
     assert!(!source_ids.is_empty());
-    assert!(graph.modules.iter().any(|m| m.source.text.contains("Если А Тогда")));
+    assert!(graph
+        .modules
+        .iter()
+        .any(|m| m.source.text.contains("Если А Тогда")));
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -320,6 +333,9 @@ fn package_loader_directory_still_loads_package_loader_file() {
         .unwrap();
     assert_eq!(main.imports[0].target, Some(loader.id));
     assert!(main.imports[0].extra_targets.is_empty());
-    assert!(!graph.modules.iter().any(|m| m.path.file_name().unwrap() == "extra.os"));
+    assert!(!graph
+        .modules
+        .iter()
+        .any(|m| m.path.file_name().unwrap() == "extra.os"));
     let _ = fs::remove_dir_all(dir);
 }

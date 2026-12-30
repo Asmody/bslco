@@ -81,8 +81,5 @@ fn tree_sort_renders_presentations_for_script_cells() {
         .call_export("main", "ТестДеревоСортируетПоПредставлению", vec![])
         .expect("tree sort");
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(
-        value_to_string(&vm.runtime().heap, result).unwrap(),
-        "АБ"
-    );
+    assert_eq!(value_to_string(&vm.runtime().heap, result).unwrap(), "АБ");
 }

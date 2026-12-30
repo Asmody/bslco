@@ -49,10 +49,7 @@ pub(crate) fn write_params_get_property(
     crate::json_state::write_params_property(rt, id, name)
 }
 
-pub(crate) fn new_write_params(
-    rt: &mut Runtime,
-    args: &[Value],
-) -> Result<Value, RuntimeError> {
+pub(crate) fn new_write_params(rt: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
     crate::json_state::new_write_params(rt, args)
 }
 
@@ -218,7 +215,9 @@ fn reader_id(rt: &Runtime, value: Value) -> Result<ObjId, RuntimeError> {
 
 fn read_json(rt: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
     if args.is_empty() {
-        return Err(json_error("функция ПрочитатьJSON ожидает объект ЧтениеJSON"));
+        return Err(json_error(
+            "функция ПрочитатьJSON ожидает объект ЧтениеJSON",
+        ));
     }
     if args.len() > 4 {
         return Err(json_error(
@@ -245,10 +244,7 @@ fn read_json(rt: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
         }
         Some(argument) => Some(parse_date_names(rt, argument)?),
     };
-    let options = JsonReadOptions {
-        as_map,
-        date_names,
-    };
+    let options = JsonReadOptions { as_map, date_names };
     let state = match rt.heap.get(id)? {
         HeapObject::JsonReader(state) => (**state).clone(),
         _ => return Err(RuntimeError::Bsl("Ожидался объект ЧтениеJSON".to_string())),
@@ -457,9 +453,7 @@ impl<'a> JsonParser<'a> {
                 None
             };
             if !options.as_map {
-                collections::validate_structure_key(
-                    key_text.as_deref().unwrap_or_default(),
-                )?;
+                collections::validate_structure_key(key_text.as_deref().unwrap_or_default())?;
             }
             self.skip_trivia()?;
             match self.peek() {
@@ -617,7 +611,9 @@ impl<'a> JsonParser<'a> {
             })
             .unwrap_or(false);
         if !matched {
-            return Err(json_error(format!("недопустимый литерал, ожидалось {word}")));
+            return Err(json_error(format!(
+                "недопустимый литерал, ожидалось {word}"
+            )));
         }
         self.pos = end;
         if let Some(next) = self.peek() {

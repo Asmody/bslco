@@ -101,15 +101,24 @@ fn file_object_exposes_live_properties_and_nul_safe_paths() {
     assert_eq!(member_text(&mut rt, file, "Имя"), "sample.os");
     assert_eq!(member_text(&mut rt, file, "ИмяБезРасширения"), "sample");
     assert_eq!(member_text(&mut rt, file, "Расширение"), ".os");
-    assert_eq!(
-        member_text(&mut rt, file, "Путь"),
-        with_trailing_sep(&dir)
-    );
+    assert_eq!(member_text(&mut rt, file, "Путь"), with_trailing_sep(&dir));
     assert_eq!(member_text(&mut rt, file, "Каталог"), dir.to_string_lossy());
 
-    assert!(rt.call_method(file, "Существует", &[]).unwrap().as_bool().unwrap());
-    assert!(rt.call_method(file, "ЭтоФайл", &[]).unwrap().as_bool().unwrap());
-    assert!(!rt.call_method(file, "ЭтоКаталог", &[]).unwrap().as_bool().unwrap());
+    assert!(rt
+        .call_method(file, "Существует", &[])
+        .unwrap()
+        .as_bool()
+        .unwrap());
+    assert!(rt
+        .call_method(file, "ЭтоФайл", &[])
+        .unwrap()
+        .as_bool()
+        .unwrap());
+    assert!(!rt
+        .call_method(file, "ЭтоКаталог", &[])
+        .unwrap()
+        .as_bool()
+        .unwrap());
     let size = rt.call_method(file, "Размер", &[]).unwrap();
     assert_eq!(size.as_int(), Some(5));
 
@@ -117,7 +126,11 @@ fn file_object_exposes_live_properties_and_nul_safe_paths() {
     rt.call_builtin("УдалитьФайлы", &[delete_path])
         .expect("УдалитьФайлы with NUL suffix");
     assert!(!file_path.exists());
-    assert!(!rt.call_method(file, "Существует", &[]).unwrap().as_bool().unwrap());
+    assert!(!rt
+        .call_method(file, "Существует", &[])
+        .unwrap()
+        .as_bool()
+        .unwrap());
     assert!(
         rt.call_method(file, "ЭтоФайл", &[]).is_err(),
         "ЭтоФайл on missing path must raise"
@@ -134,15 +147,37 @@ fn file_object_exposes_live_properties_and_nul_safe_paths() {
         .expect("СоздатьКаталог");
     let created_dir_noisy = s(&mut rt, &format!("{created_dir_text}\0"));
     let dir_file = rt.new_object("Файл", &[created_dir_noisy]).unwrap();
-    assert!(rt.call_method(dir_file, "Существует", &[]).unwrap().as_bool().unwrap());
-    assert!(rt.call_method(dir_file, "ЭтоКаталог", &[]).unwrap().as_bool().unwrap());
-    assert!(!rt.call_method(dir_file, "ЭтоФайл", &[]).unwrap().as_bool().unwrap());
-    assert_eq!(rt.call_method(dir_file, "Размер", &[]).unwrap().as_int(), Some(0));
+    assert!(rt
+        .call_method(dir_file, "Существует", &[])
+        .unwrap()
+        .as_bool()
+        .unwrap());
+    assert!(rt
+        .call_method(dir_file, "ЭтоКаталог", &[])
+        .unwrap()
+        .as_bool()
+        .unwrap());
+    assert!(!rt
+        .call_method(dir_file, "ЭтоФайл", &[])
+        .unwrap()
+        .as_bool()
+        .unwrap());
+    assert_eq!(
+        rt.call_method(dir_file, "Размер", &[]).unwrap().as_int(),
+        Some(0)
+    );
     assert_eq!(member_text(&mut rt, dir_file, "Имя"), "made");
-    let modified = rt.call_method(dir_file, "ПолучитьВремяИзменения", &[]).unwrap();
+    let modified = rt
+        .call_method(dir_file, "ПолучитьВремяИзменения", &[])
+        .unwrap();
     assert_eq!(modified.tag(), ValueTag::Date);
-    let created = rt.call_method(dir_file, "ПолучитьВремяСоздания", &[]).unwrap();
-    assert!(matches!(created.tag(), ValueTag::Date | ValueTag::EmptyDate));
+    let created = rt
+        .call_method(dir_file, "ПолучитьВремяСоздания", &[])
+        .unwrap();
+    assert!(matches!(
+        created.tag(),
+        ValueTag::Date | ValueTag::EmptyDate
+    ));
 
     let dir_delete = s(&mut rt, &format!("{created_dir_text}\0"));
     rt.call_builtin("УдалитьФайлы", &[dir_delete]).unwrap();
@@ -168,14 +203,21 @@ fn file_object_path_components_cover_empty_relative_and_roots() {
     ] {
         assert_eq!(member_text(&mut rt, empty, name), "", "empty File {name}");
     }
-    assert!(!rt.call_method(empty, "Существует", &[]).unwrap().as_bool().unwrap());
+    assert!(!rt
+        .call_method(empty, "Существует", &[])
+        .unwrap()
+        .as_bool()
+        .unwrap());
 
     let relative_path = s(&mut rt, "ЧтоТоГдеТо");
     let relative = rt.new_object("Файл", &[relative_path]).unwrap();
     assert_eq!(member_text(&mut rt, relative, "Путь"), "");
     assert_eq!(member_text(&mut rt, relative, "Каталог"), "");
     assert_eq!(member_text(&mut rt, relative, "Имя"), "ЧтоТоГдеТо");
-    assert_eq!(member_text(&mut rt, relative, "ИмяБезРасширения"), "ЧтоТоГдеТо");
+    assert_eq!(
+        member_text(&mut rt, relative, "ИмяБезРасширения"),
+        "ЧтоТоГдеТо"
+    );
     assert_eq!(member_text(&mut rt, relative, "Расширение"), "");
     assert_eq!(member_text(&mut rt, relative, "ПолноеИмя"), "ЧтоТоГдеТо");
 
@@ -201,7 +243,10 @@ fn file_object_path_components_cover_empty_relative_and_roots() {
         member_text(&mut rt, plain, "Каталог"),
         dir.parent().unwrap().to_string_lossy()
     );
-    assert_eq!(member_text(&mut rt, plain, "Имя"), dir.file_name().unwrap().to_string_lossy());
+    assert_eq!(
+        member_text(&mut rt, plain, "Имя"),
+        dir.file_name().unwrap().to_string_lossy()
+    );
     assert_eq!(
         member_text(&mut rt, trailing, "Имя"),
         dir.file_name().unwrap().to_string_lossy()
@@ -218,7 +263,9 @@ fn text_writer_reader_roundtrip_encoding_and_nul_paths() {
     let file_text = file_path.to_string_lossy().to_string();
     let noisy_path = format!("{file_text}\0tail");
 
-    let encoding = rt.global_property("КодировкаТекста").expect("КодировкаТекста");
+    let encoding = rt
+        .global_property("КодировкаТекста")
+        .expect("КодировкаТекста");
     let utf8 = rt.member_get(encoding, "UTF8NoBOM").expect("UTF8NoBOM");
     let ansi = rt.member_get(encoding, "ANSI").expect("ANSI");
     assert_eq!(text_of(&rt, utf8), "UTF8NoBOM");
@@ -311,21 +358,13 @@ fn symbol_right_and_value_filled_builtins() {
     assert!(rt.call_builtin("Символ", &[]).is_err());
 
     let privet = s(&mut rt, "Привет");
-    let right = rt
-        .call_builtin("Прав", &[privet, Value::int(3)])
-        .unwrap();
+    let right = rt.call_builtin("Прав", &[privet, Value::int(3)]).unwrap();
     assert_eq!(text_of(&rt, right), "вет");
-    let whole = rt
-        .call_builtin("Прав", &[privet, Value::int(99)])
-        .unwrap();
+    let whole = rt.call_builtin("Прав", &[privet, Value::int(99)]).unwrap();
     assert_eq!(text_of(&rt, whole), "Привет");
-    let empty = rt
-        .call_builtin("Прав", &[privet, Value::int(0)])
-        .unwrap();
+    let empty = rt.call_builtin("Прав", &[privet, Value::int(0)]).unwrap();
     assert_eq!(text_of(&rt, empty), "");
-    let negative = rt
-        .call_builtin("Прав", &[privet, Value::int(-2)])
-        .unwrap();
+    let negative = rt.call_builtin("Прав", &[privet, Value::int(-2)]).unwrap();
     assert_eq!(text_of(&rt, negative), "");
 
     let filled = |rt: &mut Runtime, value: Value| {
@@ -369,9 +408,7 @@ fn temp_directory_search_system_info_and_sleep_builtins() {
     let mut rt = Runtime::new();
     rt.install_standard_globals();
 
-    let temp_catalog = rt
-        .call_builtin("КаталогВременныхФайлов", &[])
-        .unwrap();
+    let temp_catalog = rt.call_builtin("КаталогВременныхФайлов", &[]).unwrap();
     let temp_text = text_of(&rt, temp_catalog);
     assert!(
         temp_text.ends_with(std::path::MAIN_SEPARATOR),
@@ -400,7 +437,10 @@ fn temp_directory_search_system_info_and_sleep_builtins() {
     ];
     for name in &names {
         assert!(!name.is_empty());
-        assert!(!Path::new(name).exists(), "temp name must not create file: {name}");
+        assert!(
+            !Path::new(name).exists(),
+            "temp name must not create file: {name}"
+        );
     }
     assert_ne!(names[0], names[1]);
     assert!(names[2].ends_with(".txt"));
@@ -467,7 +507,10 @@ fn temp_directory_search_system_info_and_sleep_builtins() {
         .unwrap();
     let joined_text = text_of(&rt, joined);
     assert!(!joined_text.contains('\0'));
-    assert_eq!(joined_text, base.join("child").join("leaf").to_string_lossy());
+    assert_eq!(
+        joined_text,
+        base.join("child").join("leaf").to_string_lossy()
+    );
 
     let remove_base_value = s(&mut rt, &format!("{base_text}\0tail"));
     let removed = rt
@@ -499,7 +542,11 @@ fn file_and_text_reader_are_gc_leaves() {
     let reader_value = rt.new_object("ЧтениеТекста", &[gc_reader_path]).unwrap();
 
     rt.heap.collect(&[file_value, reader_value]);
-    assert_eq!(rt.heap.live_count(), 2, "File and TextReader must be leaves");
+    assert_eq!(
+        rt.heap.live_count(),
+        2,
+        "File and TextReader must be leaves"
+    );
     assert!(rt.heap.get(file_value.as_obj().unwrap()).is_ok());
     assert!(rt.heap.get(reader_value.as_obj().unwrap()).is_ok());
 
@@ -525,7 +572,9 @@ fn file_constructor_rejects_non_string_and_wrong_arity() {
         .new_object("ЗаписьТекста", &[])
         .expect("no-arg writer is unopened, not a constructor error");
     let value = s(&mut rt, "x");
-    assert!(rt.call_method(unopened_writer, "Записать", &[value]).is_err());
+    assert!(rt
+        .call_method(unopened_writer, "Записать", &[value])
+        .is_err());
 }
 
 #[test]
@@ -608,16 +657,17 @@ fn current_directory_program_directory_and_separator_globals() {
         "УстановитьТекущийКаталог must resolve relative .."
     );
 
-    let restore = s(&mut rt, &trim_directory_separators(&original.to_string_lossy()));
+    let restore = s(
+        &mut rt,
+        &trim_directory_separators(&original.to_string_lossy()),
+    );
     rt.call_builtin("УстановитьТекущийКаталог", &[restore])
         .expect("УстановитьТекущийКаталог restore");
     assert_eq!(std::env::current_dir().unwrap(), original);
 
     let missing = s(
         &mut rt,
-        &base
-            .join("definitely_missing_directory")
-            .to_string_lossy(),
+        &base.join("definitely_missing_directory").to_string_lossy(),
     );
     assert!(
         rt.call_builtin("УстановитьТекущийКаталог", &[missing])
@@ -625,10 +675,16 @@ fn current_directory_program_directory_and_separator_globals() {
         "changing to a missing directory must raise"
     );
     assert!(rt.call_builtin("УстановитьТекущийКаталог", &[]).is_err());
-    assert!(rt.call_builtin("УстановитьТекущийКаталог", &[Value::int(1)]).is_err());
+    assert!(rt
+        .call_builtin("УстановитьТекущийКаталог", &[Value::int(1)])
+        .is_err());
     assert!(rt.call_builtin("ТекущийКаталог", &[Value::int(1)]).is_err());
-    assert!(rt.call_builtin("КаталогПрограммы", &[Value::int(1)]).is_err());
-    assert!(rt.call_builtin("ПолучитьРазделительПути", &[Value::int(1)]).is_err());
+    assert!(rt
+        .call_builtin("КаталогПрограммы", &[Value::int(1)])
+        .is_err());
+    assert!(rt
+        .call_builtin("ПолучитьРазделительПути", &[Value::int(1)])
+        .is_err());
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -646,14 +702,21 @@ fn date_constructor_parses_strings_formatted_roundtrip_and_components() {
     assert_eq!(compact.tag(), ValueTag::Date);
     assert_eq!(compact.as_date(), Some(1_704_110_430));
     assert_eq!(parse(&mut rt, "20240101").as_date(), Some(1_704_067_200));
-    assert_eq!(parse(&mut rt, "202401011200").as_date(), Some(1_704_110_400));
+    assert_eq!(
+        parse(&mut rt, "202401011200").as_date(),
+        Some(1_704_110_400)
+    );
     assert_eq!(
         parse(&mut rt, "2024-01-01 12:00:30").as_date(),
         Some(1_704_110_430),
         "date string with separators"
     );
     assert_eq!(
-        parse(&mut rt, "2024 год 01 месяц 01 число 12 часов 00 минут 30 секунд").as_date(),
+        parse(
+            &mut rt,
+            "2024 год 01 месяц 01 число 12 часов 00 минут 30 секунд"
+        )
+        .as_date(),
         Some(1_704_110_430),
         "date literal style words"
     );
@@ -692,7 +755,9 @@ fn date_constructor_parses_strings_formatted_roundtrip_and_components() {
     let bad_month = [Value::int(2024), Value::int(13), Value::int(1)];
     assert!(rt.call_builtin("Дата", &bad_month).is_err());
     let wrong_type = s(&mut rt, "строка");
-    assert!(rt.call_builtin("Дата", &[wrong_type, Value::int(1), Value::int(1)]).is_err());
+    assert!(rt
+        .call_builtin("Дата", &[wrong_type, Value::int(1), Value::int(1)])
+        .is_err());
     assert!(rt.call_builtin("Дата", &[]).is_err());
 
     let pass_through = rt.call_builtin("Дата", &[compact]).unwrap();
@@ -772,19 +837,43 @@ fn file_object_time_metadata_updates_and_path_kind_globals() {
     );
 
     let noisy_again = s(&mut rt, &format!("{file_text}\0tail"));
-    assert!(rt.call_builtin("ЭтоФайл", &[noisy_again]).unwrap().as_bool().unwrap());
+    assert!(rt
+        .call_builtin("ЭтоФайл", &[noisy_again])
+        .unwrap()
+        .as_bool()
+        .unwrap());
     let file_plain = s(&mut rt, &file_text);
-    assert!(!rt.call_builtin("ЭтоКаталог", &[file_plain]).unwrap().as_bool().unwrap());
+    assert!(!rt
+        .call_builtin("ЭтоКаталог", &[file_plain])
+        .unwrap()
+        .as_bool()
+        .unwrap());
     let dir_text = dir.to_string_lossy().to_string();
     let dir_noisy = s(&mut rt, &format!("{dir_text}\0tail"));
-    assert!(!rt.call_builtin("ЭтоФайл", &[dir_noisy]).unwrap().as_bool().unwrap());
+    assert!(!rt
+        .call_builtin("ЭтоФайл", &[dir_noisy])
+        .unwrap()
+        .as_bool()
+        .unwrap());
     let dir_plain = s(&mut rt, &dir_text);
-    assert!(rt.call_builtin("ЭтоКаталог", &[dir_plain]).unwrap().as_bool().unwrap());
+    assert!(rt
+        .call_builtin("ЭтоКаталог", &[dir_plain])
+        .unwrap()
+        .as_bool()
+        .unwrap());
     let missing_text = dir.join("missing.txt").to_string_lossy().to_string();
     let missing = s(&mut rt, &missing_text);
-    assert!(!rt.call_builtin("ЭтоФайл", &[missing]).unwrap().as_bool().unwrap());
+    assert!(!rt
+        .call_builtin("ЭтоФайл", &[missing])
+        .unwrap()
+        .as_bool()
+        .unwrap());
     let missing_again = s(&mut rt, &missing_text);
-    assert!(!rt.call_builtin("ЭтоКаталог", &[missing_again]).unwrap().as_bool().unwrap());
+    assert!(!rt
+        .call_builtin("ЭтоКаталог", &[missing_again])
+        .unwrap()
+        .as_bool()
+        .unwrap());
     assert!(rt.call_builtin("ЭтоФайл", &[Value::int(1)]).is_err());
     assert!(rt.call_builtin("ЭтоКаталог", &[Value::int(1)]).is_err());
     assert!(rt.call_builtin("ЭтоФайл", &[]).is_err());

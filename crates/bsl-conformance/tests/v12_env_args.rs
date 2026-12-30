@@ -68,11 +68,8 @@ fn command_line_args_and_exit_code_work_for_run_script() {
          Сообщить(А.Количество());\nДля Каждого Арг Из А Цикл\n    Сообщить(Арг);\nКонецЦикла;\n",
     )
     .unwrap();
-    let run = run_script_file_with_args(
-        &script,
-        &["one".to_string(), "two words".to_string()],
-    )
-    .expect("run");
+    let run = run_script_file_with_args(&script, &["one".to_string(), "two words".to_string()])
+        .expect("run");
     assert_eq!(run.output, "ФиксированныйМассив\n2\none\ntwo words\n");
     assert_eq!(run.outcome, ScriptOutcome::Success);
 
@@ -110,7 +107,9 @@ fn exit_is_rejected_in_test_mode() {
     assert_eq!(report.total_tests, 1);
     assert_eq!(report.failed_tests, 1, "{report:?}");
     assert!(
-        report.failures[0].message.contains("не поддерживается в тестовом режиме"),
+        report.failures[0]
+            .message
+            .contains("не поддерживается в тестовом режиме"),
         "{report:?}"
     );
     let _ = fs::remove_dir_all(&dir);

@@ -1,0 +1,4 @@
+# Normalize line endings: the repository stores LF.
+* text=auto
+*.png binary
+*.jpg binary

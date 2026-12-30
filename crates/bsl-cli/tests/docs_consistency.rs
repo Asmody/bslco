@@ -10,7 +10,8 @@ fn repo_path(relative: &str) -> PathBuf {
 
 fn read_repo_file(relative: &str) -> String {
     let path = repo_path(relative);
-    fs::read_to_string(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+    fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
 }
 
 fn assert_contains(haystack: &str, needle: &str, context: &str) {
@@ -40,11 +41,7 @@ fn architecture_doc_has_required_sections() {
         "§7.4",
         "2026-12-28-review-fixes-compute-benchmarks.md",
     ] {
-        assert_contains(
-            &text,
-            needle,
-            "docs/architecture.md (benchmark/DoD notes)",
-        );
+        assert_contains(&text, needle, "docs/architecture.md (benchmark/DoD notes)");
     }
     assert!(
         !text.contains("docs/superpowers") && !text.contains("m1-t2-audit"),
@@ -57,7 +54,7 @@ fn readme_documents_release_state_and_limitations() {
     let readme = read_repo_file("README.md");
     for needle in [
         "bslco run <script.os>",
-        "1.3.0",
+        "1.4.0",
         "docs/architecture.md",
         "docs/versioning.md",
         "docs/decisions/2026-12-27-aot-dynamic-code-policy.md",
@@ -89,7 +86,7 @@ fn ci_and_release_workflows_are_configured() {
     let ci = read_repo_file(".github/workflows/ci.yml");
     assert_contains(
         &ci,
-        "cargo build --release --workspace",
+        "cargo build --locked --release --workspace",
         ".github/workflows/ci.yml",
     );
     let release = read_repo_file(".github/workflows/release.yml");

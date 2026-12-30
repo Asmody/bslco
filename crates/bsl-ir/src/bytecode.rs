@@ -1,9 +1,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use bsl_semantics::{
-    ExportId, GlobalFunctionId, GlobalPropertyId, ModuleId, SymbolId,
-};
+use bsl_semantics::{ExportId, GlobalFunctionId, GlobalPropertyId, ModuleId, SymbolId};
 use bsl_syntax::{Annotation, BinaryOp, Span, UnaryOp};
 
 use crate::air::*;
@@ -80,57 +78,191 @@ impl BytecodeFunction {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BytecodeCallTarget {
-    Method { symbol: SymbolId, name: Rc<str> },
-    Global { id: GlobalFunctionId, name: Rc<str> },
-    Imported { module: ModuleId, export: ExportId, name: Rc<str> },
+    Method {
+        symbol: SymbolId,
+        name: Rc<str>,
+    },
+    Global {
+        id: GlobalFunctionId,
+        name: Rc<str>,
+    },
+    Imported {
+        module: ModuleId,
+        export: ExportId,
+        name: Rc<str>,
+    },
     Dynamic(Reg),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BytecodeNewType {
-    Resolved { id: bsl_semantics::TypeId, name: Rc<str> },
+    Resolved {
+        id: bsl_semantics::TypeId,
+        name: Rc<str>,
+    },
     Dynamic(Reg),
-    Unresolved { name: Rc<str> },
+    Unresolved {
+        name: Rc<str>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BytecodeInstr {
-    LoadConst { dest: Reg, const_index: u32 },
-    LoadSlot { dest: Reg, slot: SlotRef },
-    StoreSlot { slot: SlotRef, src: Reg },
-    RefMakeSlot { dest: Reg, slot: SlotRef },
-    RefMakeMember { dest: Reg, object: Reg, name: Rc<str> },
-    RefMakeIndex { dest: Reg, object: Reg, index: Reg },
-    RefGet { dest: Reg, reference: Reg },
-    RefSet { reference: Reg, value: Reg },
-    This { dest: Reg },
-    ToBool { dest: Reg, value: Reg },
-    Unary { dest: Reg, op: UnaryOp, operand: Reg },
-    Binary { dest: Reg, op: BinaryOp, left: Reg, right: Reg },
-    MethodRef { dest: Reg, symbol: SymbolId, name: Rc<str> },
-    GlobalFunctionRef { dest: Reg, id: GlobalFunctionId, name: Rc<str> },
-    GlobalProperty { dest: Reg, id: GlobalPropertyId, name: Rc<str> },
-    ModuleRef { dest: Reg, module: ModuleId, name: Rc<str> },
-    ImportedVar { dest: Reg, module: ModuleId, export: ExportId, name: Rc<str> },
-    ImportedMethodRef { dest: Reg, module: ModuleId, export: ExportId, name: Rc<str> },
-    MemberGet { dest: Reg, object: Reg, name: Rc<str> },
-    MemberSet { object: Reg, name: Rc<str>, value: Reg },
-    IndexGet { dest: Reg, object: Reg, index: Reg },
-    IndexSet { object: Reg, index: Reg, value: Reg },
-    Call { dest: Option<Reg>, target: BytecodeCallTarget, args: Rc<[Reg]> },
-    New { dest: Reg, type_ref: BytecodeNewType, args: Rc<[Reg]> },
-    Execute { code: Reg },
-    AddHandler { event: Reg, handler: Reg },
-    RemoveHandler { event: Reg, handler: Reg },
-    IteratorCreate { dest: Reg, collection: Reg },
-    IteratorNext { value_dest: Reg, done_dest: Reg, iterator: Reg },
-    IteratorClose { iterator: Reg },
-    CatchException { dest: Reg },
+    LoadConst {
+        dest: Reg,
+        const_index: u32,
+    },
+    LoadSlot {
+        dest: Reg,
+        slot: SlotRef,
+    },
+    StoreSlot {
+        slot: SlotRef,
+        src: Reg,
+    },
+    RefMakeSlot {
+        dest: Reg,
+        slot: SlotRef,
+    },
+    RefMakeMember {
+        dest: Reg,
+        object: Reg,
+        name: Rc<str>,
+    },
+    RefMakeIndex {
+        dest: Reg,
+        object: Reg,
+        index: Reg,
+    },
+    RefGet {
+        dest: Reg,
+        reference: Reg,
+    },
+    RefSet {
+        reference: Reg,
+        value: Reg,
+    },
+    This {
+        dest: Reg,
+    },
+    ToBool {
+        dest: Reg,
+        value: Reg,
+    },
+    Unary {
+        dest: Reg,
+        op: UnaryOp,
+        operand: Reg,
+    },
+    Binary {
+        dest: Reg,
+        op: BinaryOp,
+        left: Reg,
+        right: Reg,
+    },
+    MethodRef {
+        dest: Reg,
+        symbol: SymbolId,
+        name: Rc<str>,
+    },
+    GlobalFunctionRef {
+        dest: Reg,
+        id: GlobalFunctionId,
+        name: Rc<str>,
+    },
+    GlobalProperty {
+        dest: Reg,
+        id: GlobalPropertyId,
+        name: Rc<str>,
+    },
+    ModuleRef {
+        dest: Reg,
+        module: ModuleId,
+        name: Rc<str>,
+    },
+    ImportedVar {
+        dest: Reg,
+        module: ModuleId,
+        export: ExportId,
+        name: Rc<str>,
+    },
+    ImportedMethodRef {
+        dest: Reg,
+        module: ModuleId,
+        export: ExportId,
+        name: Rc<str>,
+    },
+    MemberGet {
+        dest: Reg,
+        object: Reg,
+        name: Rc<str>,
+    },
+    MemberSet {
+        object: Reg,
+        name: Rc<str>,
+        value: Reg,
+    },
+    IndexGet {
+        dest: Reg,
+        object: Reg,
+        index: Reg,
+    },
+    IndexSet {
+        object: Reg,
+        index: Reg,
+        value: Reg,
+    },
+    Call {
+        dest: Option<Reg>,
+        target: BytecodeCallTarget,
+        args: Rc<[Reg]>,
+    },
+    New {
+        dest: Reg,
+        type_ref: BytecodeNewType,
+        args: Rc<[Reg]>,
+    },
+    Execute {
+        code: Reg,
+    },
+    AddHandler {
+        event: Reg,
+        handler: Reg,
+    },
+    RemoveHandler {
+        event: Reg,
+        handler: Reg,
+    },
+    IteratorCreate {
+        dest: Reg,
+        collection: Reg,
+    },
+    IteratorNext {
+        value_dest: Reg,
+        done_dest: Reg,
+        iterator: Reg,
+    },
+    IteratorClose {
+        iterator: Reg,
+    },
+    CatchException {
+        dest: Reg,
+    },
     EndTry,
-    Jump { target: Pc },
-    Branch { condition: Reg, then_pc: Pc, else_pc: Pc },
-    Return { value: Option<Reg> },
-    Raise { value: Option<Reg> },
+    Jump {
+        target: Pc,
+    },
+    Branch {
+        condition: Reg,
+        then_pc: Pc,
+        else_pc: Pc,
+    },
+    Return {
+        value: Option<Reg>,
+    },
+    Raise {
+        value: Option<Reg>,
+    },
     Unreachable,
 }
 
@@ -142,7 +274,10 @@ pub struct BytecodeValidationError {
 
 impl BytecodeValidationError {
     fn new(code: &'static str, message: impl Into<String>) -> Self {
-        Self { code, message: message.into() }
+        Self {
+            code,
+            message: message.into(),
+        }
     }
 }
 
@@ -177,16 +312,25 @@ fn encode_function(function: &AirFunction) -> BytecodeFunction {
     for block in &function.blocks {
         for op in &block.ops {
             let instr = encode_instr(&op.instr, &mut constants, &mut constant_ids);
-            ops.push(BytecodeOp { instr, span: op.span });
+            ops.push(BytecodeOp {
+                instr,
+                span: op.span,
+            });
             unwind_targets.push(op.unwind.map(block_pc));
         }
         let (instr, unwind, span) = match &block.terminator {
             AirTerminator::Jump(target) => (
-                BytecodeInstr::Jump { target: block_pc(*target) },
+                BytecodeInstr::Jump {
+                    target: block_pc(*target),
+                },
                 None,
                 block.span,
             ),
-            AirTerminator::Branch { condition, then_block, else_block } => (
+            AirTerminator::Branch {
+                condition,
+                then_block,
+                else_block,
+            } => (
                 BytecodeInstr::Branch {
                     condition: *condition,
                     then_pc: block_pc(*then_block),
@@ -195,12 +339,14 @@ fn encode_function(function: &AirFunction) -> BytecodeFunction {
                 None,
                 block.span,
             ),
-            AirTerminator::Return { value } => (
-                BytecodeInstr::Return { value: *value },
-                None,
-                block.span,
-            ),
-            AirTerminator::Raise { value, unwind, span } => (
+            AirTerminator::Return { value } => {
+                (BytecodeInstr::Return { value: *value }, None, block.span)
+            }
+            AirTerminator::Raise {
+                value,
+                unwind,
+                span,
+            } => (
                 BytecodeInstr::Raise { value: *value },
                 unwind.map(block_pc),
                 *span,
@@ -271,43 +417,174 @@ fn encode_instr(
             dest: *dest,
             const_index: intern_const(constants, constant_ids, value),
         },
-        AirInstr::SlotGet { dest, slot } => BytecodeInstr::LoadSlot { dest: *dest, slot: *slot },
-        AirInstr::SlotSet { slot, value } => BytecodeInstr::StoreSlot { slot: *slot, src: *value },
-        AirInstr::RefMakeSlot { dest, slot } => BytecodeInstr::RefMakeSlot { dest: *dest, slot: *slot },
-        AirInstr::RefMakeMember { dest, object, name } => BytecodeInstr::RefMakeMember { dest: *dest, object: *object, name: Rc::from(name.as_str()) },
-        AirInstr::RefMakeIndex { dest, object, index } => BytecodeInstr::RefMakeIndex { dest: *dest, object: *object, index: *index },
-        AirInstr::RefGet { dest, reference } => BytecodeInstr::RefGet { dest: *dest, reference: *reference },
-        AirInstr::RefSet { reference, value } => BytecodeInstr::RefSet { reference: *reference, value: *value },
+        AirInstr::SlotGet { dest, slot } => BytecodeInstr::LoadSlot {
+            dest: *dest,
+            slot: *slot,
+        },
+        AirInstr::SlotSet { slot, value } => BytecodeInstr::StoreSlot {
+            slot: *slot,
+            src: *value,
+        },
+        AirInstr::RefMakeSlot { dest, slot } => BytecodeInstr::RefMakeSlot {
+            dest: *dest,
+            slot: *slot,
+        },
+        AirInstr::RefMakeMember { dest, object, name } => BytecodeInstr::RefMakeMember {
+            dest: *dest,
+            object: *object,
+            name: Rc::from(name.as_str()),
+        },
+        AirInstr::RefMakeIndex {
+            dest,
+            object,
+            index,
+        } => BytecodeInstr::RefMakeIndex {
+            dest: *dest,
+            object: *object,
+            index: *index,
+        },
+        AirInstr::RefGet { dest, reference } => BytecodeInstr::RefGet {
+            dest: *dest,
+            reference: *reference,
+        },
+        AirInstr::RefSet { reference, value } => BytecodeInstr::RefSet {
+            reference: *reference,
+            value: *value,
+        },
         AirInstr::This { dest } => BytecodeInstr::This { dest: *dest },
-        AirInstr::ToBool { dest, value } => BytecodeInstr::ToBool { dest: *dest, value: *value },
-        AirInstr::Unary { dest, op, operand } => BytecodeInstr::Unary { dest: *dest, op: *op, operand: *operand },
-        AirInstr::Binary { dest, op, left, right } => BytecodeInstr::Binary { dest: *dest, op: *op, left: *left, right: *right },
-        AirInstr::MethodRef { dest, symbol, name } => BytecodeInstr::MethodRef { dest: *dest, symbol: *symbol, name: Rc::from(name.as_str()) },
-        AirInstr::GlobalFunctionRef { dest, id, name } => BytecodeInstr::GlobalFunctionRef { dest: *dest, id: *id, name: Rc::from(name.as_str()) },
-        AirInstr::GlobalProperty { dest, id, name } => BytecodeInstr::GlobalProperty { dest: *dest, id: *id, name: Rc::from(name.as_str()) },
-        AirInstr::ModuleRef { dest, module, name } => BytecodeInstr::ModuleRef { dest: *dest, module: *module, name: Rc::from(name.as_str()) },
-        AirInstr::ImportedVar { dest, module, export, name } => BytecodeInstr::ImportedVar { dest: *dest, module: *module, export: *export, name: Rc::from(name.as_str()) },
-        AirInstr::ImportedMethodRef { dest, module, export, name } => BytecodeInstr::ImportedMethodRef { dest: *dest, module: *module, export: *export, name: Rc::from(name.as_str()) },
-        AirInstr::MemberGet { dest, object, name } => BytecodeInstr::MemberGet { dest: *dest, object: *object, name: Rc::from(name.as_str()) },
-        AirInstr::MemberSet { object, name, value } => BytecodeInstr::MemberSet { object: *object, name: Rc::from(name.as_str()), value: *value },
-        AirInstr::IndexGet { dest, object, index } => BytecodeInstr::IndexGet { dest: *dest, object: *object, index: *index },
-        AirInstr::IndexSet { object, index, value } => BytecodeInstr::IndexSet { object: *object, index: *index, value: *value },
+        AirInstr::ToBool { dest, value } => BytecodeInstr::ToBool {
+            dest: *dest,
+            value: *value,
+        },
+        AirInstr::Unary { dest, op, operand } => BytecodeInstr::Unary {
+            dest: *dest,
+            op: *op,
+            operand: *operand,
+        },
+        AirInstr::Binary {
+            dest,
+            op,
+            left,
+            right,
+        } => BytecodeInstr::Binary {
+            dest: *dest,
+            op: *op,
+            left: *left,
+            right: *right,
+        },
+        AirInstr::MethodRef { dest, symbol, name } => BytecodeInstr::MethodRef {
+            dest: *dest,
+            symbol: *symbol,
+            name: Rc::from(name.as_str()),
+        },
+        AirInstr::GlobalFunctionRef { dest, id, name } => BytecodeInstr::GlobalFunctionRef {
+            dest: *dest,
+            id: *id,
+            name: Rc::from(name.as_str()),
+        },
+        AirInstr::GlobalProperty { dest, id, name } => BytecodeInstr::GlobalProperty {
+            dest: *dest,
+            id: *id,
+            name: Rc::from(name.as_str()),
+        },
+        AirInstr::ModuleRef { dest, module, name } => BytecodeInstr::ModuleRef {
+            dest: *dest,
+            module: *module,
+            name: Rc::from(name.as_str()),
+        },
+        AirInstr::ImportedVar {
+            dest,
+            module,
+            export,
+            name,
+        } => BytecodeInstr::ImportedVar {
+            dest: *dest,
+            module: *module,
+            export: *export,
+            name: Rc::from(name.as_str()),
+        },
+        AirInstr::ImportedMethodRef {
+            dest,
+            module,
+            export,
+            name,
+        } => BytecodeInstr::ImportedMethodRef {
+            dest: *dest,
+            module: *module,
+            export: *export,
+            name: Rc::from(name.as_str()),
+        },
+        AirInstr::MemberGet { dest, object, name } => BytecodeInstr::MemberGet {
+            dest: *dest,
+            object: *object,
+            name: Rc::from(name.as_str()),
+        },
+        AirInstr::MemberSet {
+            object,
+            name,
+            value,
+        } => BytecodeInstr::MemberSet {
+            object: *object,
+            name: Rc::from(name.as_str()),
+            value: *value,
+        },
+        AirInstr::IndexGet {
+            dest,
+            object,
+            index,
+        } => BytecodeInstr::IndexGet {
+            dest: *dest,
+            object: *object,
+            index: *index,
+        },
+        AirInstr::IndexSet {
+            object,
+            index,
+            value,
+        } => BytecodeInstr::IndexSet {
+            object: *object,
+            index: *index,
+            value: *value,
+        },
         AirInstr::Call { dest, target, args } => BytecodeInstr::Call {
             dest: *dest,
             target: encode_call_target(target),
             args: Rc::from(args.as_slice()),
         },
-        AirInstr::New { dest, type_ref, args } => BytecodeInstr::New {
+        AirInstr::New {
+            dest,
+            type_ref,
+            args,
+        } => BytecodeInstr::New {
             dest: *dest,
             type_ref: encode_new_type(type_ref),
             args: Rc::from(args.as_slice()),
         },
         AirInstr::Execute { code } => BytecodeInstr::Execute { code: *code },
-        AirInstr::AddHandler { event, handler } => BytecodeInstr::AddHandler { event: *event, handler: *handler },
-        AirInstr::RemoveHandler { event, handler } => BytecodeInstr::RemoveHandler { event: *event, handler: *handler },
-        AirInstr::IteratorCreate { dest, collection } => BytecodeInstr::IteratorCreate { dest: *dest, collection: *collection },
-        AirInstr::IteratorNext { value_dest, done_dest, iterator } => BytecodeInstr::IteratorNext { value_dest: *value_dest, done_dest: *done_dest, iterator: *iterator },
-        AirInstr::IteratorClose { iterator } => BytecodeInstr::IteratorClose { iterator: *iterator },
+        AirInstr::AddHandler { event, handler } => BytecodeInstr::AddHandler {
+            event: *event,
+            handler: *handler,
+        },
+        AirInstr::RemoveHandler { event, handler } => BytecodeInstr::RemoveHandler {
+            event: *event,
+            handler: *handler,
+        },
+        AirInstr::IteratorCreate { dest, collection } => BytecodeInstr::IteratorCreate {
+            dest: *dest,
+            collection: *collection,
+        },
+        AirInstr::IteratorNext {
+            value_dest,
+            done_dest,
+            iterator,
+        } => BytecodeInstr::IteratorNext {
+            value_dest: *value_dest,
+            done_dest: *done_dest,
+            iterator: *iterator,
+        },
+        AirInstr::IteratorClose { iterator } => BytecodeInstr::IteratorClose {
+            iterator: *iterator,
+        },
         AirInstr::CatchException { dest } => BytecodeInstr::CatchException { dest: *dest },
         AirInstr::EndTry => BytecodeInstr::EndTry,
     }
@@ -356,7 +633,10 @@ impl BytecodeModule {
             if function.id as usize != index {
                 errors.push(BytecodeValidationError::new(
                     "bytecode.bad_function_id",
-                    format!("Function {} has id {} at index {}", function.name, function.id, index),
+                    format!(
+                        "Function {} has id {} at index {}",
+                        function.name, function.id, index
+                    ),
                 ));
             }
             if function.entry_pc as usize >= function.ops.len() {
@@ -369,7 +649,10 @@ impl BytecodeModule {
                 if param.slot as usize >= function.slots.len() {
                     errors.push(BytecodeValidationError::new(
                         "bytecode.bad_slot",
-                        format!("Param {} references missing slot {} in {}", param.name, param.slot, function.name),
+                        format!(
+                            "Param {} references missing slot {} in {}",
+                            param.name, param.slot, function.name
+                        ),
                     ));
                 }
                 if let Some(thunk) = param.default_thunk {
@@ -402,7 +685,11 @@ impl BytecodeModule {
                 validate_instr(&op.instr, self, function, &mut errors);
             }
         }
-        if errors.is_empty() { Ok(()) } else { Err(errors) }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
     }
 }
 
@@ -433,7 +720,12 @@ fn check_pc(pc: Pc, function: &BytecodeFunction, errors: &mut Vec<BytecodeValida
     }
 }
 
-fn check_slot(slot: &SlotRef, module: &BytecodeModule, function: &BytecodeFunction, errors: &mut Vec<BytecodeValidationError>) {
+fn check_slot(
+    slot: &SlotRef,
+    module: &BytecodeModule,
+    function: &BytecodeFunction,
+    errors: &mut Vec<BytecodeValidationError>,
+) {
     let valid = match slot {
         SlotRef::Local(index) => (*index as usize) < function.slots.len(),
         SlotRef::Global(index) => (*index as usize) < module.globals.len(),
@@ -473,7 +765,11 @@ fn validate_instr(
             check_reg(*dest, function, errors);
             check_reg(*object, function, errors);
         }
-        BytecodeInstr::RefMakeIndex { dest, object, index } => {
+        BytecodeInstr::RefMakeIndex {
+            dest,
+            object,
+            index,
+        } => {
             check_reg(*dest, function, errors);
             check_reg(*object, function, errors);
             check_reg(*index, function, errors);
@@ -495,7 +791,9 @@ fn validate_instr(
             check_reg(*dest, function, errors);
             check_reg(*operand, function, errors);
         }
-        BytecodeInstr::Binary { dest, left, right, .. } => {
+        BytecodeInstr::Binary {
+            dest, left, right, ..
+        } => {
             check_reg(*dest, function, errors);
             check_reg(*left, function, errors);
             check_reg(*right, function, errors);
@@ -516,25 +814,47 @@ fn validate_instr(
             check_reg(*object, function, errors);
             check_reg(*value, function, errors);
         }
-        BytecodeInstr::IndexGet { dest, object, index } => {
+        BytecodeInstr::IndexGet {
+            dest,
+            object,
+            index,
+        } => {
             check_reg(*dest, function, errors);
             check_reg(*object, function, errors);
             check_reg(*index, function, errors);
         }
-        BytecodeInstr::IndexSet { object, index, value } => {
+        BytecodeInstr::IndexSet {
+            object,
+            index,
+            value,
+        } => {
             check_reg(*object, function, errors);
             check_reg(*index, function, errors);
             check_reg(*value, function, errors);
         }
         BytecodeInstr::Call { dest, target, args } => {
-            if let Some(dest) = dest { check_reg(*dest, function, errors); }
-            if let BytecodeCallTarget::Dynamic(callee) = target { check_reg(*callee, function, errors); }
-            for arg in args.iter() { check_reg(*arg, function, errors); }
+            if let Some(dest) = dest {
+                check_reg(*dest, function, errors);
+            }
+            if let BytecodeCallTarget::Dynamic(callee) = target {
+                check_reg(*callee, function, errors);
+            }
+            for arg in args.iter() {
+                check_reg(*arg, function, errors);
+            }
         }
-        BytecodeInstr::New { dest, type_ref, args } => {
+        BytecodeInstr::New {
+            dest,
+            type_ref,
+            args,
+        } => {
             check_reg(*dest, function, errors);
-            if let BytecodeNewType::Dynamic(value) = type_ref { check_reg(*value, function, errors); }
-            for arg in args.iter() { check_reg(*arg, function, errors); }
+            if let BytecodeNewType::Dynamic(value) = type_ref {
+                check_reg(*value, function, errors);
+            }
+            for arg in args.iter() {
+                check_reg(*arg, function, errors);
+            }
         }
         BytecodeInstr::AddHandler { event, handler }
         | BytecodeInstr::RemoveHandler { event, handler } => {
@@ -545,23 +865,35 @@ fn validate_instr(
             check_reg(*dest, function, errors);
             check_reg(*collection, function, errors);
         }
-        BytecodeInstr::IteratorNext { value_dest, done_dest, iterator } => {
+        BytecodeInstr::IteratorNext {
+            value_dest,
+            done_dest,
+            iterator,
+        } => {
             check_reg(*value_dest, function, errors);
             check_reg(*done_dest, function, errors);
             check_reg(*iterator, function, errors);
         }
         BytecodeInstr::IteratorClose { iterator } => check_reg(*iterator, function, errors),
         BytecodeInstr::Jump { target } => check_pc(*target, function, errors),
-        BytecodeInstr::Branch { condition, then_pc, else_pc } => {
+        BytecodeInstr::Branch {
+            condition,
+            then_pc,
+            else_pc,
+        } => {
             check_reg(*condition, function, errors);
             check_pc(*then_pc, function, errors);
             check_pc(*else_pc, function, errors);
         }
         BytecodeInstr::Return { value } => {
-            if let Some(value) = value { check_reg(*value, function, errors); }
+            if let Some(value) = value {
+                check_reg(*value, function, errors);
+            }
         }
         BytecodeInstr::Raise { value } => {
-            if let Some(value) = value { check_reg(*value, function, errors); }
+            if let Some(value) = value {
+                check_reg(*value, function, errors);
+            }
         }
         BytecodeInstr::EndTry => {}
         BytecodeInstr::Unreachable => {}

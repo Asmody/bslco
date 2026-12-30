@@ -249,6 +249,8 @@ impl VmProgram {
     }
 
     pub fn entry_function(&self, module: ModuleId) -> FuncId {
-        self.module(module).map(|module| module.entry_function).unwrap_or(0)
+        self.module(module)
+            .map(|module| module.entry_function)
+            .unwrap_or(0)
     }
 }

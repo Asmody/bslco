@@ -12,6 +12,27 @@ use crate::compile::{compile_file, CompileError};
 use crate::harness::{AssertRootHost, UnitTestHost, UnitTestState};
 use crate::session::{new_runtime, new_vm, VmSessionConfig};
 
+/// Stack for the thread the VM runs on. Debug builds use several KiB of Rust
+/// stack per BSL call frame, and the default call-depth limit (1024) must be
+/// reachable with a catchable BSL exception instead of a stack overflow.
+/// Reserved address space is cheap; pages are committed on demand.
+const VM_THREAD_STACK_SIZE: usize = 256 * 1024 * 1024;
+
+/// Runs VM work on a dedicated thread with a large stack. VM data (`Rc`
+/// graphs) is not `Send`, so the whole compile+run stays inside the closure;
+/// `R: Send` keeps the returned report/panic boundary explicit.
+fn run_on_vm_thread<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -> R {
+    let handle = std::thread::Builder::new()
+        .name("bslco-vm".to_string())
+        .stack_size(VM_THREAD_STACK_SIZE)
+        .spawn(work)
+        .expect("spawn bslco VM thread");
+    match handle.join() {
+        Ok(result) => result,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
 /// A single assertion failure or uncaught BSL exception.
 ///
 /// `test` is the test method name, or `"<setup>"` for failures raised while
@@ -77,6 +98,9 @@ pub enum ScriptOutcome {
 pub struct ScriptRun {
     pub output: String,
     pub outcome: ScriptOutcome,
+    /// True when the run streamed `Сообщить` output to stdout as it was
+    /// produced; the caller must not print `output` again in that case.
+    pub streamed: bool,
 }
 
 /// Executes the module body of a script file without a test host and captures
@@ -111,11 +135,26 @@ pub fn run_script_file_with_args(path: &Path, args: &[String]) -> Result<ScriptR
         })?;
     }
 
+    let script_args = args.to_vec();
+    run_on_vm_thread(move || run_script_vm_work(canonical_path, script_args))
+}
+
+/// Compile-and-run body of [`run_script_file_with_args`]; runs on the VM
+/// thread so deep BSL recursion is bounded by the call-depth exception, not
+/// by the host thread's stack.
+fn run_script_vm_work(canonical_path: PathBuf, args: Vec<String>) -> Result<ScriptRun, RunError> {
     let program = compile_file(&canonical_path).map_err(RunError::Compile)?;
-    let runtime = new_runtime(&VmSessionConfig {
-        command_line_args: args,
+    let gc_stress = env_gc_stress();
+    let mut runtime = new_runtime(&VmSessionConfig {
+        command_line_args: &args,
+        gc_stress,
         ..VmSessionConfig::default()
     });
+    // Streaming output: Сообщить reaches stdout as produced, so interactive
+    // scripts show progress and output survives a timeout or crash (audit
+    // item 2.6). The buffer still keeps a copy; the CLI skips it when
+    // `streamed` is set. Test runs stay buffered for their reports.
+    runtime.set_streaming_output(true);
     let mut vm = new_vm(program, runtime, Some(canonical_path.clone()));
 
     let result = vm.run_module_body();
@@ -130,7 +169,11 @@ pub fn run_script_file_with_args(path: &Path, args: &[String]) -> Result<ScriptR
             Err(error) => ScriptOutcome::Internal(error.to_string()),
         },
     };
-    Ok(ScriptRun { output, outcome })
+    Ok(ScriptRun {
+        output,
+        outcome,
+        streamed: true,
+    })
 }
 
 pub fn run_test_file(path: &Path) -> Result<TestReport, RunError> {
@@ -170,7 +213,11 @@ impl Drop for CurrentDirRestore {
     }
 }
 
-fn run_test_file_inner(path: &Path, gc_stress: bool, cwd: Option<&Path>) -> Result<TestReport, RunError> {
+fn run_test_file_inner(
+    path: &Path,
+    gc_stress: bool,
+    cwd: Option<&Path>,
+) -> Result<TestReport, RunError> {
     let _cwd_guard_lock = RUN_TEST_CWD_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -198,6 +245,30 @@ fn run_test_file_inner(path: &Path, gc_stress: bool, cwd: Option<&Path>) -> Resu
             )))
         })?;
     }
+    let report_path = path.to_path_buf();
+    let gc_stress = gc_stress || env_gc_stress();
+    run_on_vm_thread(move || run_test_vm_work(canonical_path, module_name, report_path, gc_stress))
+}
+
+/// `BSLCO_GC_STRESS=1` forces collection on every VM safepoint, also in
+/// `bslco run` / `bslco test`, as documented in the README (audit finding:
+/// the variable was only honored by the programmatic API).
+fn env_gc_stress() -> bool {
+    std::env::var("BSLCO_GC_STRESS")
+        .map(|value| value == "1")
+        .unwrap_or(false)
+}
+
+/// Compile-and-run body of [`run_test_file_inner`]; runs on the VM thread so
+/// deep BSL recursion is bounded by the call-depth exception, not by the host
+/// thread's stack.
+fn run_test_vm_work(
+    canonical_path: PathBuf,
+    module_name: String,
+    report_path: PathBuf,
+    gc_stress: bool,
+) -> Result<TestReport, RunError> {
+    let path = report_path;
     let program = compile_file(&canonical_path).map_err(RunError::Compile)?;
     let start_script_path = canonical_path
         .parent()
@@ -239,8 +310,8 @@ fn run_test_file_inner(path: &Path, gc_stress: bool, cwd: Option<&Path>) -> Resu
         }
     }
 
-    let names = extract_test_names(&vm.runtime().heap, names_value)
-        .map_err(RunError::InvalidTestList)?;
+    let names =
+        extract_test_names(&vm.runtime().heap, names_value).map_err(RunError::InvalidTestList)?;
 
     let total_tests = names.len();
     let mut failed_tests = 0usize;

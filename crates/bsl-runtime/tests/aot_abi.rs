@@ -1,11 +1,12 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use bsl_abi::{FrameDesc, Rt, Status, STATUS_BSL, STATUS_INTERNAL, STATUS_OK, Value, ValueTag};
+use bsl_abi::{FrameDesc, Rt, Status, Value, ValueTag, STATUS_BSL, STATUS_INTERNAL, STATUS_OK};
 use bsl_runtime::aot::*;
 use bsl_runtime::{
-    parse_date_literal, parse_number_literal, type_name, value_to_string, AotRuntime, CallableValue,
-    DateLiteral, Heap, HostObject, ModuleState, NumberLiteral, Runtime, RuntimeError,
+    parse_date_literal, parse_number_literal, type_name, value_to_string, AotRuntime,
+    CallableValue, DateLiteral, Heap, HostObject, ModuleState, NumberLiteral, Runtime,
+    RuntimeError,
 };
 
 fn new_rt(module_count: u32) -> *mut Rt {
@@ -109,13 +110,7 @@ fn new_object(rt: *mut Rt, type_name: &str, args: &[Value]) -> Value {
 
 fn bound_method(rt: *mut Rt, receiver: Value, name: &str) -> Value {
     let mut out = Value::undefined();
-    let status = bsl_member_get(
-        rt,
-        &receiver,
-        name.as_ptr(),
-        name.len() as u32,
-        &mut out,
-    );
+    let status = bsl_member_get(rt, &receiver, name.as_ptr(), name.len() as u32, &mut out);
     assert_eq!(status, STATUS_OK, "member {name}");
     out
 }
@@ -162,9 +157,7 @@ fn runtime_report_captures_output_and_exposes_buffer_api() {
     );
     assert_eq!(rt.output(), "тест\n");
     assert_eq!(
-        rt.call_builtin("Сообщить", &[text, status])
-            .unwrap()
-            .tag(),
+        rt.call_builtin("Сообщить", &[text, status]).unwrap().tag(),
         ValueTag::Undefined
     );
     assert_eq!(rt.output(), "тест\nтест\n");
@@ -195,7 +188,10 @@ fn aot_output_capture_and_flush_helpers() {
     let mut out = Value::undefined();
 
     let greeting = const_string(rt, "\"привет\"");
-    assert_eq!(call_builtin(rt, "Сообщить", &[greeting], &mut out), STATUS_OK);
+    assert_eq!(
+        call_builtin(rt, "Сообщить", &[greeting], &mut out),
+        STATUS_OK
+    );
     assert_eq!(out.tag(), ValueTag::Undefined);
     assert_eq!(bsl_rt_output_capture(rt), "привет\n");
 
@@ -424,7 +420,14 @@ extern "C-unwind" fn entry_internal(
 ) -> Status {
     let mut out = Value::undefined();
     let name = "Вычислить";
-    bsl_call_builtin(rt, name.as_ptr(), name.len() as u32, std::ptr::null(), 0, &mut out)
+    bsl_call_builtin(
+        rt,
+        name.as_ptr(),
+        name.len() as u32,
+        std::ptr::null(),
+        0,
+        &mut out,
+    )
 }
 
 #[test]
@@ -474,11 +477,7 @@ fn module_init_panic_is_caught_at_guarded_boundary() {
 #[test]
 fn local_slots_use_alias_ref_semantics_and_raw_ssa_values_stay_raw() {
     let rt = new_rt(1);
-    let mut slots = [
-        Value::int(5),
-        Value::undefined(),
-        Value::undefined(),
-    ];
+    let mut slots = [Value::int(5), Value::undefined(), Value::undefined()];
     let desc = FrameDesc {
         slot_count: slots.len() as u32,
         slots_offset: 0,
@@ -528,10 +527,7 @@ fn local_slots_use_alias_ref_semantics_and_raw_ssa_values_stay_raw() {
     );
     assert_eq!(out, Value::int(7));
     let nine = Value::int(9);
-    assert_eq!(
-        bsl_local_set(rt, slots.as_mut_ptr(), 0, &nine),
-        STATUS_OK
-    );
+    assert_eq!(bsl_local_set(rt, slots.as_mut_ptr(), 0, &nine), STATUS_OK);
     assert_eq!(slots[0], reference);
     let mut deref = Value::undefined();
     assert_eq!(bsl_ref_get(rt, &reference, &mut deref), STATUS_OK);
@@ -625,23 +621,14 @@ fn global_slots_use_alias_ref_and_bounds_errors_are_bsl() {
     assert_eq!(out, Value::int(10));
 
     let mut reference = Value::undefined();
-    assert_eq!(
-        bsl_ref_make_global(rt, 0, 0, &mut reference),
-        STATUS_OK
-    );
+    assert_eq!(bsl_ref_make_global(rt, 0, 0, &mut reference), STATUS_OK);
     assert_eq!(reference.tag(), ValueTag::Ref);
-    assert_eq!(
-        bsl_ref_make_global(rt, 0, 0, &mut out),
-        STATUS_OK
-    );
+    assert_eq!(bsl_ref_make_global(rt, 0, 0, &mut out), STATUS_OK);
     assert_eq!(out, reference);
 
     assert_eq!(bsl_global_get(rt, 0, 0, &mut out), STATUS_OK);
     assert_eq!(out, Value::int(10));
-    assert_eq!(
-        bsl_global_set(rt, 0, 0, &Value::int(20)),
-        STATUS_OK
-    );
+    assert_eq!(bsl_global_set(rt, 0, 0, &Value::int(20)), STATUS_OK);
     let mut deref = Value::undefined();
     assert_eq!(bsl_ref_get(rt, &reference, &mut deref), STATUS_OK);
     assert_eq!(deref, Value::int(20));
@@ -723,10 +710,7 @@ fn gc_stress_safepoint_roots_frames_globals_named_hosts_exceptions() {
     let global_string = aot(rt).runtime.alloc_string("глобальная");
     let global_ref_string = aot(rt).runtime.alloc_string("глобальная-ссылка");
     let global_ref_id = aot(rt).runtime.make_ref_cell(global_ref_string);
-    assert_eq!(
-        bsl_global_set(rt, 0, 0, &global_string),
-        STATUS_OK
-    );
+    assert_eq!(bsl_global_set(rt, 0, 0, &global_string), STATUS_OK);
     let global_ref = Value::ref_value(global_ref_id);
     assert_eq!(bsl_global_set(rt, 0, 1, &global_ref), STATUS_OK);
 
@@ -741,10 +725,7 @@ fn gc_stress_safepoint_roots_frames_globals_named_hosts_exceptions() {
         .add_host(Box::new(RootHost { root: host_root }));
 
     let exception_string = aot(rt).runtime.alloc_string("текущее-исключение");
-    assert_eq!(
-        bsl_raise_value(rt, &exception_string),
-        STATUS_BSL
-    );
+    assert_eq!(bsl_raise_value(rt, &exception_string), STATUS_BSL);
     bsl_safepoint(rt);
     assert!(aot(rt).collections >= 1);
     assert!(aot(rt).runtime.heap.collections() >= 1);
@@ -765,7 +746,10 @@ fn gc_stress_safepoint_roots_frames_globals_named_hosts_exceptions() {
     let mut global_ref_out = Value::undefined();
     assert_eq!(bsl_global_get(rt, 0, 1, &mut global_ref_out), STATUS_OK);
     assert_eq!(text(rt, global_ref_out), "глобальная-ссылка");
-    let named_out = aot(rt).runtime.global_property("тестовая_глобальная").unwrap();
+    let named_out = aot(rt)
+        .runtime
+        .global_property("тестовая_глобальная")
+        .unwrap();
     assert_eq!(text(rt, named_out), "именованная");
     let host_out = aot(rt).runtime.host_roots();
     assert_eq!(host_out.len(), 1);
@@ -823,7 +807,11 @@ fn gc_stress_safepoint_roots_frames_globals_named_hosts_exceptions() {
     // Popping the main frame and safepointing collects its unique values.
     bsl_frame_pop(rt);
     bsl_safepoint(rt);
-    assert!(aot(rt).runtime.heap.get(local_string.heap_obj().unwrap()).is_err());
+    assert!(aot(rt)
+        .runtime
+        .heap
+        .get(local_string.heap_obj().unwrap())
+        .is_err());
 
     free_rt(rt);
 }
@@ -914,7 +902,10 @@ fn exceptions_raise_catch_end_try_rethrow_and_descriptions() {
     assert_eq!(bsl_catch_exception(rt, &mut caught), STATUS_OK);
     assert_eq!(bsl_raise_current(rt), STATUS_BSL);
     assert_eq!(describe(rt), "переброс");
-    assert_eq!(aot(rt).current_exception.map(|v| text(rt, v)), Some("переброс".to_string()));
+    assert_eq!(
+        aot(rt).current_exception.map(|v| text(rt, v)),
+        Some("переброс".to_string())
+    );
 
     bsl_end_try(rt);
     assert_eq!(describe(rt), "переброс");
@@ -939,7 +930,11 @@ fn exceptions_raise_catch_end_try_rethrow_and_descriptions() {
     assert_eq!(caught, Value::int(123));
     assert_eq!(error_builtin(rt, "ОписаниеОшибки", &[]), "123");
     assert_eq!(
-        error_builtin(rt, "ПодробноеПредставлениеОшибки", &[builtin_value(rt, "ИнформацияОбОшибке", &[])]),
+        error_builtin(
+            rt,
+            "ПодробноеПредставлениеОшибки",
+            &[builtin_value(rt, "ИнформацияОбОшибке", &[])]
+        ),
         "123"
     );
     bsl_end_try(rt);
@@ -964,12 +959,7 @@ fn exceptions_raise_catch_end_try_rethrow_and_descriptions() {
     // Unknown member on global property maps to the VM's message.
     let mut out = Value::undefined();
     assert_eq!(
-        bsl_global_property(
-            rt,
-            "Нет".as_ptr(),
-            "Нет".len() as u32,
-            &mut out
-        ),
+        bsl_global_property(rt, "Нет".as_ptr(), "Нет".len() as u32, &mut out),
         STATUS_BSL
     );
     assert_eq!(describe(rt), "Свойство не найдено");
@@ -1032,11 +1022,13 @@ fn shared_date_and_number_literal_parity_rules() {
         DateLiteral::Date(1_704_110_430)
     );
     assert_eq!(
-        parse_date_literal("'2024 год 01 месяц 01 число 12 часов 00 минут 30 секунд'")
-            .unwrap(),
+        parse_date_literal("'2024 год 01 месяц 01 число 12 часов 00 минут 30 секунд'").unwrap(),
         DateLiteral::Date(1_704_110_430)
     );
-    assert_eq!(parse_date_literal("'00000000'").unwrap(), DateLiteral::Empty);
+    assert_eq!(
+        parse_date_literal("'00000000'").unwrap(),
+        DateLiteral::Empty
+    );
     assert_eq!(
         parse_date_literal("'00000000000000'").unwrap(),
         DateLiteral::Empty
@@ -1047,7 +1039,10 @@ fn shared_date_and_number_literal_parity_rules() {
     assert!(parse_date_literal("'00000101'").is_err());
 
     assert_eq!(parse_number_literal("42").unwrap(), NumberLiteral::Int(42));
-    assert_eq!(parse_number_literal("  -7 ").unwrap(), NumberLiteral::Int(-7));
+    assert_eq!(
+        parse_number_literal("  -7 ").unwrap(),
+        NumberLiteral::Int(-7)
+    );
     match parse_number_literal("1.5").unwrap() {
         NumberLiteral::Decimal(decimal) => assert_eq!(decimal.to_string(), "1.5"),
         other => panic!("expected Decimal, got {other:?}"),
@@ -1068,7 +1063,11 @@ fn shared_date_and_number_literal_parity_rules() {
     }
     assert!(parse_number_literal("1e100000").is_err());
     assert!(parse_number_literal("").is_err());
-    assert!(parse_number_literal("17.").is_err());
+    // BSL accepts a trailing decimal point (OneScript oracle: `17.` prints 17).
+    match parse_number_literal("17.").unwrap() {
+        NumberLiteral::Int(17) => {}
+        other => panic!("expected Int(17), got {other:?}"),
+    }
 }
 
 #[test]
@@ -1088,7 +1087,12 @@ fn aot_constants_match_vm_shared_rules() {
     );
     assert_eq!(text(rt, out), "a\"b");
     assert_eq!(
-        bsl_const_string(rt, "\"Первая\"\n\"Вторая\"".as_ptr(), "\"Первая\"\n\"Вторая\"".len() as u32, &mut out),
+        bsl_const_string(
+            rt,
+            "\"Первая\"\n\"Вторая\"".as_ptr(),
+            "\"Первая\"\n\"Вторая\"".len() as u32,
+            &mut out
+        ),
         STATUS_OK
     );
     assert_eq!(text(rt, out), "Первая\nВторая");
@@ -1100,26 +1104,17 @@ fn aot_constants_match_vm_shared_rules() {
     bsl_end_try(rt);
 
     // Number literals.
-    assert_eq!(
-        bsl_const_number(rt, "42".as_ptr(), 2, &mut out),
-        STATUS_OK
-    );
+    assert_eq!(bsl_const_number(rt, "42".as_ptr(), 2, &mut out), STATUS_OK);
     assert_eq!(out, Value::int(42));
     assert_eq!(
         bsl_const_number(rt, "  -7 ".as_ptr(), 5, &mut out),
         STATUS_OK
     );
     assert_eq!(out, Value::int(-7));
-    assert_eq!(
-        bsl_const_number(rt, "1.5".as_ptr(), 3, &mut out),
-        STATUS_OK
-    );
+    assert_eq!(bsl_const_number(rt, "1.5".as_ptr(), 3, &mut out), STATUS_OK);
     assert_eq!(out.tag(), ValueTag::Decimal);
     assert_eq!(text(rt, out), "1.5");
-    assert_eq!(
-        bsl_const_number(rt, "1e3".as_ptr(), 3, &mut out),
-        STATUS_OK
-    );
+    assert_eq!(bsl_const_number(rt, "1e3".as_ptr(), 3, &mut out), STATUS_OK);
     assert_eq!(out.tag(), ValueTag::Decimal);
     assert_eq!(text(rt, out), "1000");
     assert_eq!(
@@ -1140,10 +1135,8 @@ fn aot_constants_match_vm_shared_rules() {
     );
     assert!(describe(rt).contains("Недопустимый операнд"));
     bsl_end_try(rt);
-    assert_eq!(
-        bsl_const_number(rt, "17.".as_ptr(), 3, &mut out),
-        STATUS_BSL
-    );
+    assert_eq!(bsl_const_number(rt, "17.".as_ptr(), 3, &mut out), STATUS_OK);
+    assert_eq!(out, Value::int(17));
     bsl_end_try(rt);
     assert_eq!(
         bsl_const_number(rt, std::ptr::null(), 0, &mut out),
@@ -1327,13 +1320,7 @@ fn new_member_index_and_iterator_helpers() {
         STATUS_OK
     );
     assert_eq!(
-        bsl_member_get(
-            rt,
-            &structure,
-            name.as_ptr(),
-            name.len() as u32,
-            &mut out
-        ),
+        bsl_member_get(rt, &structure, name.as_ptr(), name.len() as u32, &mut out),
         STATUS_OK
     );
     assert_eq!(out, Value::int(8));
@@ -1345,7 +1332,14 @@ fn new_member_index_and_iterator_helpers() {
 
     // Unknown type is a BSL error (RuntimeError::UnknownType -> STATUS_BSL).
     assert_eq!(
-        bsl_new(rt, "Нет".as_ptr(), "Нет".len() as u32, std::ptr::null(), 0, &mut out),
+        bsl_new(
+            rt,
+            "Нет".as_ptr(),
+            "Нет".len() as u32,
+            std::ptr::null(),
+            0,
+            &mut out
+        ),
         STATUS_BSL
     );
     assert!(describe(rt).contains("Неизвестный тип"));
@@ -1353,10 +1347,7 @@ fn new_member_index_and_iterator_helpers() {
 
     // Iterators.
     let mut iterator = Value::undefined();
-    assert_eq!(
-        bsl_iterator_create(rt, &array, &mut iterator),
-        STATUS_OK
-    );
+    assert_eq!(bsl_iterator_create(rt, &array, &mut iterator), STATUS_OK);
     let mut value = Value::undefined();
     let mut done = Value::undefined();
     assert_eq!(
@@ -1419,7 +1410,13 @@ fn global_property_and_builtin_helpers() {
     assert_eq!(out.tag(), ValueTag::Obj);
     let mut member = Value::undefined();
     assert_eq!(
-        bsl_member_get(rt, &out, "СНачала".as_ptr(), "СНачала".len() as u32, &mut member),
+        bsl_member_get(
+            rt,
+            &out,
+            "СНачала".as_ptr(),
+            "СНачала".len() as u32,
+            &mut member
+        ),
         STATUS_OK
     );
     assert_eq!(member, Value::int(0));
@@ -1432,10 +1429,7 @@ fn global_property_and_builtin_helpers() {
     bsl_end_try(rt);
 
     let value = const_string(rt, "\"абв\"");
-    assert_eq!(
-        call_builtin(rt, "СтрДлина", &[value], &mut out),
-        STATUS_OK
-    );
+    assert_eq!(call_builtin(rt, "СтрДлина", &[value], &mut out), STATUS_OK);
     assert_eq!(out, Value::int(3));
     assert_eq!(
         call_builtin(rt, "НеизвестнаяФункция", &[], &mut out),
@@ -1465,7 +1459,13 @@ fn global_property_and_builtin_helpers() {
     ] {
         let mut value = Value::undefined();
         assert_eq!(
-            bsl_member_get(rt, &script, member.as_ptr(), member.len() as u32, &mut value),
+            bsl_member_get(
+                rt,
+                &script,
+                member.as_ptr(),
+                member.len() as u32,
+                &mut value
+            ),
             STATUS_OK,
             "{member}"
         );
@@ -1525,7 +1525,11 @@ fn current_script_builtin_enforces_zero_arity() {
         Some(expected)
     );
     assert_eq!(aot(rt).internal_error, None);
-    assert_eq!(out, Value::int(7), "arity error must not return a structure");
+    assert_eq!(
+        out,
+        Value::int(7),
+        "arity error must not return a structure"
+    );
     let mut caught = Value::undefined();
     assert_eq!(bsl_catch_exception(rt, &mut caught), STATUS_OK);
     assert_eq!(text(rt, caught), expected);
@@ -1544,7 +1548,11 @@ fn start_script_builtin_reports_entry_path_and_enforces_zero_arity() {
     );
     for name in ["СтартовыйСценарий", "EntryScript"] {
         let mut script = Value::undefined();
-        assert_eq!(call_builtin(rt, name, &[], &mut script), STATUS_OK, "{name}");
+        assert_eq!(
+            call_builtin(rt, name, &[], &mut script),
+            STATUS_OK,
+            "{name}"
+        );
         assert_eq!(script.tag(), ValueTag::Obj, "{name}");
         for (member, expected) in [
             ("Источник", "каталог/старт.os"),
@@ -1613,29 +1621,19 @@ fn call_dynamic_handles_bound_methods_builtins_and_unsupported_callables() {
     bsl_end_try(rt);
 
     // CallableValue::Builtin dispatches through the builtin helper rules.
-    let builtin = aot(rt)
-        .runtime
-        .alloc_callable(CallableValue::Builtin {
-            id: 0,
-            name: "СтрДлина".to_string(),
-        });
+    let builtin = aot(rt).runtime.alloc_callable(CallableValue::Builtin {
+        id: 0,
+        name: "СтрДлина".to_string(),
+    });
     let arg = const_string(rt, "\"абвг\"");
-    assert_eq!(
-        call_dynamic(rt, &builtin, &[arg], &mut out),
-        STATUS_OK
-    );
+    assert_eq!(call_dynamic(rt, &builtin, &[arg], &mut out), STATUS_OK);
     assert_eq!(out, Value::int(4));
 
-    let vm_only = aot(rt)
-        .runtime
-        .alloc_callable(CallableValue::Builtin {
-            id: 1,
-            name: "Вычислить".to_string(),
-        });
-    assert_eq!(
-        call_dynamic(rt, &vm_only, &[], &mut out),
-        STATUS_INTERNAL
-    );
+    let vm_only = aot(rt).runtime.alloc_callable(CallableValue::Builtin {
+        id: 1,
+        name: "Вычислить".to_string(),
+    });
+    assert_eq!(call_dynamic(rt, &vm_only, &[], &mut out), STATUS_INTERNAL);
     assert!(aot(rt)
         .internal_error
         .as_deref()
@@ -1644,10 +1642,7 @@ fn call_dynamic_handles_bound_methods_builtins_and_unsupported_callables() {
 
     // ScriptInstance and module/export callables are unsupported in M4a.
     let instance = aot(rt).runtime.alloc_script_instance(0, "Сценарий", None);
-    assert_eq!(
-        call_dynamic(rt, &instance, &[], &mut out),
-        STATUS_INTERNAL
-    );
+    assert_eq!(call_dynamic(rt, &instance, &[], &mut out), STATUS_INTERNAL);
     assert!(aot(rt).internal_error.is_some());
     aot(rt).internal_error = None;
     let instance_method = aot(rt).runtime.make_bound_method(instance, "Метод");
@@ -1682,12 +1677,10 @@ fn call_dynamic_handles_bound_methods_builtins_and_unsupported_callables() {
     bsl_end_try(rt);
 
     // Builtin special cases through dynamic callable.
-    let description_builtin = aot(rt)
-        .runtime
-        .alloc_callable(CallableValue::Builtin {
-            id: 2,
-            name: "ОписаниеОшибки".to_string(),
-        });
+    let description_builtin = aot(rt).runtime.alloc_callable(CallableValue::Builtin {
+        id: 2,
+        name: "ОписаниеОшибки".to_string(),
+    });
     assert_eq!(
         bsl_raise_message(rt, "динамическая".as_ptr(), "динамическая".len() as u32),
         STATUS_BSL
@@ -1718,10 +1711,7 @@ fn zero_slot_frames_work_for_exception_scopes_and_pop_safety() {
     bsl_frame_push(rt, std::ptr::null_mut(), &desc);
     assert_eq!(aot(rt).frames.len(), 1);
     let mut caught = Value::undefined();
-    assert_eq!(
-        bsl_raise_message(rt, "zero".as_ptr(), 4),
-        STATUS_BSL
-    );
+    assert_eq!(bsl_raise_message(rt, "zero".as_ptr(), 4), STATUS_BSL);
     assert_eq!(bsl_catch_exception(rt, &mut caught), STATUS_OK);
     assert_eq!(text(rt, caught), "zero");
     bsl_end_try(rt);
@@ -1778,7 +1768,14 @@ fn null_required_pointers_map_to_internal_and_void_helpers_noop() {
         STATUS_INTERNAL
     );
     assert_eq!(
-        bsl_new(std::ptr::null_mut(), b"X".as_ptr(), 1, std::ptr::null(), 0, &mut out),
+        bsl_new(
+            std::ptr::null_mut(),
+            b"X".as_ptr(),
+            1,
+            std::ptr::null(),
+            0,
+            &mut out
+        ),
         STATUS_INTERNAL
     );
     assert_eq!(
@@ -1858,14 +1855,24 @@ fn null_required_pointers_map_to_internal_and_void_helpers_noop() {
         STATUS_INTERNAL
     );
     assert_eq!(
-        bsl_call_builtin(std::ptr::null_mut(), b"x".as_ptr(), 1, std::ptr::null(), 0, &mut out),
+        bsl_call_builtin(
+            std::ptr::null_mut(),
+            b"x".as_ptr(),
+            1,
+            std::ptr::null(),
+            0,
+            &mut out
+        ),
         STATUS_INTERNAL
     );
     assert_eq!(
         bsl_call_dynamic(std::ptr::null_mut(), &value, std::ptr::null(), 0, &mut out),
         STATUS_INTERNAL
     );
-    assert_eq!(bsl_raise_value(std::ptr::null_mut(), &value), STATUS_INTERNAL);
+    assert_eq!(
+        bsl_raise_value(std::ptr::null_mut(), &value),
+        STATUS_INTERNAL
+    );
     assert_eq!(
         bsl_raise_message(std::ptr::null_mut(), b"x".as_ptr(), 1),
         STATUS_INTERNAL
@@ -1877,7 +1884,14 @@ fn null_required_pointers_map_to_internal_and_void_helpers_noop() {
     );
 
     // Void helpers with null rt are no-ops.
-    bsl_frame_push(std::ptr::null_mut(), std::ptr::null_mut(), &FrameDesc { slot_count: 0, slots_offset: 0 });
+    bsl_frame_push(
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        &FrameDesc {
+            slot_count: 0,
+            slots_offset: 0,
+        },
+    );
     bsl_frame_pop(std::ptr::null_mut());
     bsl_safepoint(std::ptr::null_mut());
     bsl_end_try(std::ptr::null_mut());
@@ -1914,15 +1928,28 @@ fn null_required_pointers_map_to_internal_and_void_helpers_noop() {
         bsl_binary(rt, 0, std::ptr::null(), &value, &mut out),
         STATUS_INTERNAL
     );
-    assert_eq!(bsl_to_bool(rt, &value, std::ptr::null_mut()), STATUS_INTERNAL);
-    assert_eq!(bsl_condition(rt, std::ptr::null(), &mut flag), STATUS_INTERNAL);
+    assert_eq!(
+        bsl_to_bool(rt, &value, std::ptr::null_mut()),
+        STATUS_INTERNAL
+    );
+    assert_eq!(
+        bsl_condition(rt, std::ptr::null(), &mut flag),
+        STATUS_INTERNAL
+    );
     assert_eq!(
         bsl_new(rt, b"X".as_ptr(), 1, &value, 1, std::ptr::null_mut()),
         STATUS_INTERNAL
     );
     // args_ptr null with argc > 0 is rejected.
     assert_eq!(
-        bsl_new(rt, "Массив".as_ptr(), "Массив".len() as u32, std::ptr::null(), 1, &mut out),
+        bsl_new(
+            rt,
+            "Массив".as_ptr(),
+            "Массив".len() as u32,
+            std::ptr::null(),
+            1,
+            &mut out
+        ),
         STATUS_INTERNAL
     );
     assert_eq!(
@@ -1942,7 +1969,10 @@ fn null_required_pointers_map_to_internal_and_void_helpers_noop() {
         bsl_local_set(rt, slot_ptr(&mut slot), 0, std::ptr::null()),
         STATUS_INTERNAL
     );
-    assert_eq!(bsl_local_get(rt, slot_ptr(&mut slot), 0, std::ptr::null_mut()), STATUS_INTERNAL);
+    assert_eq!(
+        bsl_local_get(rt, slot_ptr(&mut slot), 0, std::ptr::null_mut()),
+        STATUS_INTERNAL
+    );
     assert_eq!(
         bsl_iterator_next(rt, &Value::int(1), &mut out, std::ptr::null_mut()),
         STATUS_INTERNAL
@@ -2009,10 +2039,7 @@ fn exit_description_prefers_internal_error_over_current_exception() {
     let eval_name = "Вычислить";
     assert_eq!(call_builtin(rt, eval_name, &[], &mut out), STATUS_INTERNAL);
     let internal = aot(rt).internal_error.clone().expect("internal error text");
-    assert!(
-        internal.contains("Вычислить"),
-        "internal error: {internal}"
-    );
+    assert!(internal.contains("Вычислить"), "internal error: {internal}");
 
     let caught = const_string(rt, "\"внутренняя-ловушка\"");
     assert_eq!(bsl_raise_value(rt, &caught), STATUS_BSL);
@@ -2044,10 +2071,7 @@ fn aot_output_method_syncs_direct_runtime_mutations() {
     let mut out = Value::undefined();
 
     let first = const_string(rt, "\"первая\"");
-    assert_eq!(
-        call_builtin(rt, "Сообщить", &[first], &mut out),
-        STATUS_OK
-    );
+    assert_eq!(call_builtin(rt, "Сообщить", &[first], &mut out), STATUS_OK);
 
     // A test or host driving Runtime directly bypasses the AOT helper mirror.
     let second = aot(rt).runtime.alloc_string("вторая");
@@ -2101,7 +2125,14 @@ fn bsl_new_rejects_reflector_without_allocating_object() {
     for name in ["Рефлектор", "рефлектор", "Reflector", "REFLECTOR"] {
         aot(rt).internal_error = None;
         assert_eq!(
-            bsl_new(rt, name.as_ptr(), name.len() as u32, std::ptr::null(), 0, &mut out),
+            bsl_new(
+                rt,
+                name.as_ptr(),
+                name.len() as u32,
+                std::ptr::null(),
+                0,
+                &mut out
+            ),
             STATUS_INTERNAL,
             "{name}"
         );
@@ -2124,10 +2155,7 @@ fn stale_exception_handle_description_falls_back_to_empty_string() {
         generation: 0,
     });
     assert_eq!(bsl_raise_value(rt, &stale), STATUS_BSL);
-    assert_eq!(
-        aot(rt).current_exception_description().as_deref(),
-        Some("")
-    );
+    assert_eq!(aot(rt).current_exception_description().as_deref(), Some(""));
     assert_eq!(aot(rt).exit_description().as_deref(), Some(""));
     free_rt(rt);
 }
@@ -2140,10 +2168,7 @@ fn aot_date_ticks_json_writer_and_m3c_helpers() {
 
     let date = const_date(rt, "'20240101120030'");
     let base_seconds = 1_704_110_430i64;
-    assert_eq!(
-        date.as_date_ticks(),
-        Some(base_seconds * ticks_per_second)
-    );
+    assert_eq!(date.as_date_ticks(), Some(base_seconds * ticks_per_second));
     let delta = const_number(rt, "0.00005");
     let add = bsl_abi::AotBinaryOp::Add as u32;
     let sub = bsl_abi::AotBinaryOp::Sub as u32;
@@ -2169,10 +2194,7 @@ fn aot_date_ticks_json_writer_and_m3c_helpers() {
         STATUS_OK
     );
     assert_eq!(out, Value::int(1));
-    assert_eq!(
-        call_builtin(rt, "XMLСтрока", &[date], &mut out),
-        STATUS_OK
-    );
+    assert_eq!(call_builtin(rt, "XMLСтрока", &[date], &mut out), STATUS_OK);
     assert_eq!(text(rt, out), "2024-01-01T12:00:30");
 
     let writer = new_object(rt, "ЗаписьJSON", &[]);
@@ -2349,7 +2371,10 @@ fn located_raise_creates_error_info_rich_descriptions_and_cause_semantics() {
         ),
         STATUS_BSL
     );
-    assert_eq!(text(rt, builtin_value(rt, "ИнформацияОбОшибке", &[])), "новая ошибка");
+    assert_eq!(
+        text(rt, builtin_value(rt, "ИнформацияОбОшибке", &[])),
+        "новая ошибка"
+    );
     let mut constructed_cause = Value::undefined();
     assert_eq!(
         bsl_member_get(
@@ -2402,4 +2427,27 @@ fn aot_const_caches_validate_reused_buffer_contents() {
     assert_eq!(out.as_int(), Some(200));
 
     free_rt(rt);
+}
+
+#[test]
+fn local_slot_access_rejects_foreign_slots_pointers() {
+    // The bounds check must not be skipped when the slots pointer does not
+    // match any active frame: a foreign pointer gets STATUS_INTERNAL instead
+    // of an unchecked indexed dereference.
+    let rt = new_rt(0);
+    let mut out = Value::undefined();
+    let mut foreign = [Value::undefined(); 4];
+    let value = Value::int(1);
+    assert_eq!(
+        bsl_local_get(rt, foreign.as_mut_ptr(), 0, &mut out),
+        STATUS_INTERNAL
+    );
+    assert_eq!(
+        bsl_local_set(rt, foreign.as_mut_ptr(), 0, &value),
+        STATUS_INTERNAL
+    );
+    assert_eq!(
+        bsl_ref_make_local(rt, foreign.as_mut_ptr(), 0, &mut out),
+        STATUS_INTERNAL
+    );
 }

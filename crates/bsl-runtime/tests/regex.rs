@@ -28,22 +28,13 @@ fn engine_matches_digits_and_captures_with_absolute_utf16_offsets() {
     assert_eq!(matched.groups.len(), 3);
     assert_eq!(matched.groups[0].name, "0");
     assert_eq!(text(&matched.groups[0].units), "456");
-    assert_eq!(
-        (matched.groups[0].start, matched.groups[0].length),
-        (1, 3)
-    );
+    assert_eq!((matched.groups[0].start, matched.groups[0].length), (1, 3));
     assert_eq!(matched.groups[1].name, "1");
     assert_eq!(text(&matched.groups[1].units), "4");
-    assert_eq!(
-        (matched.groups[1].start, matched.groups[1].length),
-        (1, 1)
-    );
+    assert_eq!((matched.groups[1].start, matched.groups[1].length), (1, 1));
     assert_eq!(matched.groups[2].name, "2");
     assert_eq!(text(&matched.groups[2].units), "56");
-    assert_eq!(
-        (matched.groups[2].start, matched.groups[2].length),
-        (2, 2)
-    );
+    assert_eq!((matched.groups[2].start, matched.groups[2].length), (2, 2));
 
     // UTF-16 offsets count surrogate pairs as two code units.
     let regex = Regex::compile("(\\d)").unwrap();
@@ -85,8 +76,7 @@ fn engine_numbers_unnamed_groups_before_named_groups_in_appearance_order() {
     ];
     for (matched, expectation) in matches.iter().zip(expected.iter()) {
         assert_eq!(matched.groups.len(), expectation.len());
-        for (group, &(value, name, start, length)) in
-            matched.groups.iter().zip(expectation.iter())
+        for (group, &(value, name, start, length)) in matched.groups.iter().zip(expectation.iter())
         {
             assert_eq!(text(&group.units), value);
             assert_eq!(group.name, name);
@@ -201,10 +191,7 @@ fn engine_find_all_handles_zero_length_matches_and_split_replace() {
 
     let regex = Regex::compile("\\d*").unwrap();
     let matches = regex.find_all(&units("12a3"), flags).unwrap();
-    let values: Vec<String> = matches
-        .iter()
-        .map(|matched| text(&matched.units))
-        .collect();
+    let values: Vec<String> = matches.iter().map(|matched| text(&matched.units)).collect();
     assert_eq!(values, vec!["12", "", "3", ""]);
 
     let regex = Regex::compile("\\s").unwrap();
@@ -255,7 +242,17 @@ fn engine_find_all_handles_zero_length_matches_and_split_replace() {
 #[test]
 fn engine_rejects_malformed_patterns_without_panicking() {
     for pattern in [
-        "(", ")", "[", "[a-", "*a", "a**", "(?<name>a", "(?<1bad>a)", "(?=a)", "\\", "a{3,2}",
+        "(",
+        ")",
+        "[",
+        "[a-",
+        "*a",
+        "a**",
+        "(?<name>a",
+        "(?<1bad>a)",
+        "(?=a)",
+        "\\",
+        "a{3,2}",
         "[z-a]",
     ] {
         match Regex::compile(pattern) {
@@ -417,17 +414,11 @@ fn pattern_methods_construct_regex_result_objects() {
         type_name(&rt.heap, groups),
         "КоллекцияГруппРегулярногоВыражения"
     );
-    assert_eq!(
-        as_text(&rt, groups),
-        "КоллекцияГруппРегулярногоВыражения"
-    );
+    assert_eq!(as_text(&rt, groups), "КоллекцияГруппРегулярногоВыражения");
     assert_eq!(call_int(&mut rt, groups, "Количество", &[]), 3);
 
     let group_one = indexed(&mut rt, groups, 1);
-    assert_eq!(
-        type_name(&rt.heap, group_one),
-        "ГруппаРегулярногоВыражения"
-    );
+    assert_eq!(type_name(&rt.heap, group_one), "ГруппаРегулярногоВыражения");
     assert_eq!(as_text(&rt, group_one), "ГруппаРегулярногоВыражения");
     assert_eq!(member_text(&mut rt, group_one, "Значение"), "4");
     assert_eq!(member_int(&mut rt, group_one, "Длина"), 1);
@@ -477,7 +468,9 @@ fn pattern_methods_construct_regex_result_objects() {
     }
 
     // Read-only collections and properties reject mutation.
-    assert!(rt.index_set(collection, Value::int(0), Value::int(1)).is_err());
+    assert!(rt
+        .index_set(collection, Value::int(0), Value::int(1))
+        .is_err());
     assert!(rt.index_set(groups, Value::int(0), Value::int(1)).is_err());
     assert!(rt.member_set(matched, "Индекс", Value::int(0)).is_err());
     assert!(rt.member_set(group_one, "Значение", Value::int(0)).is_err());
@@ -505,10 +498,7 @@ fn named_groups_index_lookup_and_fresh_objects() {
 
     let name = rt.alloc_string("myname");
     let by_name = call(&mut rt, groups, "ПоИмени", &[name]);
-    assert_eq!(
-        type_name(&rt.heap, by_name),
-        "ГруппаРегулярногоВыражения"
-    );
+    assert_eq!(type_name(&rt.heap, by_name), "ГруппаРегулярногоВыражения");
     assert_ne!(
         group_three.as_obj(),
         by_name.as_obj(),
@@ -537,10 +527,7 @@ fn named_groups_index_lookup_and_fresh_objects() {
     let groups = member(&mut rt, matched, "Группы");
     for index in 0..4 {
         let group = indexed(&mut rt, groups, index);
-        assert_eq!(
-            member_text(&mut rt, group, "Имя"),
-            index.to_string()
-        );
+        assert_eq!(member_text(&mut rt, group, "Имя"), index.to_string());
     }
 }
 
@@ -590,10 +577,7 @@ fn collections_iterate_into_single_objects_and_support_break() {
     let iterator = rt.alloc_iterator(collection).expect("match iterator");
     let (first, done) = rt.iterator_next(iterator).expect("first match");
     assert!(!done);
-    assert_eq!(
-        type_name(&rt.heap, first),
-        "СовпадениеРегулярногоВыражения"
-    );
+    assert_eq!(type_name(&rt.heap, first), "СовпадениеРегулярногоВыражения");
     assert_eq!(member_text(&mut rt, first, "Значение"), "123");
     rt.iterator_close(iterator).expect("close match iterator");
     let (_, done) = rt.iterator_next(iterator).expect("after close");
@@ -604,10 +588,7 @@ fn collections_iterate_into_single_objects_and_support_break() {
     let iterator = rt.alloc_iterator(groups).expect("group iterator");
     let (group, done) = rt.iterator_next(iterator).expect("group 0");
     assert!(!done);
-    assert_eq!(
-        type_name(&rt.heap, group),
-        "ГруппаРегулярногоВыражения"
-    );
+    assert_eq!(type_name(&rt.heap, group), "ГруппаРегулярногоВыражения");
     assert_eq!(member_text(&mut rt, group, "Значение"), "123");
     let (group, _) = rt.iterator_next(iterator).expect("group 1");
     assert_eq!(member_text(&mut rt, group, "Имя"), "1");
@@ -774,7 +755,9 @@ fn engine_bounds_capture_backtracking_memory_for_many_groups() {
 fn engine_replacement_keeps_invalid_group_references_literal() {
     let flags = RegexFlags::default();
     let regex = Regex::compile("(a)").unwrap();
-    let replaced = regex.replace_all(&units("a"), &units("$12"), flags).unwrap();
+    let replaced = regex
+        .replace_all(&units("a"), &units("$12"), flags)
+        .unwrap();
     assert_eq!(text(&replaced), "$12");
     let replaced = regex
         .replace_all(&units("a"), &units("${nope}"), flags)
@@ -784,7 +767,9 @@ fn engine_replacement_keeps_invalid_group_references_literal() {
         .replace_all(&units("a"), &units("$1-$12-${nope}-$$"), flags)
         .unwrap();
     assert_eq!(text(&replaced), "a-$12-${nope}-$");
-    let replaced = regex.replace_all(&units("a"), &units("$99"), flags).unwrap();
+    let replaced = regex
+        .replace_all(&units("a"), &units("$99"), flags)
+        .unwrap();
     assert_eq!(text(&replaced), "$99");
 }
 
@@ -879,7 +864,10 @@ fn one_c_regex_global_functions_results_groups_and_flags() {
         type_name(&rt.heap, result),
         "РезультатПоискаПоРегулярномуВыражению"
     );
-    assert_eq!(as_text(&rt, result), "РезультатПоискаПоРегулярномуВыражению");
+    assert_eq!(
+        as_text(&rt, result),
+        "РезультатПоискаПоРегулярномуВыражению"
+    );
     assert_eq!(member_int(&mut rt, result, "НачальнаяПозиция"), 2);
     assert_eq!(member_int(&mut rt, result, "Длина"), 3);
     assert_eq!(member_text(&mut rt, result, "Значение"), "abc");
@@ -956,7 +944,13 @@ fn one_c_regex_global_functions_results_groups_and_flags() {
     let second_backward = call_global(
         &mut rt,
         "СтрНайтиПоРегулярномуВыражению",
-        &[repeated, pattern, direction, Value::omitted(), Value::int(2)],
+        &[
+            repeated,
+            pattern,
+            direction,
+            Value::omitted(),
+            Value::int(2),
+        ],
     );
     assert_eq!(member_int(&mut rt, second_backward, "НачальнаяПозиция"), 5);
     let second_forward = call_global(

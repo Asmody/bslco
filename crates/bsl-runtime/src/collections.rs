@@ -17,12 +17,9 @@ use crate::value::{ObjId, Value, ValueTag};
 
 pub(crate) const READ_ONLY_COLLECTION_MESSAGE: &str =
     "Индексированное значение доступно только для чтения";
-pub(crate) const FIXED_MAP_MISSING_KEY_MESSAGE: &str =
-    "Значение, соответствующее ключу, не задано";
-pub(crate) const INDEX_RANGE_MESSAGE: &str =
-    "Значение индекса выходит за пределы диапазона";
-pub(crate) const ELEMENT_NOT_IN_LIST_MESSAGE: &str =
-    "Элемент не принадлежит списку значений";
+pub(crate) const FIXED_MAP_MISSING_KEY_MESSAGE: &str = "Значение, соответствующее ключу, не задано";
+pub(crate) const INDEX_RANGE_MESSAGE: &str = "Значение индекса выходит за пределы диапазона";
+pub(crate) const ELEMENT_NOT_IN_LIST_MESSAGE: &str = "Элемент не принадлежит списку значений";
 pub(crate) const INVALID_ARGUMENT_TYPE_MESSAGE: &str = "Неверный тип аргумента";
 
 pub(crate) const DATE_PART_DATE: i64 = 0;
@@ -74,7 +71,10 @@ pub(crate) fn is_array_method(name: &str) -> bool {
 }
 
 pub(crate) fn is_fixed_array_method(name: &str) -> bool {
-    matches!(crate::ops::lower_name(name).as_str(), "количество" | "вграница" | "найти")
+    matches!(
+        crate::ops::lower_name(name).as_str(),
+        "количество" | "вграница" | "найти"
+    )
 }
 
 pub(crate) fn is_structure_method(name: &str) -> bool {
@@ -85,7 +85,10 @@ pub(crate) fn is_structure_method(name: &str) -> bool {
 }
 
 pub(crate) fn is_fixed_structure_method(name: &str) -> bool {
-    matches!(crate::ops::lower_name(name).as_str(), "количество" | "свойство")
+    matches!(
+        crate::ops::lower_name(name).as_str(),
+        "количество" | "свойство"
+    )
 }
 
 pub(crate) fn is_map_method(name: &str) -> bool {
@@ -96,7 +99,10 @@ pub(crate) fn is_map_method(name: &str) -> bool {
 }
 
 pub(crate) fn is_fixed_map_method(name: &str) -> bool {
-    matches!(crate::ops::lower_name(name).as_str(), "количество" | "получить")
+    matches!(
+        crate::ops::lower_name(name).as_str(),
+        "количество" | "получить"
+    )
 }
 
 fn expect_args(name: &str, args: &[Value], expected: usize) -> Result<(), RuntimeError> {
@@ -218,11 +224,7 @@ pub(crate) fn structure_set_field(
     insert_structure_field(fields, name, value)
 }
 
-pub(crate) fn array_index_get(
-    heap: &Heap,
-    id: ObjId,
-    index: Value,
-) -> Result<Value, RuntimeError> {
+pub(crate) fn array_index_get(heap: &Heap, id: ObjId, index: Value) -> Result<Value, RuntimeError> {
     let numeric_index = index_to_i64(heap, index)?;
     let items = match heap.get(id)? {
         HeapObject::Array(items) | HeapObject::FixedArray(items) => items,
@@ -343,11 +345,7 @@ pub(crate) fn call_array_method(
             let heap = &runtime.heap;
             let items = match heap.get(array_id)? {
                 HeapObject::Array(items) => items,
-                _ => {
-                    return Err(RuntimeError::InvalidOperand(
-                        "Ожидался массив".to_string(),
-                    ))
-                }
+                _ => return Err(RuntimeError::InvalidOperand("Ожидался массив".to_string())),
             };
             for (position, item) in items.iter().enumerate() {
                 if values_equal(heap, *item, needle)? {
@@ -703,21 +701,13 @@ fn map_position_with_hash(
     }
 }
 
-fn map_position(
-    heap: &Heap,
-    id: ObjId,
-    key: Value,
-) -> Result<(Option<usize>, u64), RuntimeError> {
+fn map_position(heap: &Heap, id: ObjId, key: Value) -> Result<(Option<usize>, u64), RuntimeError> {
     let hash = map_key_hash(heap, key)?;
     let position = map_position_with_hash(heap, id, key, hash)?;
     Ok((position, hash))
 }
 
-pub(crate) fn map_find(
-    heap: &Heap,
-    id: ObjId,
-    key: Value,
-) -> Result<Option<Value>, RuntimeError> {
+pub(crate) fn map_find(heap: &Heap, id: ObjId, key: Value) -> Result<Option<Value>, RuntimeError> {
     let hash = map_key_hash(heap, key)?;
     match heap.get(id)? {
         HeapObject::Map(state) => {
@@ -998,9 +988,7 @@ pub(crate) fn fill_properties(
 
     let receiver_names: Vec<String> = match receiver_kind {
         FillReceiverKind::Structure => match runtime.heap.get(receiver_id)? {
-            HeapObject::Structure(fields) => {
-                fields.iter().map(|(name, _)| name.clone()).collect()
-            }
+            HeapObject::Structure(fields) => fields.iter().map(|(name, _)| name.clone()).collect(),
             _ => return Err(RuntimeError::InvalidHandle),
         },
         FillReceiverKind::TableRow => crate::table::table_row_fields(runtime, receiver_id)?
@@ -1035,20 +1023,19 @@ pub(crate) fn fill_properties(
     };
 
     if let Some(requested) = requested {
-        let source_index: Option<HashMap<String, usize>> =
-            if source_fields.len() > FILL_INDEX_THRESHOLD {
-                Some(
-                    source_fields
-                        .iter()
-                        .enumerate()
-                        .map(|(index, (name, _))| {
-                            (crate::ops::lower_name(name).into_owned(), index)
-                        })
-                        .collect(),
-                )
-            } else {
-                None
-            };
+        let source_index: Option<HashMap<String, usize>> = if source_fields.len()
+            > FILL_INDEX_THRESHOLD
+        {
+            Some(
+                source_fields
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (name, _))| (crate::ops::lower_name(name).into_owned(), index))
+                    .collect(),
+            )
+        } else {
+            None
+        };
         let source_position = |name: &str| -> Option<usize> {
             match &source_index {
                 Some(index) => index.get(crate::ops::lower_name(name).as_str()).copied(),
@@ -1078,18 +1065,12 @@ pub(crate) fn fill_properties(
         {
             continue;
         }
-        let Some(receiver_name) = receiver_position(&source_name)
-            .and_then(|index| receiver_names.get(index))
+        let Some(receiver_name) =
+            receiver_position(&source_name).and_then(|index| receiver_names.get(index))
         else {
             continue;
         };
-        assign_filled_property(
-            runtime,
-            receiver_id,
-            receiver_kind,
-            receiver_name,
-            value,
-        )?;
+        assign_filled_property(runtime, receiver_id, receiver_kind, receiver_name, value)?;
     }
     Ok(())
 }
@@ -1118,7 +1099,10 @@ pub(crate) fn is_value_list_method(name: &str) -> bool {
 }
 
 pub(crate) fn is_value_list_item_method(name: &str) -> bool {
-    matches!(crate::ops::lower_name(name).as_str(), "получитьидентификатор")
+    matches!(
+        crate::ops::lower_name(name).as_str(),
+        "получитьидентификатор"
+    )
 }
 
 fn list_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a ValueListState, RuntimeError> {
@@ -1142,10 +1126,7 @@ fn list_state_mut<'a>(
     }
 }
 
-fn item_state<'a>(
-    heap: &'a Heap,
-    id: ObjId,
-) -> Result<&'a ValueListItemState, RuntimeError> {
+fn item_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a ValueListItemState, RuntimeError> {
     match heap.get(id)? {
         HeapObject::ValueListItem(item) => Ok(item),
         _ => Err(RuntimeError::InvalidOperand(
@@ -1174,9 +1155,9 @@ pub(crate) fn value_list_get_property(
     let state = list_state(heap, id)?;
     match crate::ops::lower_name(name).as_str() {
         "типзначения" => Ok(Some(state.type_desc.unwrap_or(Value::undefined()))),
-        "доступныезначения" => Ok(Some(
-            state.available_values.unwrap_or(Value::undefined()),
-        )),
+        "доступныезначения" => {
+            Ok(Some(state.available_values.unwrap_or(Value::undefined())))
+        }
         _ => Ok(None),
     }
 }
@@ -1212,10 +1193,9 @@ pub(crate) fn value_list_member_set(
                 None
             } else {
                 let valid = match value.as_obj() {
-                    Some(object_id) => matches!(
-                        runtime.heap.get(object_id)?,
-                        HeapObject::TypeDescription(_)
-                    ),
+                    Some(object_id) => {
+                        matches!(runtime.heap.get(object_id)?, HeapObject::TypeDescription(_))
+                    }
                     None => false,
                 };
                 if !valid {
@@ -1291,14 +1271,16 @@ pub(crate) fn alloc_value_list_item(
         Some(value) if !matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted) => value,
         _ => runtime.alloc_string(""),
     };
-    let item_id = runtime.heap.alloc(HeapObject::ValueListItem(Box::new(ValueListItemState {
-        value,
-        presentation,
-        mark,
-        picture,
-        id,
-        owner,
-    })));
+    let item_id = runtime
+        .heap
+        .alloc(HeapObject::ValueListItem(Box::new(ValueListItemState {
+            value,
+            presentation,
+            mark,
+            picture,
+            id,
+            owner,
+        })));
     Ok(Value::obj(item_id))
 }
 
@@ -1319,10 +1301,9 @@ pub(crate) fn new_value_list_object(
         );
         if !ignored {
             let valid = match arg.as_obj() {
-                Some(object_id) => matches!(
-                    runtime.heap.get(object_id)?,
-                    HeapObject::TypeDescription(_)
-                ),
+                Some(object_id) => {
+                    matches!(runtime.heap.get(object_id)?, HeapObject::TypeDescription(_))
+                }
                 None => false,
             };
             if !valid {
@@ -1331,13 +1312,15 @@ pub(crate) fn new_value_list_object(
             type_desc = Some(arg);
         }
     }
-    let id = runtime.heap.alloc(HeapObject::ValueList(Box::new(ValueListState {
-        items: Vec::new(),
-        next_id: 0,
-        type_desc,
-        available_values: None,
-        type_desc_cache: None,
-    })));
+    let id = runtime
+        .heap
+        .alloc(HeapObject::ValueList(Box::new(ValueListState {
+            items: Vec::new(),
+            next_id: 0,
+            type_desc,
+            available_values: None,
+            type_desc_cache: None,
+        })));
     Ok(Value::obj(id))
 }
 
@@ -1397,11 +1380,7 @@ fn parse_index_string(heap: &Heap, value: Value) -> Result<i64, RuntimeError> {
         .map_err(|_| invalid_argument_type_error())
 }
 
-fn parse_index_value(
-    heap: &Heap,
-    value: Value,
-    allow_string: bool,
-) -> Result<i64, RuntimeError> {
+fn parse_index_value(heap: &Heap, value: Value, allow_string: bool) -> Result<i64, RuntimeError> {
     match value.tag() {
         ValueTag::Int => Ok(value.as_int().unwrap_or(0)),
         ValueTag::Decimal => decimal_from_value(heap, value)?
@@ -1636,7 +1615,9 @@ pub(crate) fn call_value_list_method(
         "удалить" => {
             expect_args(name, &args, 1)?;
             let position = resolve_list_position(runtime, list_id, args[0])?;
-            list_state_mut(&mut runtime.heap, list_id)?.items.remove(position);
+            list_state_mut(&mut runtime.heap, list_id)?
+                .items
+                .remove(position);
             Ok(Value::undefined())
         }
         "сдвинуть" => {
@@ -1759,9 +1740,7 @@ pub(crate) fn call_value_list_method(
         }
         "очистить" => {
             expect_args(name, &args, 0)?;
-            list_state_mut(&mut runtime.heap, list_id)?
-                .items
-                .clear();
+            list_state_mut(&mut runtime.heap, list_id)?.items.clear();
             Ok(Value::undefined())
         }
         "выгрузитьзначения" => {
@@ -1801,8 +1780,15 @@ pub(crate) fn call_value_list_method(
                     available_values,
                     value,
                 )?;
-                let item =
-                    alloc_value_list_item(runtime, Some(list_id), coerced, None, false, Value::undefined(), next)?;
+                let item = alloc_value_list_item(
+                    runtime,
+                    Some(list_id),
+                    coerced,
+                    None,
+                    false,
+                    Value::undefined(),
+                    next,
+                )?;
                 new_items.push(item);
                 next += 1;
             }
@@ -1840,17 +1826,17 @@ pub(crate) fn alloc_date_qualifiers(runtime: &mut Runtime, state: DateQualifiers
     Value::obj(id)
 }
 
-fn qualifier_number_arg(
-    heap: &Heap,
-    value: Value,
-    index: usize,
-) -> Result<i64, RuntimeError> {
+fn qualifier_number_arg(heap: &Heap, value: Value, index: usize) -> Result<i64, RuntimeError> {
     match value.tag() {
         ValueTag::Int => Ok(value.as_int().unwrap_or(0)),
         ValueTag::Decimal => decimal_from_value(heap, value)?
             .to_i64_exact()
             .ok_or_else(|| invalid_argument_value_error(index)),
-        ValueTag::Bool => Ok(if value.as_bool().unwrap_or(false) { 1 } else { 0 }),
+        ValueTag::Bool => Ok(if value.as_bool().unwrap_or(false) {
+            1
+        } else {
+            0
+        }),
         ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => Ok(0),
         _ => Err(invalid_argument_type_number_error(index)),
     }
@@ -2146,9 +2132,7 @@ fn parse_type_list(
     arg_number: usize,
     allow_null: bool,
 ) -> Result<Vec<String>, RuntimeError> {
-    let invalid_type = || {
-        RuntimeError::Bsl(format!("Неверный тип аргумента номер {arg_number}"))
-    };
+    let invalid_type = || RuntimeError::Bsl(format!("Неверный тип аргумента номер {arg_number}"));
     match value.tag() {
         ValueTag::Undefined | ValueTag::Omitted => Ok(Vec::new()),
         ValueTag::Null => {
@@ -2182,7 +2166,8 @@ fn parse_type_list(
             match runtime.heap.get(id)? {
                 HeapObject::Type { name } => {
                     let lower = crate::ops::lower_name(name);
-                    if lower.as_str() == "неопределено" || lower.as_str() == "undefined" {
+                    if lower.as_str() == "неопределено" || lower.as_str() == "undefined"
+                    {
                         return Ok(Vec::new());
                     }
                     let canonical = known_type_name(name).ok_or_else(|| {
@@ -2203,15 +2188,12 @@ fn parse_type_list(
                                     continue;
                                 }
                                 let lower = crate::ops::lower_name(trimmed);
-                                if lower.as_str() == "неопределено"
-                                    || lower.as_str() == "undefined"
+                                if lower.as_str() == "неопределено" || lower.as_str() == "undefined"
                                 {
                                     continue;
                                 }
                                 let canonical = known_type_name(trimmed).ok_or_else(|| {
-                                    RuntimeError::Bsl(format!(
-                                        "Тип не зарегистрирован ({trimmed})"
-                                    ))
+                                    RuntimeError::Bsl(format!("Тип не зарегистрирован ({trimmed})"))
                                 })?;
                                 push_unique_type(&mut types, &canonical);
                             }
@@ -2282,12 +2264,10 @@ pub(crate) fn new_type_description(
 
     let first = args.first().copied();
     let basis = first.and_then(|value| {
-        value
-            .as_obj()
-            .and_then(|id| match runtime.heap.get(id) {
-                Ok(HeapObject::TypeDescription(state)) => Some((**state).clone()),
-                _ => None,
-            })
+        value.as_obj().and_then(|id| match runtime.heap.get(id) {
+            Ok(HeapObject::TypeDescription(state)) => Some((**state).clone()),
+            _ => None,
+        })
     });
 
     if let Some(basis_state) = basis {
@@ -2394,7 +2374,8 @@ pub(crate) fn new_type_description(
             },
         ),
     };
-    let binary_qualifiers = match (has_type(&types, "двоичныеданные"), binary_qualifiers) {
+    let binary_qualifiers = match (has_type(&types, "двоичныеданные"), binary_qualifiers)
+    {
         (true, Some(value)) => value,
         _ => Value::obj(runtime.heap.alloc(HeapObject::BinaryQualifiers(
             crate::heap::BinaryQualifiersState {
@@ -2403,13 +2384,15 @@ pub(crate) fn new_type_description(
             },
         ))),
     };
-    let id = runtime.heap.alloc(HeapObject::TypeDescription(Box::new(TypeDescriptionState {
-        types: std::rc::Rc::new(types),
-        number_qualifiers,
-        string_qualifiers,
-        date_qualifiers,
-        binary_qualifiers,
-    })));
+    let id = runtime.heap.alloc(HeapObject::TypeDescription(Box::new(
+        TypeDescriptionState {
+            types: std::rc::Rc::new(types),
+            number_qualifiers,
+            string_qualifiers,
+            date_qualifiers,
+            binary_qualifiers,
+        },
+    )));
     Ok(Value::obj(id))
 }
 
@@ -2423,7 +2406,9 @@ pub(crate) fn type_description_get_property(
             "квалификаторычисла" => Ok(Some(state.number_qualifiers)),
             "квалификаторыстроки" => Ok(Some(state.string_qualifiers)),
             "квалификаторыдаты" => Ok(Some(state.date_qualifiers)),
-            "квалификаторыдвоичныхданных" => Ok(Some(state.binary_qualifiers)),
+            "квалификаторыдвоичныхданных" => {
+                Ok(Some(state.binary_qualifiers))
+            }
             _ => Ok(None),
         },
         _ => Err(RuntimeError::InvalidOperand(
@@ -2457,7 +2442,9 @@ pub(crate) fn call_type_description_method(
     match crate::ops::lower_name(name).as_str() {
         "типы" | "types" => {
             if !args.is_empty() {
-                return Err(RuntimeError::Bsl("Метод Типы не принимает аргументов".into()));
+                return Err(RuntimeError::Bsl(
+                    "Метод Типы не принимает аргументов".into(),
+                ));
             }
             let mut values = Vec::with_capacity(state.types.len());
             for type_name in state.types.iter() {
@@ -2470,7 +2457,9 @@ pub(crate) fn call_type_description_method(
         }
         "содержиттип" | "containstype" => {
             if args.len() != 1 {
-                return Err(RuntimeError::Bsl("Метод СодержитТип ожидает 1 аргумент".into()));
+                return Err(RuntimeError::Bsl(
+                    "Метод СодержитТип ожидает 1 аргумент".into(),
+                ));
             }
             let type_name = if let Some(type_id) = args[0].as_obj() {
                 match runtime.heap.get(type_id)? {
@@ -2540,9 +2529,7 @@ pub(crate) fn number_qualifiers_get_property(
             } else {
                 "Любой"
             };
-            Ok(Some(
-                runtime.alloc_enum_value("ДопустимыйЗнак", value_name),
-            ))
+            Ok(Some(runtime.alloc_enum_value("ДопустимыйЗнак", value_name)))
         }
         "разрядность" => Ok(Some(Value::int(digits as i64))),
         "разрядностьдробнойчасти" => Ok(Some(Value::int(fraction as i64))),
@@ -2718,11 +2705,7 @@ fn read_type_description(heap: &Heap, value: Value) -> Option<TypeDescriptionDat
     })
 }
 
-fn allowed_values_contains(
-    heap: &Heap,
-    value: Value,
-    needle: Value,
-) -> Result<bool, RuntimeError> {
+fn allowed_values_contains(heap: &Heap, value: Value, needle: Value) -> Result<bool, RuntimeError> {
     if value.tag() != ValueTag::Obj {
         return Ok(false);
     }
@@ -2765,7 +2748,11 @@ fn coerce_number_from_value(runtime: &Runtime, value: Value) -> Decimal {
                 Err(_) => Decimal::from_i64(0),
             }
         }
-        ValueTag::Bool => Decimal::from_i64(if value.as_bool().unwrap_or(false) { 1 } else { 0 }),
+        ValueTag::Bool => Decimal::from_i64(if value.as_bool().unwrap_or(false) {
+            1
+        } else {
+            0
+        }),
         _ => Decimal::from_i64(0),
     }
 }
@@ -2832,7 +2819,8 @@ fn apply_number_qualifiers(
         scale = target_scale;
     }
     if qualifiers.digits > 0 {
-        if let Some(max_mantissa) = pow10_i128(qualifiers.digits).and_then(|value| value.checked_sub(1))
+        if let Some(max_mantissa) =
+            pow10_i128(qualifiers.digits).and_then(|value| value.checked_sub(1))
         {
             if mantissa > max_mantissa {
                 mantissa = max_mantissa;
@@ -2899,7 +2887,9 @@ fn type_matches(descriptor_type: &str, value: Value, label: &str) -> bool {
         "строка" => value.tag() == ValueTag::Str,
         "булево" => value.tag() == ValueTag::Bool,
         "дата" => matches!(value.tag(), ValueTag::Date | ValueTag::EmptyDate),
-        "неопределено" => matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted),
+        "неопределено" => {
+            matches!(value.tag(), ValueTag::Undefined | ValueTag::Omitted)
+        }
         "null" => value.tag() == ValueTag::Null,
         other => {
             crate::ops::names_equal_ci(other, label)
@@ -2957,9 +2947,7 @@ fn coerce_date_value(
     let ticks = match value.tag() {
         ValueTag::EmptyDate => return Ok(Value::empty_date()),
         ValueTag::Date => value.as_date_ticks().ok_or(RuntimeError::InvalidHandle)?,
-        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => {
-            return Ok(Value::empty_date())
-        }
+        ValueTag::Undefined | ValueTag::Omitted | ValueTag::Null => return Ok(Value::empty_date()),
         ValueTag::Str => {
             let text = decode_string(&runtime.heap, value)?;
             match parse_date_text(&text) {
@@ -3283,12 +3271,8 @@ mod tests {
         }
 
         let day = 86_400 * crate::datetime::TICKS_PER_SECOND;
-        let result = coerce_date_value(
-            &runtime,
-            Value::date_ticks(day + 123),
-            &qualifiers,
-        )
-        .expect("ordinary date truncation");
+        let result = coerce_date_value(&runtime, Value::date_ticks(day + 123), &qualifiers)
+            .expect("ordinary date truncation");
         assert_eq!(result.as_date_ticks(), Some(day));
     }
 }

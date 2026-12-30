@@ -46,7 +46,9 @@ fn reference_tests_dir() -> Option<PathBuf> {
 }
 
 fn forward_slashes(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/").replace('"', "\\\"")
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .replace('"', "\\\"")
 }
 
 struct LocalGetServer {
@@ -313,13 +315,15 @@ fn reference_global_funcs_has_no_task7_bind_diagnostics() {
 
 #[test]
 fn reference_http_os_select_host_uses_local_environment_host() {
-    let _env_lock = ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _env_lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let Some(root) = reference_tests_dir() else {
         return;
     };
     let http_path = root.join("http.os");
     let server = LocalGetServer::start();
-    let _env = EnvGuard::set("OS_HTTP_TEST_HOST", &server.base_url());
+    let _env = EnvGuard::set("OS_HTTP_TEST_HOST", server.base_url());
 
     let dir = temp_dir("http_select_host");
     let script = format!(

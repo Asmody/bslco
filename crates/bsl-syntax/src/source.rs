@@ -41,7 +41,7 @@ impl SourceText {
     pub fn new(id: SourceId, name: impl Into<String>, text: impl Into<String>) -> Self {
         let mut text = text.into();
         if text.starts_with('\u{feff}') {
-            text.drain(.. '\u{feff}'.len_utf8());
+            text.drain(..'\u{feff}'.len_utf8());
         }
         let mut line_starts = vec![0];
         for (index, byte) in text.bytes().enumerate() {

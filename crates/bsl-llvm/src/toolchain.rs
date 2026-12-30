@@ -160,9 +160,14 @@ pub fn runtime_staticlib_name(target: AotTarget) -> &'static str {
 /// Finds the `bsl-runtime` static library used for linking.
 ///
 /// `BSLCO_RUNTIME_STATICLIB` overrides discovery and must point to an existing
-/// file. Otherwise `target/{debug,release}/<bsl_runtime.lib|libbsl_runtime.a>`
-/// is searched relative to the current directory, the running executable, and
-/// the compiled crate's manifest directory.
+/// file. Otherwise the library is searched next to the running executable: its
+/// own directory (installed layout) and the `target/{debug,release}` tree
+/// around it (cargo run, cargo test). Release builds stop there — a script
+/// built from an untrusted directory must never link a library planted in that
+/// directory or any of its ancestors. Development builds (`debug_assertions`)
+/// additionally search `target/{debug,release}` under the current directory,
+/// its ancestors, `CARGO_TARGET_DIR`, and the compiled crate's manifest
+/// directory.
 pub fn find_runtime_staticlib() -> Result<PathBuf, LlvmBuildError> {
     static CACHE: OnceLock<PathBuf> = OnceLock::new();
     if let Some(value) = std::env::var_os("BSLCO_RUNTIME_STATICLIB") {
@@ -180,7 +185,7 @@ pub fn find_runtime_staticlib() -> Result<PathBuf, LlvmBuildError> {
     }
     let target = AotTarget::host();
     let name = runtime_staticlib_name(target);
-    let candidates = runtime_staticlib_candidates(name);
+    let candidates = runtime_staticlib_candidates(name, cfg!(debug_assertions));
     if let Some(found) = candidates.iter().find(|candidate| candidate.is_file()) {
         return Ok(CACHE.get_or_init(|| found.clone()).clone());
     }
@@ -195,7 +200,7 @@ pub fn find_runtime_staticlib() -> Result<PathBuf, LlvmBuildError> {
     )))
 }
 
-fn runtime_staticlib_candidates(name: &str) -> Vec<PathBuf> {
+fn runtime_staticlib_candidates(name: &str, dev_search: bool) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     let exe_path = std::env::current_exe().ok();
     let prefer_release = exe_path
@@ -211,20 +216,27 @@ fn runtime_staticlib_candidates(name: &str) -> Vec<PathBuf> {
         ["debug", "release"]
     };
 
-    let target_dir_override = std::env::var_os("CARGO_TARGET_DIR").map(|value| {
-        let path = PathBuf::from(value);
-        if path.is_absolute() {
-            path
-        } else {
-            std::env::current_dir()
-                .map(|cwd| cwd.join(&path))
-                .unwrap_or(path)
-        }
+    // `CARGO_TARGET_DIR` is honored for development runs only: a relative
+    // value resolves against the current directory, which a release build
+    // must not trust.
+    let target_dir_override = dev_search.then(|| {
+        std::env::var_os("CARGO_TARGET_DIR").map(|value| {
+            let path = PathBuf::from(value);
+            if path.is_absolute() {
+                path
+            } else {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(&path))
+                    .unwrap_or(path)
+            }
+        })
     });
     let add_under = |root: &Path, candidates: &mut Vec<PathBuf>| {
         if let Some(target_dir) = &target_dir_override {
-            for profile in profiles {
-                push_unique(candidates, target_dir.join(profile).join(name));
+            if let Some(target_dir) = target_dir {
+                for profile in profiles {
+                    push_unique(candidates, target_dir.join(profile).join(name));
+                }
             }
         }
         for profile in profiles {
@@ -232,12 +244,12 @@ fn runtime_staticlib_candidates(name: &str) -> Vec<PathBuf> {
         }
     };
 
-    if let Ok(cwd) = std::env::current_dir() {
-        for ancestor in cwd.ancestors() {
-            add_under(ancestor, &mut candidates);
-        }
-    }
+    // The running executable: next to it (installed layout), plus the
+    // `target/{debug,release}` directory it lives in when run by cargo.
     if let Some(exe) = &exe_path {
+        if let Some(dir) = exe.parent() {
+            push_unique(&mut candidates, dir.join(name));
+        }
         for ancestor in exe.ancestors() {
             if ancestor
                 .file_name()
@@ -246,18 +258,64 @@ fn runtime_staticlib_candidates(name: &str) -> Vec<PathBuf> {
             {
                 push_unique(&mut candidates, ancestor.join(name));
             }
-            if ancestor.is_dir() {
+        }
+    }
+
+    // Development-only discovery: these roots trust the working tree.
+    if dev_search {
+        if let Some(exe) = &exe_path {
+            for ancestor in exe.ancestors() {
+                if ancestor.is_dir() {
+                    add_under(ancestor, &mut candidates);
+                }
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            for ancestor in cwd.ancestors() {
+                add_under(ancestor, &mut candidates);
+            }
+        }
+        if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR") {
+            let manifest = PathBuf::from(manifest_dir);
+            for ancestor in manifest.ancestors() {
                 add_under(ancestor, &mut candidates);
             }
         }
     }
-    if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR") {
-        let manifest = PathBuf::from(manifest_dir);
-        for ancestor in manifest.ancestors() {
-            add_under(ancestor, &mut candidates);
+    candidates
+}
+
+#[cfg(test)]
+mod staticlib_discovery_tests {
+    use super::*;
+
+    #[test]
+    fn release_search_ignores_the_current_directory_tree() {
+        let name = runtime_staticlib_name(AotTarget::host());
+        let candidates = runtime_staticlib_candidates(name, false);
+        let cwd = std::env::current_dir().unwrap();
+        for candidate in &candidates {
+            assert!(
+                !candidate.starts_with(&cwd),
+                "release build must not search the current directory tree: {}",
+                candidate.display(),
+            );
         }
     }
-    candidates
+
+    #[test]
+    fn dev_search_includes_the_current_directory_tree() {
+        let name = runtime_staticlib_name(AotTarget::host());
+        let candidates = runtime_staticlib_candidates(name, true);
+        let cwd = std::env::current_dir().unwrap();
+        let covered = candidates
+            .iter()
+            .any(|candidate| candidate.starts_with(&cwd));
+        assert!(
+            covered,
+            "development build must search the current directory tree"
+        );
+    }
 }
 
 fn push_unique(candidates: &mut Vec<PathBuf>, candidate: PathBuf) {
@@ -280,7 +338,8 @@ fn find_toolchain_clang() -> Result<PathBuf, LlvmBuildError> {
         return Ok(clang);
     }
     Err(LlvmBuildError::Toolchain(
-        "clang not found in PATH or standard locations; install LLVM or set BSLCO_CLANG".to_string(),
+        "clang not found in PATH or standard locations; install LLVM or set BSLCO_CLANG"
+            .to_string(),
     ))
 }
 
@@ -805,10 +864,7 @@ mod tests {
             *cache = Some((ToolchainEnvKey::current(), fake));
             previous
         };
-        let _guard = EnvVarGuard::set(
-            "BSLCO_CLANG",
-            "C:/definitely/missing/bslco-clang.exe",
-        );
+        let _guard = EnvVarGuard::set("BSLCO_CLANG", "C:/definitely/missing/bslco-clang.exe");
         let result = discover_toolchain();
         {
             let mut cache = TOOLCHAIN_CACHE
@@ -818,7 +874,9 @@ mod tests {
         }
         let error = result.expect_err("changed BSLCO_CLANG must bypass cached toolchain");
         assert!(
-            error.to_string().contains("BSLCO_CLANG points to missing file"),
+            error
+                .to_string()
+                .contains("BSLCO_CLANG points to missing file"),
             "unexpected error: {error}"
         );
     }

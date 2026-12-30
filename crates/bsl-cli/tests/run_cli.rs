@@ -125,10 +125,7 @@ fn run_usage_errors_exit_two() {
 
     // Arguments after the script path are passed to the script, so an
     // unknown option is only a CLI usage error before the script.
-    let unknown = bslco()
-        .args(["run", "--bogus", "a.os"])
-        .output()
-        .unwrap();
+    let unknown = bslco().args(["run", "--bogus", "a.os"]).output().unwrap();
     assert_eq!(unknown.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&unknown.stderr);
     assert!(stderr.contains("usage: bslco run"), "stderr: {stderr}");
@@ -139,12 +136,18 @@ fn run_help_and_global_help_mention_run() {
     let command_help = bslco().args(["run", "--help"]).output().unwrap();
     assert!(command_help.status.success());
     let stdout = String::from_utf8_lossy(&command_help.stdout);
-    assert!(stdout.contains("usage: bslco run <script.os>"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("usage: bslco run <script.os>"),
+        "stdout: {stdout}"
+    );
 
     let short_help = bslco().args(["run", "-h"]).output().unwrap();
     assert!(short_help.status.success());
     let stdout = String::from_utf8_lossy(&short_help.stdout);
-    assert!(stdout.contains("usage: bslco run <script.os>"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("usage: bslco run <script.os>"),
+        "stdout: {stdout}"
+    );
 
     let help = bslco().arg("--help").output().unwrap();
     assert!(help.status.success());

@@ -55,10 +55,8 @@ mod tests {
 
     #[test]
     fn new_vm_without_explicit_start_path_preserves_program_metadata() {
-        let dir = std::env::temp_dir().join(format!(
-            "bslco_session_start_path_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("bslco_session_start_path_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let script = dir.join("main.os");
@@ -73,7 +71,10 @@ mod tests {
         let mut vm = new_vm(program, runtime, None);
         vm.call_export("main", "Тест", Vec::new())
             .expect("call exported test");
-        assert_eq!(vm.runtime().output().trim_end(), canonical.to_string_lossy());
+        assert_eq!(
+            vm.runtime().output().trim_end(),
+            canonical.to_string_lossy()
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

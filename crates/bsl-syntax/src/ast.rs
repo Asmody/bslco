@@ -93,26 +93,79 @@ pub struct MethodDecl {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
     Var(VarDecl),
-    Assign { target: Expr, value: Expr, span: Span },
-    Expr { expr: Expr, span: Span },
+    Assign {
+        target: Expr,
+        value: Expr,
+        span: Span,
+    },
+    Expr {
+        expr: Expr,
+        span: Span,
+    },
     If {
         branches: Vec<(Expr, Vec<Stmt>)>,
         else_branch: Option<Vec<Stmt>>,
         span: Span,
     },
-    While { condition: Expr, body: Vec<Stmt>, span: Span },
-    For { counter: Expr, from: Expr, to: Expr, body: Vec<Stmt>, span: Span },
-    ForEach { var: Ident, collection: Expr, body: Vec<Stmt>, span: Span },
-    Try { body: Vec<Stmt>, except_body: Vec<Stmt>, span: Span },
-    Raise { value: Option<Expr>, span: Span },
-    Return { value: Option<Expr>, span: Span },
-    Break { span: Span },
-    Continue { span: Span },
-    Goto { label: Ident, span: Span },
-    Label { name: Ident, span: Span },
-    Execute { code: Expr, span: Span },
-    AddHandler { event: Expr, handler: Expr, span: Span },
-    RemoveHandler { event: Expr, handler: Expr, span: Span },
+    While {
+        condition: Expr,
+        body: Vec<Stmt>,
+        span: Span,
+    },
+    For {
+        counter: Expr,
+        from: Expr,
+        to: Expr,
+        body: Vec<Stmt>,
+        span: Span,
+    },
+    ForEach {
+        var: Ident,
+        collection: Expr,
+        body: Vec<Stmt>,
+        span: Span,
+    },
+    Try {
+        body: Vec<Stmt>,
+        except_body: Vec<Stmt>,
+        span: Span,
+    },
+    Raise {
+        value: Option<Expr>,
+        span: Span,
+    },
+    Return {
+        value: Option<Expr>,
+        span: Span,
+    },
+    Break {
+        span: Span,
+    },
+    Continue {
+        span: Span,
+    },
+    Goto {
+        label: Ident,
+        span: Span,
+    },
+    Label {
+        name: Ident,
+        span: Span,
+    },
+    Execute {
+        code: Expr,
+        span: Span,
+    },
+    AddHandler {
+        event: Expr,
+        handler: Expr,
+        span: Span,
+    },
+    RemoveHandler {
+        event: Expr,
+        handler: Expr,
+        span: Span,
+    },
 }
 
 impl Stmt {
@@ -186,28 +239,78 @@ pub struct StructField {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
-    Number { raw: String, span: Span },
-    String { raw: String, span: Span },
-    Date { raw: String, span: Span },
-    Bool { value: bool, span: Span },
-    Undefined { span: Span },
-    Null { span: Span },
-    Omitted { span: Span },
+    Number {
+        raw: String,
+        span: Span,
+    },
+    String {
+        raw: String,
+        span: Span,
+    },
+    Date {
+        raw: String,
+        span: Span,
+    },
+    Bool {
+        value: bool,
+        span: Span,
+    },
+    Undefined {
+        span: Span,
+    },
+    Null {
+        span: Span,
+    },
+    Omitted {
+        span: Span,
+    },
     Ident(Ident),
-    Member { object: Box<Expr>, name: Ident, span: Span },
-    Index { object: Box<Expr>, index: Box<Expr>, span: Span },
-    Call { callee: Box<Expr>, args: Vec<Expr>, span: Span },
+    Member {
+        object: Box<Expr>,
+        name: Ident,
+        span: Span,
+    },
+    Index {
+        object: Box<Expr>,
+        index: Box<Expr>,
+        span: Span,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+        span: Span,
+    },
     New {
         type_expr: Box<Expr>,
         parenthesized_type: bool,
         args: Vec<Expr>,
         span: Span,
     },
-    Ternary { condition: Box<Expr>, when_true: Box<Expr>, when_false: Box<Expr>, span: Span },
-    Unary { op: UnaryOp, operand: Box<Expr>, span: Span },
-    Binary { op: BinaryOp, left: Box<Expr>, right: Box<Expr>, span: Span },
-    ArrayLiteral { items: Vec<ArrayItem>, span: Span },
-    StructLiteral { fields: Vec<StructField>, span: Span },
+    Ternary {
+        condition: Box<Expr>,
+        when_true: Box<Expr>,
+        when_false: Box<Expr>,
+        span: Span,
+    },
+    Unary {
+        op: UnaryOp,
+        operand: Box<Expr>,
+        span: Span,
+    },
+    Binary {
+        op: BinaryOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+        span: Span,
+    },
+    ArrayLiteral {
+        items: Vec<ArrayItem>,
+        span: Span,
+    },
+    StructLiteral {
+        fields: Vec<StructField>,
+        span: Span,
+    },
 }
 
 impl Expr {

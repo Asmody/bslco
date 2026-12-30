@@ -1,10 +1,10 @@
 use crate::decode_utf16;
 use crate::encode_utf16;
+use crate::error::RuntimeError;
 use crate::heap::{Heap, HeapObject};
 use crate::ops;
 use crate::runtime::Runtime;
 use crate::value::{Value, ValueTag};
-use crate::error::RuntimeError;
 
 /// Source location attached to an explicitly raised error.
 #[derive(Debug, Clone, PartialEq, Eq)]

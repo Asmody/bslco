@@ -60,8 +60,7 @@ fn iso_format(rt: &mut Runtime) -> Value {
     let property = rt
         .global_property("ФорматДатыJSON")
         .expect("ФорматДатыJSON global property");
-    rt.member_get(property, "ISO")
-        .expect("ФорматДатыJSON.ISO")
+    rt.member_get(property, "ISO").expect("ФорматДатыJSON.ISO")
 }
 
 fn new_reader(rt: &mut Runtime, source: &str) -> Value {
@@ -185,12 +184,7 @@ fn date_diff_returns_int_or_decimal_and_ordering_uses_ticks() {
     let mut rt = Runtime::new();
     let base = base_date(&mut rt);
 
-    for (delta, expected) in [
-        ("0.5", "0.5"),
-        ("1.5", "1.5"),
-        ("0.25", "0.25"),
-        ("2", "2"),
-    ] {
+    for (delta, expected) in [("0.5", "0.5"), ("1.5", "1.5"), ("0.25", "0.25"), ("2", "2")] {
         let shifted = add_decimal(&mut rt, base, delta);
         let difference = diff_dates(&mut rt, shifted, base);
         let expected_diff = dec(&mut rt, expected);
@@ -405,7 +399,10 @@ fn iso_parser_and_timezone_conversion_helpers() {
     assert_eq!(naive.local_ticks(), base_ticks);
 
     let fractional = parse_iso_date("2026-02-01T15:30:45.1234567").expect("fractional iso");
-    assert_eq!(fractional.ticks, base_ticks, "fraction is truncated on parse");
+    assert_eq!(
+        fractional.ticks, base_ticks,
+        "fraction is truncated on parse"
+    );
     assert_eq!(fractional.zone, IsoDateZone::Naive);
 
     let utc = parse_iso_date("2026-02-01T15:30:45Z").expect("utc iso");
@@ -517,7 +514,10 @@ fn timezone_builtins_preserve_fraction_and_current_dates_are_whole_seconds() {
         .call_builtin("УниверсальноеВремя", &[fractional])
         .expect("УниверсальноеВремя");
     assert_eq!(utc.tag(), ValueTag::Date);
-    assert_eq!(date_ticks(utc), utc_from_local_ticks(date_ticks(fractional)));
+    assert_eq!(
+        date_ticks(utc),
+        utc_from_local_ticks(date_ticks(fractional))
+    );
     let round_trip = rt
         .call_builtin("МестноеВремя", &[utc])
         .expect("МестноеВремя roundtrip");
@@ -630,9 +630,7 @@ fn json_writer_serializes_dates_primitives_and_collections() {
     let writer = rt.new_object("ЗаписьJSON", &[]).expect("ЗаписьJSON");
     assert_eq!(type_name(&rt.heap, writer), "ЗаписьJSON");
     assert_eq!(text(&rt, writer), "ЗаписьJSON");
-    assert!(rt
-        .new_object("ЗаписьJSON", &[Value::int(1)])
-        .is_err());
+    assert!(rt.new_object("ЗаписьJSON", &[Value::int(1)]).is_err());
     rt.member_get(writer, "УстановитьСтроку")
         .expect("УстановитьСтроку bound method");
     rt.member_get(writer, "Закрыть")
@@ -667,7 +665,10 @@ fn json_writer_serializes_dates_primitives_and_collections() {
         "\"Дробная\": \"2026-02-01T15:30:45\"",
         "\"Пусто\": \"0001-01-01T00:00:00\"",
     ] {
-        assert!(output.contains(expected), "missing {expected:?} in {output:?}");
+        assert!(
+            output.contains(expected),
+            "missing {expected:?} in {output:?}"
+        );
     }
     assert!(!output.contains(".123"), "fraction leaked: {output}");
     assert!(!output.contains('Z'), "zone leaked: {output}");
@@ -675,9 +676,7 @@ fn json_writer_serializes_dates_primitives_and_collections() {
     assert!(!output.contains("\\u"), "Cyrillic escaped: {output}");
 
     let current_local = rt.call_builtin("ТекущаяДата", &[]).unwrap();
-    let current_utc = rt
-        .call_builtin("ТекущаяУниверсальнаяДата", &[])
-        .unwrap();
+    let current_utc = rt.call_builtin("ТекущаяУниверсальнаяДата", &[]).unwrap();
     let current = rt.alloc_structure_with(vec![
         ("ТекущаяДата".to_string(), current_local),
         ("УниверсальнаяДата".to_string(), current_utc),
@@ -740,10 +739,7 @@ fn json_writer_serializes_dates_primitives_and_collections() {
         .call_builtin("ПрочитатьJSON", &[reader])
         .expect("roundtrip JSON");
     rt.call_method(reader, "Закрыть", &[]).unwrap();
-    assert_eq!(
-        rt.member_get(parsed, "Число").unwrap().as_int(),
-        Some(42)
-    );
+    assert_eq!(rt.member_get(parsed, "Число").unwrap().as_int(), Some(42));
     let parsed_string = rt.member_get(parsed, "Строка").unwrap();
     assert_eq!(text(&rt, parsed_string), "Кавычка \" слэш \\ перенос");
 
@@ -768,14 +764,14 @@ fn json_writer_serializes_dates_primitives_and_collections() {
     assert!(rt
         .call_method(writer, "УстановитьСтроку", &[Value::int(1)])
         .is_err());
-    assert!(rt
-        .call_method(writer, "Закрыть", &[Value::int(1)])
-        .is_err());
+    assert!(rt.call_method(writer, "Закрыть", &[Value::int(1)]).is_err());
     assert!(matches!(
         rt.call_method(writer, "НеизвестныйМетод", &[]),
         Err(RuntimeError::UnknownMethod(_))
     ));
-    assert!(rt.call_builtin("ЗаписатьJSON", &[Value::int(1), base]).is_err());
+    assert!(rt
+        .call_builtin("ЗаписатьJSON", &[Value::int(1), base])
+        .is_err());
     assert!(rt.call_builtin("ЗаписатьJSON", &[writer]).is_err());
     assert!(rt
         .call_builtin("ЗаписатьJSON", &[writer, Value::int(1), Value::int(2)])
@@ -833,7 +829,7 @@ fn json_reader_named_dates_and_read_date_json() {
 
     let iso = iso_format(&mut rt);
     let names = ["a", "b", "c", "d", "e"];
-    let data = parse_json_with_dates(&mut rt, source, &names, Some(iso.clone()))
+    let data = parse_json_with_dates(&mut rt, source, &names, Some(iso))
         .expect("ПрочитатьJSON with date names");
     let expected_c = Value::date_ticks(local_from_utc_ticks(base_ticks));
     let expected_d = Value::date_ticks(local_from_utc_ticks(date_ticks(date(
@@ -849,7 +845,11 @@ fn json_reader_named_dates_and_read_date_json() {
     ] {
         let value = rt.member_get(data, key).unwrap();
         assert_eq!(value.tag(), ValueTag::Date, "field {key} must be a Date");
-        assert!(equal(&rt, value, expected), "field {key} = {}", text(&rt, value));
+        assert!(
+            equal(&rt, value, expected),
+            "field {key} = {}",
+            text(&rt, value)
+        );
         assert_eq!(
             date_ticks(value) % TICKS_PER_SECOND,
             0,
@@ -893,10 +893,7 @@ fn json_reader_named_dates_and_read_date_json() {
     let names = rt.alloc_array(vec![upper_name]);
     let iso = iso_format(&mut rt);
     let map_data = rt
-        .call_builtin(
-            "ПрочитатьJSON",
-            &[reader, Value::bool(true), names, iso],
-        )
+        .call_builtin("ПрочитатьJSON", &[reader, Value::bool(true), names, iso])
         .expect("map mode named dates");
     let key = s(&mut rt, "a");
     let value = rt.index_get(map_data, key).unwrap();
@@ -905,13 +902,7 @@ fn json_reader_named_dates_and_read_date_json() {
 
     // Invalid option combinations fail deterministically.
     let iso = iso_format(&mut rt);
-    assert!(parse_json_with_dates(
-        &mut rt,
-        r#"{"a":"not a date"}"#,
-        &["a"],
-        Some(iso),
-    )
-    .is_err());
+    assert!(parse_json_with_dates(&mut rt, r#"{"a":"not a date"}"#, &["a"], Some(iso),).is_err());
     assert!(parse_json_with_dates(
         &mut rt,
         r#"{"a":"2026-02-01T15:30:45"}"#,
@@ -943,13 +934,7 @@ fn json_reader_named_dates_and_read_date_json() {
         assert!(rt
             .call_builtin(
                 "ПрочитатьJSON",
-                &[
-                    reader,
-                    Value::bool(false),
-                    names,
-                    format,
-                    Value::bool(true),
-                ],
+                &[reader, Value::bool(false), names, format, Value::bool(true),],
             )
             .is_err());
     }
@@ -986,10 +971,7 @@ fn json_reader_named_dates_and_read_date_json() {
     let date_text = s(&mut rt, "2026-02-01T15:30:45");
     let iso = iso_format(&mut rt);
     assert!(rt
-        .call_builtin(
-            "ПрочитатьДатуJSON",
-            &[date_text, iso, Value::int(1)],
-        )
+        .call_builtin("ПрочитатьДатуJSON", &[date_text, iso, Value::int(1)],)
         .is_err());
     assert!(rt
         .call_builtin("ПрочитатьДатуJSON", &[date_text, Value::int(1)])

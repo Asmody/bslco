@@ -30,7 +30,6 @@ pub(super) fn helper_declaration(spec: &HelperSpec) -> String {
     )
 }
 
-
 fn sanitize_file_component(name: &str) -> String {
     let mut out = String::new();
     for ch in name.chars() {

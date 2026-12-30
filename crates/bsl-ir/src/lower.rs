@@ -63,7 +63,12 @@ pub fn lower_program(program: &LinkedProgram) -> ProgramLowerResult {
             .module_exports(id)
             .map(|exports| exports.name.clone())
             .unwrap_or_else(|| format!("module_{id}"));
-        modules.push(lower_module_into(hir, &module_name, Some(id), &mut diagnostics));
+        modules.push(lower_module_into(
+            hir,
+            &module_name,
+            Some(id),
+            &mut diagnostics,
+        ));
     }
     let mut items = diagnostics.into_vec();
     items.sort_by_key(|d| (d.span.source.0, d.span.start, d.span.end));
@@ -200,7 +205,9 @@ fn lower_default_thunk(
         id: 0,
         handler: false,
         ops,
-        terminator: AirTerminator::Return { value: Some(result) },
+        terminator: AirTerminator::Return {
+            value: Some(result),
+        },
         span,
     };
     AirFunction {
@@ -217,7 +224,11 @@ fn lower_default_thunk(
     }
 }
 
-fn lower_literal_value(expr: &HirExpr, ops: &mut Vec<AirOp>, next_value: &mut u32) -> Option<ValueId> {
+fn lower_literal_value(
+    expr: &HirExpr,
+    ops: &mut Vec<AirOp>,
+    next_value: &mut u32,
+) -> Option<ValueId> {
     let push_const = |value: AirConst, next_value: &mut u32, ops: &mut Vec<AirOp>| -> ValueId {
         let dest = *next_value;
         *next_value += 1;
@@ -229,8 +240,12 @@ fn lower_literal_value(expr: &HirExpr, ops: &mut Vec<AirOp>, next_value: &mut u3
         dest
     };
     match expr {
-        HirExpr::Number { raw, .. } => Some(push_const(AirConst::Number(raw.clone()), next_value, ops)),
-        HirExpr::String { raw, .. } => Some(push_const(AirConst::String(raw.clone()), next_value, ops)),
+        HirExpr::Number { raw, .. } => {
+            Some(push_const(AirConst::Number(raw.clone()), next_value, ops))
+        }
+        HirExpr::String { raw, .. } => {
+            Some(push_const(AirConst::String(raw.clone()), next_value, ops))
+        }
         HirExpr::Date { raw, .. } => Some(push_const(AirConst::Date(raw.clone()), next_value, ops)),
         HirExpr::Bool { value, .. } => Some(push_const(AirConst::Bool(*value), next_value, ops)),
         HirExpr::Undefined { .. } => Some(push_const(AirConst::Undefined, next_value, ops)),
@@ -592,7 +607,9 @@ impl<'a> FunctionLowerer<'a> {
                 HirStmt::ForEach { body, .. } => {
                     self.collect_labels(body, seen, depth + 1, catch_depth, recursion + 1);
                 }
-                HirStmt::Try { body, except_body, .. } => {
+                HirStmt::Try {
+                    body, except_body, ..
+                } => {
                     self.collect_labels(body, seen, depth, catch_depth, recursion + 1);
                     self.collect_labels(except_body, seen, depth, catch_depth + 1, recursion + 1);
                 }
@@ -626,10 +643,7 @@ impl<'a> FunctionLowerer<'a> {
                 for symbol in symbols {
                     let slot = self.slot_for(*symbol);
                     let undef = self.emit_const(AirConst::Undefined);
-                    self.push(AirInstr::SlotSet {
-                        slot,
-                        value: undef,
-                    });
+                    self.push(AirInstr::SlotSet { slot, value: undef });
                 }
             }
             HirStmt::Assign { target, value, .. } => self.lower_assign(target, value),
@@ -641,7 +655,9 @@ impl<'a> FunctionLowerer<'a> {
                 else_branch,
                 ..
             } => self.lower_if(branches, else_branch),
-            HirStmt::While { condition, body, .. } => self.lower_while(condition, body),
+            HirStmt::While {
+                condition, body, ..
+            } => self.lower_while(condition, body),
             HirStmt::For {
                 counter,
                 from,
@@ -679,7 +695,11 @@ impl<'a> FunctionLowerer<'a> {
                     self.emit_end_try(exits);
                     self.set_terminator(AirTerminator::Jump(loop_target.break_block));
                 } else {
-                    self.diag(*span, "air.break_outside_loop", "Оператор Прервать вне цикла");
+                    self.diag(
+                        *span,
+                        "air.break_outside_loop",
+                        "Оператор Прервать вне цикла",
+                    );
                 }
             }
             HirStmt::Continue { span } => {
@@ -717,7 +737,11 @@ impl<'a> FunctionLowerer<'a> {
                     self.emit_end_try(self.catch_depth.saturating_sub(target.catch_depth));
                     self.set_terminator(AirTerminator::Jump(target.block));
                 } else {
-                    self.diag(*span, "air.unknown_label", format!("Неизвестная метка '{}'", label));
+                    self.diag(
+                        *span,
+                        "air.unknown_label",
+                        format!("Неизвестная метка '{}'", label),
+                    );
                 }
             }
             HirStmt::Label { name, .. } => {
@@ -781,19 +805,19 @@ impl<'a> FunctionLowerer<'a> {
             args: Vec::new(),
         });
         self.push(AirInstr::SlotSet {
-            slot: result_slot.clone(),
+            slot: result_slot,
             value: array,
         });
         for item in items {
             if item.spread {
                 let source = self.lower_expr(&item.value);
-                self.lower_spread_iteration(result_slot.clone(), source, item.span, false);
+                self.lower_spread_iteration(result_slot, source, item.span, false);
             } else {
                 let value = self.lower_expr(&item.value);
                 let receiver = self.alloc_value();
                 self.push(AirInstr::SlotGet {
                     dest: receiver,
-                    slot: result_slot.clone(),
+                    slot: result_slot,
                 });
                 self.emit_dynamic_member_call(receiver, "Добавить", vec![value]);
             }
@@ -806,11 +830,7 @@ impl<'a> FunctionLowerer<'a> {
         dest
     }
 
-    fn lower_struct_literal(
-        &mut self,
-        struct_type: TypeId,
-        fields: &[HirStructField],
-    ) -> ValueId {
+    fn lower_struct_literal(&mut self, struct_type: TypeId, fields: &[HirStructField]) -> ValueId {
         let result_slot = self.temp_slot("struct_literal");
         let structure = self.alloc_value();
         self.push(AirInstr::New {
@@ -822,21 +842,21 @@ impl<'a> FunctionLowerer<'a> {
             args: Vec::new(),
         });
         self.push(AirInstr::SlotSet {
-            slot: result_slot.clone(),
+            slot: result_slot,
             value: structure,
         });
         let has_spread = fields.iter().any(|field| field.spread);
         for field in fields {
             if field.spread {
                 let source = self.lower_expr(&field.value);
-                self.lower_spread_iteration(result_slot.clone(), source, field.span, true);
+                self.lower_spread_iteration(result_slot, source, field.span, true);
             } else {
                 let key = self.emit_const(AirConst::String(quote_string_literal(&field.key)));
                 let value = self.lower_expr(&field.value);
                 let receiver = self.alloc_value();
                 self.push(AirInstr::SlotGet {
                     dest: receiver,
-                    slot: result_slot.clone(),
+                    slot: result_slot,
                 });
                 if has_spread {
                     self.emit_dynamic_member_call(receiver, "Удалить", vec![key]);
@@ -1072,9 +1092,7 @@ impl<'a> FunctionLowerer<'a> {
                 });
                 dest
             }
-            HirExpr::Index {
-                object, index, ..
-            } => {
+            HirExpr::Index { object, index, .. } => {
                 let object = self.lower_expr(object);
                 let index = self.lower_expr(index);
                 let dest = self.alloc_value();
@@ -1109,14 +1127,13 @@ impl<'a> FunctionLowerer<'a> {
                         export: *export,
                         name: name.clone(),
                     },
-                    HirCallTarget::Dynamic(callee) => AirCallTarget::Dynamic(self.lower_expr(callee)),
+                    HirCallTarget::Dynamic(callee) => {
+                        AirCallTarget::Dynamic(self.lower_expr(callee))
+                    }
                 };
                 let mut args_lowered = Vec::with_capacity(args.len());
                 for (index, arg) in args.iter().enumerate() {
-                    let mode = arg_modes
-                        .get(index)
-                        .copied()
-                        .unwrap_or(HirArgMode::Value);
+                    let mode = arg_modes.get(index).copied().unwrap_or(HirArgMode::Value);
                     let value = match mode {
                         HirArgMode::Value => self.lower_expr(arg),
                         HirArgMode::ByRef => self.lower_ref_arg(arg),
@@ -1171,24 +1188,15 @@ impl<'a> FunctionLowerer<'a> {
                 op, left, right, ..
             } => match op {
                 BinaryOp::And | BinaryOp::Or => self.lower_short_circuit(*op, left, right),
-                _ => {
-                    let left = self.lower_expr(left);
-                    let right = self.lower_expr(right);
-                    let dest = self.alloc_value();
-                    self.push(AirInstr::Binary {
-                        dest,
-                        op: *op,
-                        left,
-                        right,
-                    });
-                    dest
-                }
+                _ => self.lower_binary_chain(expr),
             },
             HirExpr::ArrayLiteral {
                 array_type, items, ..
             } => self.lower_array_literal(*array_type, items),
             HirExpr::StructLiteral {
-                struct_type, fields, ..
+                struct_type,
+                fields,
+                ..
             } => self.lower_struct_literal(*struct_type, fields),
         }
     }
@@ -1211,9 +1219,7 @@ impl<'a> FunctionLowerer<'a> {
                 });
                 dest
             }
-            HirExpr::Index {
-                object, index, ..
-            } => {
+            HirExpr::Index { object, index, .. } => {
                 let object = self.lower_expr(object);
                 let index = self.lower_expr(index);
                 let dest = self.alloc_value();
@@ -1251,9 +1257,7 @@ impl<'a> FunctionLowerer<'a> {
                     value,
                 });
             }
-            HirExpr::Index {
-                object, index, ..
-            } => {
+            HirExpr::Index { object, index, .. } => {
                 let object = self.lower_expr(object);
                 let index = self.lower_expr(index);
                 let value = self.lower_expr(value);
@@ -1287,9 +1291,7 @@ impl<'a> FunctionLowerer<'a> {
                     value,
                 });
             }
-            HirExpr::Index {
-                object, index, ..
-            } => {
+            HirExpr::Index { object, index, .. } => {
                 let object = self.lower_expr(object);
                 let index = self.lower_expr(index);
                 self.push(AirInstr::IndexSet {
@@ -1327,14 +1329,14 @@ impl<'a> FunctionLowerer<'a> {
         self.switch_to(then_block);
         let value = self.lower_expr(when_true);
         self.push(AirInstr::SlotSet {
-            slot: result_slot.clone(),
+            slot: result_slot,
             value,
         });
         self.set_terminator(AirTerminator::Jump(merge));
         self.switch_to(else_block);
         let value = self.lower_expr(when_false);
         self.push(AirInstr::SlotSet {
-            slot: result_slot.clone(),
+            slot: result_slot,
             value,
         });
         self.set_terminator(AirTerminator::Jump(merge));
@@ -1345,6 +1347,34 @@ impl<'a> FunctionLowerer<'a> {
             slot: result_slot,
         });
         dest
+    }
+
+    /// Lowers a non-short-circuit binary expression by walking its left
+    /// spine iteratively, so long left-associative chains (`a + b + c + ...`)
+    /// don't recurse once per operand and don't count as expression nesting.
+    fn lower_binary_chain(&mut self, root: &HirExpr) -> ValueId {
+        let mut spine: Vec<(BinaryOp, &HirExpr)> = Vec::new();
+        let mut cursor: &HirExpr = root;
+        while let HirExpr::Binary {
+            op, left, right, ..
+        } = cursor
+        {
+            spine.push((*op, right.as_ref()));
+            cursor = left.as_ref();
+        }
+        let mut left_value = self.lower_expr(cursor);
+        for (op, right) in spine.into_iter().rev() {
+            let right_value = self.lower_expr(right);
+            let dest = self.alloc_value();
+            self.push(AirInstr::Binary {
+                dest,
+                op,
+                left: left_value,
+                right: right_value,
+            });
+            left_value = dest;
+        }
+        left_value
     }
 
     fn lower_short_circuit(&mut self, op: BinaryOp, left: &HirExpr, right: &HirExpr) -> ValueId {
@@ -1369,7 +1399,7 @@ impl<'a> FunctionLowerer<'a> {
         self.switch_to(short_block);
         let value = self.emit_const(AirConst::Bool(op == BinaryOp::Or));
         self.push(AirInstr::SlotSet {
-            slot: result_slot.clone(),
+            slot: result_slot,
             value,
         });
         self.set_terminator(AirTerminator::Jump(merge));
@@ -1378,7 +1408,7 @@ impl<'a> FunctionLowerer<'a> {
         let dest = self.alloc_value();
         self.push(AirInstr::ToBool { dest, value: right });
         self.push(AirInstr::SlotSet {
-            slot: result_slot.clone(),
+            slot: result_slot,
             value: dest,
         });
         self.set_terminator(AirTerminator::Jump(merge));
@@ -1391,7 +1421,11 @@ impl<'a> FunctionLowerer<'a> {
         dest
     }
 
-    fn lower_if(&mut self, branches: &[(HirExpr, Vec<HirStmt>)], else_branch: &Option<Vec<HirStmt>>) {
+    fn lower_if(
+        &mut self,
+        branches: &[(HirExpr, Vec<HirStmt>)],
+        else_branch: &Option<Vec<HirStmt>>,
+    ) {
         let stmt_span = self.current_span;
         let end = self.new_block();
         for (condition, body) in branches {
@@ -1477,13 +1511,13 @@ impl<'a> FunctionLowerer<'a> {
         let from_value = self.lower_expr(from);
         let counter_slot = self.slot_for(symbol);
         self.push(AirInstr::SlotSet {
-            slot: counter_slot.clone(),
+            slot: counter_slot,
             value: from_value,
         });
         let to_value = self.lower_expr(to);
         let to_slot = self.temp_slot("for_to");
         self.push(AirInstr::SlotSet {
-            slot: to_slot.clone(),
+            slot: to_slot,
             value: to_value,
         });
         let header = self.new_block();
@@ -1529,7 +1563,7 @@ impl<'a> FunctionLowerer<'a> {
         let current = self.alloc_value();
         self.push(AirInstr::SlotGet {
             dest: current,
-            slot: counter_slot.clone(),
+            slot: counter_slot,
         });
         let one = self.emit_const(AirConst::Number("1".to_string()));
         let next = self.alloc_value();

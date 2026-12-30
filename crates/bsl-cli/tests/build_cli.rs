@@ -253,8 +253,7 @@ fn aot_test_command_runs_passing_script_without_path_line() {
         "stdout: {stdout}\nstderr: {stderr}"
     );
     assert_eq!(
-        stdout,
-        "AOT-REPORT total=1 passed=1 failed=0 checks=1\n",
+        stdout, "AOT-REPORT total=1 passed=1 failed=0 checks=1\n",
         "stdout must contain only child output"
     );
     assert!(stderr.is_empty(), "stderr: {stderr}");
@@ -293,8 +292,7 @@ fn aot_test_command_resolves_relative_output_before_changing_child_cwd() {
         "stdout: {stdout}\nstderr: {stderr}"
     );
     assert_eq!(
-        stdout,
-        "AOT-REPORT total=1 passed=1 failed=0 checks=1\n",
+        stdout, "AOT-REPORT total=1 passed=1 failed=0 checks=1\n",
         "stdout must contain only child output"
     );
     assert!(stderr.is_empty(), "stderr: {stderr}");
@@ -346,8 +344,7 @@ fn aot_test_command_runs_script_in_its_own_directory_for_relative_fixtures() {
         "stdout: {stdout}\nstderr: {stderr}"
     );
     assert_eq!(
-        stdout,
-        "AOT-REPORT total=1 passed=1 failed=0 checks=2\n",
+        stdout, "AOT-REPORT total=1 passed=1 failed=0 checks=2\n",
         "stdout must contain only child output"
     );
     assert!(stderr.is_empty(), "stderr: {stderr}");
@@ -437,8 +434,7 @@ fn aot_test_command_propagates_child_failures_and_exit_codes() {
     );
     assert!(stdout.is_empty(), "stdout: {stdout}");
     assert_eq!(
-        stderr,
-        "В таблице экспортов не найден метод 'ПолучитьСписокТестов'\n",
+        stderr, "В таблице экспортов не найден метод 'ПолучитьСписокТестов'\n",
         "stderr must forward child stderr exactly"
     );
 }
@@ -465,7 +461,10 @@ fn aot_test_command_usage_and_build_errors() {
     let stderr = String::from_utf8_lossy(&no_args.stderr);
     assert!(stderr.contains("usage: bslco aot-test"), "stderr: {stderr}");
 
-    let unknown = bslco().args(["aot-test", "x.os", "--bogus"]).output().unwrap();
+    let unknown = bslco()
+        .args(["aot-test", "x.os", "--bogus"])
+        .output()
+        .unwrap();
     assert_eq!(unknown.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&unknown.stderr);
     assert!(stderr.contains("usage: bslco aot-test"), "stderr: {stderr}");

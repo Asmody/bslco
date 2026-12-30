@@ -431,13 +431,7 @@ fn default_arguments_evaluate_thunks_and_handle_omitted_arguments() {
     let omitted = run_export(&files, "main", "ТестПропуска", vec![]).unwrap();
     assert_eq!(omitted.as_int(), Some(12));
 
-    let explicit = run_export(
-        &files,
-        "main",
-        "Сумма",
-        vec![Value::int(2), Value::int(3)],
-    )
-    .unwrap();
+    let explicit = run_export(&files, "main", "Сумма", vec![Value::int(2), Value::int(3)]).unwrap();
     assert_eq!(explicit.as_int(), Some(5));
 
     let unary_default = run_export(&files, "main", "Минус", vec![]).unwrap();
@@ -480,13 +474,7 @@ fn missing_required_and_extra_arguments_raise_bsl_exceptions() {
         other => panic!("expected BslException, got {other:?}"),
     }
 
-    let extra = run_export(
-        &files,
-        "main",
-        "Один",
-        vec![Value::int(1), Value::int(2)],
-    )
-    .unwrap_err();
+    let extra = run_export(&files, "main", "Один", vec![Value::int(1), Value::int(2)]).unwrap_err();
     match extra {
         VmError::BslException { message, .. } => {
             assert!(
@@ -497,13 +485,8 @@ fn missing_required_and_extra_arguments_raise_bsl_exceptions() {
         other => panic!("expected BslException, got {other:?}"),
     }
 
-    let omitted_required = run_export(
-        &files,
-        "main",
-        "Обязательный",
-        vec![Value::omitted()],
-    )
-    .expect("an omitted argument slot is supplied as Undefined");
+    let omitted_required = run_export(&files, "main", "Обязательный", vec![Value::omitted()])
+        .expect("an omitted argument slot is supplied as Undefined");
     assert_eq!(omitted_required.tag(), ValueTag::Undefined);
 }
 
@@ -592,7 +575,8 @@ fn foreach_iterates_array_closes_on_return_and_on_error() {
 fn unsupported_execute_this_and_global_property_behaviour() {
     let files = [("main.os", UNSUPPORTED_SOURCE)];
 
-    for function in ["ТестДобавитьОбработчик", "ТестУдалитьОбработчик"] {
+    for function in ["ТестДобавитьОбработчик", "ТестУдалитьОбработчик"]
+    {
         let error = run_export(&files, "main", function, vec![]).unwrap_err();
         match error {
             VmError::BslException { message, .. } => {
@@ -621,7 +605,10 @@ fn unsupported_execute_this_and_global_property_behaviour() {
         } => {
             assert_eq!(*module, 0);
             assert_eq!(type_name, "main");
-            assert!(fields.is_none(), "default module instance shares module globals");
+            assert!(
+                fields.is_none(),
+                "default module instance shares module globals"
+            );
         }
         other => panic!("expected ScriptInstance, got {other:?}"),
     }
@@ -788,11 +775,13 @@ fn shared_literal_decoders_match_vm_constant_rules() {
         DateLiteral::Date(1_704_067_200)
     );
     assert_eq!(
-        parse_date_literal("'2024 год 01 месяц 01 число 12 часов 00 минут 30 секунд'")
-            .unwrap(),
+        parse_date_literal("'2024 год 01 месяц 01 число 12 часов 00 минут 30 секунд'").unwrap(),
         DateLiteral::Date(1_704_110_430)
     );
-    assert_eq!(parse_date_literal("'00000000'").unwrap(), DateLiteral::Empty);
+    assert_eq!(
+        parse_date_literal("'00000000'").unwrap(),
+        DateLiteral::Empty
+    );
     assert_eq!(
         parse_date_literal("'00000000000000'").unwrap(),
         DateLiteral::Empty
@@ -802,7 +791,10 @@ fn shared_literal_decoders_match_vm_constant_rules() {
     assert!(parse_date_literal("'123'").is_err());
 
     assert_eq!(parse_number_literal("42").unwrap(), NumberLiteral::Int(42));
-    assert_eq!(parse_number_literal("  -7 ").unwrap(), NumberLiteral::Int(-7));
+    assert_eq!(
+        parse_number_literal("  -7 ").unwrap(),
+        NumberLiteral::Int(-7)
+    );
     match parse_number_literal("1e3").unwrap() {
         NumberLiteral::Decimal(decimal) => assert_eq!(decimal.to_string(), "1000"),
         other => panic!("expected Decimal, got {other:?}"),
@@ -818,5 +810,8 @@ fn shared_literal_decoders_match_vm_constant_rules() {
         other => panic!("expected Decimal, got {other:?}"),
     }
     assert!(parse_number_literal("1e100000").is_err());
-    assert!(parse_number_literal("17.").is_err());
+    match parse_number_literal("17.").unwrap() {
+        NumberLiteral::Int(17) => {}
+        other => panic!("expected Int(17), got {other:?}"),
+    }
 }

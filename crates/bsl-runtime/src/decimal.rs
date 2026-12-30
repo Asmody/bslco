@@ -44,7 +44,10 @@ fn rescale(mantissa: i128, shift: u8) -> Result<i128, RuntimeError> {
 
 impl Decimal {
     pub const fn from_i64(value: i64) -> Decimal {
-        Decimal { mantissa: value as i128, scale: 0 }
+        Decimal {
+            mantissa: value as i128,
+            scale: 0,
+        }
     }
 
     /// Returns the normalized `(mantissa, scale)` pair used for hashing.
@@ -145,7 +148,10 @@ impl Decimal {
                 scale += 1;
             }
             if pos == frac_start {
-                return Err(invalid(format!("пустая дробная часть в числе {:?}", display())));
+                return Err(invalid(format!(
+                    "пустая дробная часть в числе {:?}",
+                    display()
+                )));
             }
         }
         if pos < bytes.len() && matches!(bytes[pos], b'e' | b'E') {
@@ -179,9 +185,16 @@ impl Decimal {
                 pos += 1;
             }
             if pos == exp_start {
-                return Err(invalid(format!("пустая экспонента в числе {:?}", display())));
+                return Err(invalid(format!(
+                    "пустая экспонента в числе {:?}",
+                    display()
+                )));
             }
-            let signed_exponent = if exponent_negative { -exponent } else { exponent };
+            let signed_exponent = if exponent_negative {
+                -exponent
+            } else {
+                exponent
+            };
             let final_scale = scale - i128::from(signed_exponent);
             if final_scale < 0 {
                 let extra = (-final_scale) as u128;
@@ -204,7 +217,10 @@ impl Decimal {
             }
         }
         if pos != bytes.len() {
-            return Err(invalid(format!("недопустимый символ в числе {:?}", display())));
+            return Err(invalid(format!(
+                "недопустимый символ в числе {:?}",
+                display()
+            )));
         }
         if negative {
             mantissa = mantissa.checked_neg().ok_or_else(overflow)?;
@@ -255,7 +271,10 @@ impl Decimal {
     }
 
     pub fn mul(&self, other: &Decimal) -> Result<Decimal, RuntimeError> {
-        let product = self.mantissa.checked_mul(other.mantissa).ok_or_else(overflow)?;
+        let product = self
+            .mantissa
+            .checked_mul(other.mantissa)
+            .ok_or_else(overflow)?;
         let mut mantissa = product;
         let mut scale = self.scale as u32 + other.scale as u32;
         while scale > MAX_SCALE as u32 && mantissa % 10 == 0 {
@@ -288,6 +307,19 @@ impl Decimal {
         };
         let quotient = numerator.checked_div(denominator).ok_or_else(overflow)?;
         Decimal::from_parts(quotient, target)
+    }
+
+    /// Remainder with C# decimal semantics: `self - other * trunc(self/other)`,
+    /// so the result keeps the sign of the dividend (`5.5 % 2 = 1.5`,
+    /// `-5.5 % 2 = -1.5`). Truncation happens on the 12-digit division
+    /// quotient, matching how integer division rounds toward zero.
+    pub fn rem(&self, other: &Decimal) -> Result<Decimal, RuntimeError> {
+        let quotient = self.div(other)?;
+        let factor = pow10(quotient.scale as u32).ok_or_else(overflow)?;
+        let truncated = quotient.mantissa / factor;
+        let whole = Decimal::from_parts(truncated, 0)?;
+        let product = other.mul(&whole)?;
+        self.sub(&product)
     }
 
     pub fn neg(&self) -> Result<Decimal, RuntimeError> {

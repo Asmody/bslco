@@ -80,18 +80,10 @@ fn str_starts_with_and_ends_with_match_reference_cases() {
     let missing = s(&mut rt, "Тест");
     let one = s(&mut rt, "1");
 
-    assert!(bool_call(
-        &mut rt,
-        "СтрНачинаетсяС",
-        &[haystack, prefix]
-    ));
+    assert!(bool_call(&mut rt, "СтрНачинаетсяС", &[haystack, prefix]));
     assert!(bool_call(&mut rt, "StrStartsWith", &[haystack, prefix]));
     assert!(bool_call(&mut rt, "strstartswith", &[haystack, prefix]));
-    assert!(!bool_call(
-        &mut rt,
-        "СтрНачинаетсяС",
-        &[haystack, missing]
-    ));
+    assert!(!bool_call(&mut rt, "СтрНачинаетсяС", &[haystack, missing]));
     assert!(bool_call(&mut rt, "СТРНАЧИНАЕТСЯС", &[haystack, prefix]));
 
     assert!(bool_call(
@@ -163,13 +155,17 @@ fn str_split_matches_reference_cases() {
     assert_eq!(count(&mut rt, result), 1);
     assert_eq!(array_texts(&mut rt, result), vec![""]);
 
-    let result =
-        call(&mut rt, "СтрРазделить", &[empty, separator, Value::bool(false)]).expect("no empties");
+    let result = call(
+        &mut rt,
+        "СтрРазделить",
+        &[empty, separator, Value::bool(false)],
+    )
+    .expect("no empties");
     assert_eq!(count(&mut rt, result), 0);
 
     let empty_separator = s(&mut rt, "");
-    let result = call(&mut rt, "СтрРазделить", &[source, empty_separator])
-        .expect("empty separator");
+    let result =
+        call(&mut rt, "СтрРазделить", &[source, empty_separator]).expect("empty separator");
     assert_eq!(count(&mut rt, result), 1);
     assert_eq!(array_texts(&mut rt, result), vec!["0,1,2,3,4,5"]);
 
@@ -181,10 +177,7 @@ fn str_split_matches_reference_cases() {
     )
     .expect("skip empty pieces");
     assert_eq!(count(&mut rt, result), 5);
-    assert_eq!(
-        array_texts(&mut rt, result),
-        vec!["0", "1", "2", "4", "5"]
-    );
+    assert_eq!(array_texts(&mut rt, result), vec!["0", "1", "2", "4", "5"]);
 
     let result = call(
         &mut rt,
@@ -206,19 +199,27 @@ fn str_split_matches_reference_cases() {
 fn str_split_treats_undefined_and_omitted_as_empty_strings() {
     let mut rt = Runtime::new();
 
-    let result = call(&mut rt, "СтрРазделить", &[Value::undefined(), Value::undefined()])
-        .expect("undefined args");
+    let result = call(
+        &mut rt,
+        "СтрРазделить",
+        &[Value::undefined(), Value::undefined()],
+    )
+    .expect("undefined args");
     assert_eq!(count(&mut rt, result), 1);
     assert_eq!(array_texts(&mut rt, result), vec![""]);
 
-    let result = call(&mut rt, "СтрРазделить", &[Value::omitted(), Value::omitted()])
-        .expect("omitted args");
+    let result = call(
+        &mut rt,
+        "СтрРазделить",
+        &[Value::omitted(), Value::omitted()],
+    )
+    .expect("omitted args");
     assert_eq!(count(&mut rt, result), 1);
     assert_eq!(array_texts(&mut rt, result), vec![""]);
 
     let separator = s(&mut rt, ",");
-    let result = call(&mut rt, "СтрРазделить", &[Value::undefined(), separator])
-        .expect("undefined source");
+    let result =
+        call(&mut rt, "СтрРазделить", &[Value::undefined(), separator]).expect("undefined source");
     assert_eq!(count(&mut rt, result), 1);
 
     let result = call(
@@ -237,10 +238,7 @@ fn str_split_handles_multichar_separator() {
     let separator = s(&mut rt, "--");
     let result = call(&mut rt, "СтрРазделить", &[source, separator]).expect("split");
 
-    assert_eq!(
-        array_texts(&mut rt, result),
-        vec!["a", "b", "", "c"]
-    );
+    assert_eq!(array_texts(&mut rt, result), vec!["a", "b", "", "c"]);
 }
 
 #[test]
@@ -368,7 +366,11 @@ fn str_template_rejects_invalid_placeholders_and_extra_parameters() {
 
     let template = s(&mut rt, "тест %1 тест");
     assert_bsl_error(
-        call(&mut rt, "СтрШаблон", &[template, Value::int(1), Value::int(2)]),
+        call(
+            &mut rt,
+            "СтрШаблон",
+            &[template, Value::int(1), Value::int(2)],
+        ),
         "extra parameter",
     );
 
@@ -381,11 +383,7 @@ fn str_template_rejects_invalid_placeholders_and_extra_parameters() {
 #[test]
 fn str_join_matches_reference_cases() {
     let mut rt = Runtime::new();
-    let items = vec![
-        s(&mut rt, "Один"),
-        s(&mut rt, "Два"),
-        s(&mut rt, "Три"),
-    ];
+    let items = vec![s(&mut rt, "Один"), s(&mut rt, "Два"), s(&mut rt, "Три")];
     let array = rt.alloc_array(items);
 
     let result = call(&mut rt, "СтрСоединить", &[array]).expect("join without separator");
@@ -395,12 +393,8 @@ fn str_join_matches_reference_cases() {
     let result = call(&mut rt, "СтрСоединить", &[array, separator]).expect("join with separator");
     assert_eq!(text(&rt, result), "Один, Два, Три");
 
-    let result = call(
-        &mut rt,
-        "СтрСоединить",
-        &[array, Value::undefined()],
-    )
-    .expect("undefined separator");
+    let result =
+        call(&mut rt, "СтрСоединить", &[array, Value::undefined()]).expect("undefined separator");
     assert_eq!(text(&rt, result), "ОдинДваТри");
 }
 
@@ -431,14 +425,8 @@ fn str_find_matches_reference_cases() {
     let comma = s(&mut rt, ",");
     let percent = s(&mut rt, "%");
 
-    assert_eq!(
-        int_call(&mut rt, "СтрНайти", &[haystack, comma]),
-        5
-    );
-    assert_eq!(
-        int_call(&mut rt, "СтрНайти", &[haystack, percent]),
-        0
-    );
+    assert_eq!(int_call(&mut rt, "СтрНайти", &[haystack, comma]), 5);
+    assert_eq!(int_call(&mut rt, "СтрНайти", &[haystack, percent]), 0);
 
     let abc = s(&mut rt, "abc");
     let a = s(&mut rt, "a");
@@ -545,7 +533,13 @@ fn str_find_handles_empty_strings_and_limits() {
         int_call(
             &mut rt,
             "СтрНайти",
-            &[numbers, comma, Value::omitted(), Value::omitted(), Value::int(3)]
+            &[
+                numbers,
+                comma,
+                Value::omitted(),
+                Value::omitted(),
+                Value::int(3)
+            ]
         ),
         0
     );
@@ -624,10 +618,7 @@ fn str_find_and_find_alias_use_utf16_positions() {
     let comma = s(&mut rt, ",");
     assert_eq!(int_call(&mut rt, "Найти", &[haystack, comma]), 5);
     let percent = s(&mut rt, "%");
-    assert_eq!(
-        int_call(&mut rt, "Найти", &[haystack, percent]),
-        0
-    );
+    assert_eq!(int_call(&mut rt, "Найти", &[haystack, percent]), 0);
 }
 
 #[test]
@@ -635,27 +626,19 @@ fn substring_matches_reference_boundary_cases() {
     let mut rt = Runtime::new();
     let source = s(&mut rt, "Привет");
 
-    for (pos, len, expected) in [
-        (1, 6, "Привет"),
-        (1, 5, "Приве"),
-        (5, 4, "ет"),
-        (6, 1, "т"),
-    ] {
-        let result = call(
-            &mut rt,
-            "Сред",
-            &[source, Value::int(pos), Value::int(len)],
-        )
-        .unwrap_or_else(|error| panic!("Сред({pos},{len}) failed: {error}"));
+    for (pos, len, expected) in [(1, 6, "Привет"), (1, 5, "Приве"), (5, 4, "ет"), (6, 1, "т")]
+    {
+        let result = call(&mut rt, "Сред", &[source, Value::int(pos), Value::int(len)])
+            .unwrap_or_else(|error| panic!("Сред({pos},{len}) failed: {error}"));
         assert_eq!(text(&rt, result), expected);
     }
 
-    let empty_result = call(&mut rt, "Сред", &[source, Value::int(2), Value::int(0)])
-        .expect("zero length");
+    let empty_result =
+        call(&mut rt, "Сред", &[source, Value::int(2), Value::int(0)]).expect("zero length");
     assert_eq!(text(&rt, empty_result), "");
 
-    let clamped = call(&mut rt, "Сред", &[source, Value::int(2), Value::int(100)])
-        .expect("clamped length");
+    let clamped =
+        call(&mut rt, "Сред", &[source, Value::int(2), Value::int(100)]).expect("clamped length");
     assert_eq!(text(&rt, clamped), "ривет");
 }
 
@@ -695,22 +678,10 @@ fn nstr_matches_reference_cases() {
     let en = s(&mut rt, "en");
     let unknown = s(&mut rt, "unkn");
 
-    assert_eq!(
-        string_call(&mut rt, "НСтр", &[template, ru]),
-        "Строка1"
-    );
-    assert_eq!(
-        string_call(&mut rt, "НСтр", &[template, en]),
-        "Строка2"
-    );
-    assert_eq!(
-        string_call(&mut rt, "НСтр", &[template, unknown]),
-        ""
-    );
-    assert_eq!(
-        string_call(&mut rt, "НСтр", &[template]),
-        "Строка1"
-    );
+    assert_eq!(string_call(&mut rt, "НСтр", &[template, ru]), "Строка1");
+    assert_eq!(string_call(&mut rt, "НСтр", &[template, en]), "Строка2");
+    assert_eq!(string_call(&mut rt, "НСтр", &[template, unknown]), "");
+    assert_eq!(string_call(&mut rt, "НСтр", &[template]), "Строка1");
     assert_eq!(
         string_call(&mut rt, "НСтр", &[template, Value::undefined()]),
         "Строка1"
@@ -721,30 +692,18 @@ fn nstr_matches_reference_cases() {
     );
 
     let upper = s(&mut rt, "EN");
-    assert_eq!(
-        string_call(&mut rt, "нстр", &[template, upper]),
-        "Строка2"
-    );
+    assert_eq!(string_call(&mut rt, "нстр", &[template, upper]), "Строка2");
 }
 
 #[test]
 fn nstr_handles_spacing_escapes_and_empty_template() {
     let mut rt = Runtime::new();
-    let template = s(
-        &mut rt,
-        "ru = 'Стр''ока1'\n;  en = 'Строка2' ; ",
-    );
+    let template = s(&mut rt, "ru = 'Стр''ока1'\n;  en = 'Строка2' ; ");
     let ru = s(&mut rt, "ru");
     let en = s(&mut rt, "en");
 
-    assert_eq!(
-        string_call(&mut rt, "НСтр", &[template, ru]),
-        "Стр'ока1"
-    );
-    assert_eq!(
-        string_call(&mut rt, "НСтр", &[template, en]),
-        "Строка2"
-    );
+    assert_eq!(string_call(&mut rt, "НСтр", &[template, ru]), "Стр'ока1");
+    assert_eq!(string_call(&mut rt, "НСтр", &[template, en]), "Строка2");
 
     let empty = s(&mut rt, "");
     assert_eq!(string_call(&mut rt, "НСтр", &[empty]), "");
@@ -759,11 +718,7 @@ fn string_builtins_deref_reference_arguments() {
     let haystack = Value::ref_value(rt.make_ref_cell(haystack_value));
     let prefix = Value::ref_value(rt.make_ref_cell(prefix_value));
 
-    assert!(bool_call(
-        &mut rt,
-        "СтрНачинаетсяС",
-        &[haystack, prefix]
-    ));
+    assert!(bool_call(&mut rt, "СтрНачинаетсяС", &[haystack, prefix]));
 }
 
 #[test]
@@ -773,7 +728,10 @@ fn left_matches_reference_cases_and_utf16_units() {
 
     assert_eq!(string_call(&mut rt, "Лев", &[source, Value::int(3)]), "При");
     assert_eq!(string_call(&mut rt, "Left", &[source, Value::int(1)]), "П");
-    assert_eq!(string_call(&mut rt, "Лев", &[source, Value::int(100)]), "Привет");
+    assert_eq!(
+        string_call(&mut rt, "Лев", &[source, Value::int(100)]),
+        "Привет"
+    );
     assert_eq!(string_call(&mut rt, "Лев", &[source, Value::int(0)]), "");
     assert_eq!(string_call(&mut rt, "леВ", &[source, Value::int(-5)]), "");
 
@@ -793,7 +751,10 @@ fn left_matches_reference_cases_and_utf16_units() {
         ""
     );
     let bad_length = s(&mut rt, "2");
-    assert_bsl_error(call(&mut rt, "Лев", &[source, bad_length]), "non-integer length");
+    assert_bsl_error(
+        call(&mut rt, "Лев", &[source, bad_length]),
+        "non-integer length",
+    );
 }
 
 #[test]

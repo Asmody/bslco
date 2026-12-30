@@ -16,6 +16,19 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      # Non-blocking until the existing clippy findings are cleaned up (v1.4.0).
+      - name: cargo clippy (report only)
+        continue-on-error: true
+        run: cargo clippy --workspace --all-targets
   test:
     strategy:
       fail-fast: false
@@ -31,6 +44,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld
-      - run: cargo build -p bsl-runtime
-      - run: cargo build --release --workspace
-      - run: cargo test --workspace
+      # AOT tests skip silently without clang; on Windows the runner image
+      # must provide it in a standard location, otherwise this job lies.
+      - name: Verify Windows AOT toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $clang = @(
+            'C:\Program Files\LLVM\bin\clang.exe',
+            'C:\Program Files (x86)\LLVM\bin\clang.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $clang) {
+            throw 'clang.exe not found in standard locations; AOT tests would skip silently'
+          }
+          Write-Host "AOT toolchain: $clang"
+      - run: cargo build --locked -p bsl-runtime
+      - run: cargo build --locked --release --workspace
+      - run: cargo test --locked --workspace

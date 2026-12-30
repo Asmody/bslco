@@ -123,7 +123,10 @@ pub struct ConsoleStreamState {
 fn current_process_name() -> String {
     std::env::current_exe()
         .ok()
-        .and_then(|path| path.file_stem().map(|stem| stem.to_string_lossy().into_owned()))
+        .and_then(|path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+        })
         .unwrap_or_else(|| "process".to_string())
 }
 
@@ -170,9 +173,8 @@ fn encoding_from_value(rt: &Runtime, value: Option<Value>) -> Result<TextEncodin
     }
     if value.tag() == ValueTag::Str {
         let text = string_arg(&rt.heap, value)?;
-        return filesystem_encoding(&text).ok_or_else(|| {
-            bsl(format!("Недопустимая кодировка текста: {text}"))
-        });
+        return filesystem_encoding(&text)
+            .ok_or_else(|| bsl(format!("Недопустимая кодировка текста: {text}")));
     }
     if let Some(id) = value.as_obj() {
         if let Ok(HeapObject::EnumValue {
@@ -181,9 +183,8 @@ fn encoding_from_value(rt: &Runtime, value: Option<Value>) -> Result<TextEncodin
         }) = rt.heap.get(id)
         {
             if ops::names_equal_ci(enum_name, "КодировкаТекста") {
-                return filesystem_encoding(value_name).ok_or_else(|| {
-                    bsl(format!("Недопустимая кодировка текста: {value_name}"))
-                });
+                return filesystem_encoding(value_name)
+                    .ok_or_else(|| bsl(format!("Недопустимая кодировка текста: {value_name}")));
             }
         }
     }
@@ -269,7 +270,11 @@ pub fn split_command_line(line: &str) -> Vec<String> {
     result
 }
 
-fn command_for_line(line: &str, dir: Option<&str>, env: Option<&[(String, String)]>) -> Result<Command, RuntimeError> {
+fn command_for_line(
+    line: &str,
+    dir: Option<&str>,
+    env: Option<&[(String, String)]>,
+) -> Result<Command, RuntimeError> {
     let trimmed = line.trim();
     let lower = trimmed.to_ascii_lowercase();
     let mut command = if cfg!(windows)
@@ -516,6 +521,16 @@ pub(crate) fn run_application(rt: &mut Runtime, args: &[Value]) -> Result<Value,
         }
         return Ok(Value::int(code));
     }
+    // Fire-and-forget: reap the child in a detached thread so long-running
+    // scripts do not accumulate zombie processes until they exit (audit
+    // finding: the OS process table keeps `Z` entries while the parent
+    // lives). Dropping the thread handle detaches it.
+    std::thread::Builder::new()
+        .name("bslco-process-reaper".to_string())
+        .spawn(move || {
+            let _ = child.wait();
+        })
+        .map_err(|error| bsl(format!("Не удалось создать поток reaper: {error}")))?;
     Ok(Value::undefined())
 }
 
@@ -775,9 +790,9 @@ pub(crate) fn process_get_property(
         "кодвозврата" | "exitcode" => {
             let mut inner = state.inner.borrow_mut();
             refresh_exit(&mut inner);
-            let code = inner.exit_code.ok_or_else(|| {
-                bsl("Процесс ещё не завершён, код возврата недоступен")
-            })?;
+            let code = inner
+                .exit_code
+                .ok_or_else(|| bsl("Процесс ещё не завершён, код возврата недоступен"))?;
             Value::int(code)
         }
         "потоквывода" | "stdout" => {
@@ -804,11 +819,7 @@ pub(crate) fn process_get_property(
     Ok(Some(value))
 }
 
-fn process_stream_value(
-    rt: &mut Runtime,
-    owner: &ProcessState,
-    kind: ProcessStreamKind,
-) -> Value {
+fn process_stream_value(rt: &mut Runtime, owner: &ProcessState, kind: ProcessStreamKind) -> Value {
     let stream = ProcessStreamState {
         kind,
         owner: owner.clone(),
@@ -913,7 +924,7 @@ pub(crate) fn call_process_method(
                 }
             };
             if let Some(mut child) = child {
-                    let status = child.wait().map_err(|error| bsl(error.to_string()))?;
+                let status = child.wait().map_err(|error| bsl(error.to_string()))?;
                 let mut inner = state.inner.borrow_mut();
                 inner.exited = true;
                 inner.exit_code = Some(status.code().unwrap_or(-1) as i64);
@@ -962,7 +973,11 @@ pub(crate) fn call_stream_method(
                 }
                 "естьданные" | "hasdata" => Ok(Value::bool(false)),
                 "закрыть" | "close" => Ok(Value::undefined()),
-                "записать" | "write" | "записатьстроку" | "writeline" | "записатьсимволы"
+                "записать"
+                | "write"
+                | "записатьстроку"
+                | "writeline"
+                | "записатьсимволы"
                 | "writechars" => {
                     if let Some(value) = args.first().copied() {
                         let text = ops::value_to_string(&rt.heap, value)?;
@@ -1007,7 +1022,9 @@ pub(crate) fn call_stream_method(
                 let mut guard = buffer.inner.lock().unwrap_or_else(|p| p.into_inner());
                 if guard.closed || guard.pos >= guard.bytes.len() {
                     None
-                } else if let Some(relative) = guard.bytes[guard.pos..].iter().position(|&b| b == b'\n') {
+                } else if let Some(relative) =
+                    guard.bytes[guard.pos..].iter().position(|&b| b == b'\n')
+                {
                     let end = guard.pos + relative;
                     let mut bytes = guard.bytes[guard.pos..end].to_vec();
                     if bytes.last() == Some(&b'\r') {
@@ -1049,16 +1066,28 @@ pub(crate) fn call_stream_method(
                 }
                 ProcessStreamKind::Stdout => {
                     let buffer = owner.inner.borrow().stdout.clone();
-                    buffer.inner.lock().unwrap_or_else(|p| p.into_inner()).closed = true;
+                    buffer
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .closed = true;
                 }
                 ProcessStreamKind::Stderr => {
                     let buffer = owner.inner.borrow().stderr.clone();
-                    buffer.inner.lock().unwrap_or_else(|p| p.into_inner()).closed = true;
+                    buffer
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .closed = true;
                 }
             }
             Ok(Value::undefined())
         }
-        "записать" | "write" | "записатьстроку" | "writeline" | "записатьсимволы"
+        "записать"
+        | "write"
+        | "записатьстроку"
+        | "writeline"
+        | "записатьсимволы"
         | "writechars" => {
             if kind != ProcessStreamKind::Stdin {
                 return Err(bsl("Поток вывода процесса не поддерживает запись"));
@@ -1087,8 +1116,12 @@ pub(crate) fn call_stream_method(
             let stdin = owner.inner.borrow().stdin.clone();
             let mut guard = stdin.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(child_stdin) = guard.as_mut() {
-                child_stdin.write_all(&bytes).map_err(|error| bsl(error.to_string()))?;
-                child_stdin.flush().map_err(|error| bsl(error.to_string()))?;
+                child_stdin
+                    .write_all(&bytes)
+                    .map_err(|error| bsl(error.to_string()))?;
+                child_stdin
+                    .flush()
+                    .map_err(|error| bsl(error.to_string()))?;
             }
             Ok(Value::undefined())
         }
@@ -1209,7 +1242,8 @@ impl Runtime {
                     HeapObject::EnumValue {
                         enum_name,
                         value_name,
-                    } if ops::names_equal_ci(enum_name, "РасположениеПеременнойСреды") => {
+                    } if ops::names_equal_ci(enum_name, "РасположениеПеременнойСреды") =>
+                    {
                         location = value_name.clone();
                     }
                     _ => {

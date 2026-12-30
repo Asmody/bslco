@@ -81,7 +81,11 @@ pub(crate) fn value_bytes(runtime: &Runtime, value: Value) -> Result<Vec<u8>, Ru
     }
     if value.tag() == ValueTag::Str {
         let text = ops::decode_string(&runtime.heap, value)?;
-        return Ok(filesystem::encode_binary_text(&text, TextEncoding::Utf8NoBom, false));
+        return Ok(filesystem::encode_binary_text(
+            &text,
+            TextEncoding::Utf8NoBom,
+            false,
+        ));
     }
     Err(RuntimeError::TypeMismatch {
         expected: "БуферДвоичныхДанных",
@@ -97,7 +101,14 @@ pub(crate) fn new_buffer(runtime: &mut Runtime, args: &[Value]) -> Result<Value,
     }
     let size = match args.first().copied() {
         None => 0i64,
-        Some(value) if matches!(value.tag(), ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted) => 0,
+        Some(value)
+            if matches!(
+                value.tag(),
+                ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
+            ) =>
+        {
+            0
+        }
         Some(value) => ops::index_to_i64(&runtime.heap, value)?,
     };
     if size < 0 {
@@ -154,7 +165,9 @@ pub(crate) fn get_property(
             "размер" | "size" => Ok(Some(Value::int(state.len as i64))),
             _ => Ok(None),
         },
-        _ => Err(RuntimeError::InvalidOperand("Ожидался буфер двоичных данных".into())),
+        _ => Err(RuntimeError::InvalidOperand(
+            "Ожидался буфер двоичных данных".into(),
+        )),
     }
 }
 
@@ -172,13 +185,15 @@ fn read_byte(runtime: &Runtime, id: ObjId, index: i64) -> Result<u8, RuntimeErro
     }
     let storage = state.storage.borrow();
     let position = state.start + index;
-    storage
-        .get(position)
-        .copied()
-        .ok_or_else(flow_error)
+    storage.get(position).copied().ok_or_else(flow_error)
 }
 
-fn write_byte(runtime: &mut Runtime, id: ObjId, index: i64, value: i64) -> Result<(), RuntimeError> {
+fn write_byte(
+    runtime: &mut Runtime,
+    id: ObjId,
+    index: i64,
+    value: i64,
+) -> Result<(), RuntimeError> {
     let (start, len, read_only) = match runtime.heap.get(id)? {
         HeapObject::BinaryBuffer(state) => (state.start, state.len, state.read_only),
         _ => return Err(RuntimeError::InvalidOperand("Ожидался буфер".into())),
@@ -215,7 +230,10 @@ fn order_big_endian(runtime: &Runtime, value: Option<Value>) -> bool {
     };
     if let Some(id) = value.as_obj() {
         if let Ok(HeapObject::EnumValue { value_name, .. }) = runtime.heap.get(id) {
-            return matches!(ops::lower_name(value_name).as_str(), "bigendian" | "большой");
+            return matches!(
+                ops::lower_name(value_name).as_str(),
+                "bigendian" | "большой"
+            );
         }
     }
     false
@@ -275,14 +293,18 @@ pub(crate) fn call_method(
     match lower.as_str() {
         "получить" | "get" => {
             if args.len() != 1 {
-                return Err(RuntimeError::Bsl("Метод Получить ожидает 1 аргумент".into()));
+                return Err(RuntimeError::Bsl(
+                    "Метод Получить ожидает 1 аргумент".into(),
+                ));
             }
             let index = value_to_i64(runtime, args[0])?;
             Ok(Value::int(read_byte(runtime, id, index)? as i64))
         }
         "установить" | "set" => {
             if args.len() != 2 {
-                return Err(RuntimeError::Bsl("Метод Установить ожидает 2 аргумента".into()));
+                return Err(RuntimeError::Bsl(
+                    "Метод Установить ожидает 2 аргумента".into(),
+                ));
             }
             let index = value_to_i64(runtime, args[0])?;
             let value = value_to_i64(runtime, args[1])?;
@@ -291,7 +313,9 @@ pub(crate) fn call_method(
         }
         "прочитать" | "read" => {
             if args.len() != 2 {
-                return Err(RuntimeError::Bsl("Метод Прочитать ожидает 2 аргумента".into()));
+                return Err(RuntimeError::Bsl(
+                    "Метод Прочитать ожидает 2 аргумента".into(),
+                ));
             }
             let offset = value_to_i64(runtime, args[0])?;
             let length = value_to_i64(runtime, args[1])?;
@@ -313,7 +337,9 @@ pub(crate) fn call_method(
         }
         "записать" | "write" => {
             if args.len() < 2 || args.len() > 3 {
-                return Err(RuntimeError::Bsl("Метод Записать ожидает 2 или 3 аргумента".into()));
+                return Err(RuntimeError::Bsl(
+                    "Метод Записать ожидает 2 или 3 аргумента".into(),
+                ));
             }
             let offset = value_to_i64(runtime, args[0])?;
             let source = value_bytes(runtime, args[1])?;
@@ -340,17 +366,23 @@ pub(crate) fn call_method(
             if start + offset + length > storage.len() {
                 return Err(flow_error());
             }
-            storage[start + offset..start + offset + length]
-                .copy_from_slice(&source[..length]);
+            storage[start + offset..start + offset + length].copy_from_slice(&source[..length]);
             Ok(Value::undefined())
         }
-        "прочитатьцелое16" | "прочитатьцелое32" | "прочитатьцелое64" => {
+        "прочитатьцелое16" | "прочитатьцелое32" | "прочитатьцелое64" =>
+        {
             if args.is_empty() || args.len() > 2 {
                 return Err(RuntimeError::Bsl("Неверное число аргументов".into()));
             }
             let offset = value_to_i64(runtime, args[0])?;
             let big = order_big_endian(runtime, args.get(1).copied());
-            let width = if lower.ends_with("16") { 2i64 } else if lower.ends_with("32") { 4 } else { 8 };
+            let width = if lower.ends_with("16") {
+                2i64
+            } else if lower.ends_with("32") {
+                4
+            } else {
+                8
+            };
             let (start, len) = match runtime.heap.get(id)? {
                 HeapObject::BinaryBuffer(state) => (state.start, state.len),
                 _ => return Err(RuntimeError::InvalidOperand("Ожидался буфер".into())),
@@ -366,28 +398,47 @@ pub(crate) fn call_method(
             let value = match width {
                 2 => {
                     let bytes = [slice[0], slice[1]];
-                    if big { u16::from_be_bytes(bytes) as u64 } else { u16::from_le_bytes(bytes) as u64 }
+                    if big {
+                        u16::from_be_bytes(bytes) as u64
+                    } else {
+                        u16::from_le_bytes(bytes) as u64
+                    }
                 }
                 4 => {
                     let bytes = [slice[0], slice[1], slice[2], slice[3]];
-                    if big { u32::from_be_bytes(bytes) as u64 } else { u32::from_le_bytes(bytes) as u64 }
+                    if big {
+                        u32::from_be_bytes(bytes) as u64
+                    } else {
+                        u32::from_le_bytes(bytes) as u64
+                    }
                 }
                 _ => {
                     let mut bytes = [0u8; 8];
                     bytes.copy_from_slice(slice);
-                    if big { u64::from_be_bytes(bytes) } else { u64::from_le_bytes(bytes) }
+                    if big {
+                        u64::from_be_bytes(bytes)
+                    } else {
+                        u64::from_le_bytes(bytes)
+                    }
                 }
             };
             Ok(u64_value(runtime, value))
         }
-        "записатьцелое16" | "записатьцелое32" | "записатьцелое64" => {
+        "записатьцелое16" | "записатьцелое32" | "записатьцелое64" =>
+        {
             if args.len() < 2 || args.len() > 3 {
                 return Err(RuntimeError::Bsl("Неверное число аргументов".into()));
             }
             let offset = value_to_i64(runtime, args[0])?;
             let value = value_to_u64(runtime, args[1])?;
             let big = order_big_endian(runtime, args.get(2).copied());
-            let width = if lower.ends_with("16") { 2i64 } else if lower.ends_with("32") { 4 } else { 8 };
+            let width = if lower.ends_with("16") {
+                2i64
+            } else if lower.ends_with("32") {
+                4
+            } else {
+                8
+            };
             let (start, len, read_only) = match runtime.heap.get(id)? {
                 HeapObject::BinaryBuffer(state) => (state.start, state.len, state.read_only),
                 _ => return Err(RuntimeError::InvalidOperand("Ожидался буфер".into())),
@@ -405,15 +456,27 @@ pub(crate) fn call_method(
             let destination = &mut storage[start + offset..start + offset + width];
             match width {
                 2 => {
-                    let bytes = if big { (value as u16).to_be_bytes() } else { (value as u16).to_le_bytes() };
+                    let bytes = if big {
+                        (value as u16).to_be_bytes()
+                    } else {
+                        (value as u16).to_le_bytes()
+                    };
                     destination.copy_from_slice(&bytes);
                 }
                 4 => {
-                    let bytes = if big { (value as u32).to_be_bytes() } else { (value as u32).to_le_bytes() };
+                    let bytes = if big {
+                        (value as u32).to_be_bytes()
+                    } else {
+                        (value as u32).to_le_bytes()
+                    };
                     destination.copy_from_slice(&bytes);
                 }
                 _ => {
-                    let bytes = if big { value.to_be_bytes() } else { value.to_le_bytes() };
+                    let bytes = if big {
+                        value.to_be_bytes()
+                    } else {
+                        value.to_le_bytes()
+                    };
                     destination.copy_from_slice(&bytes);
                 }
             }
@@ -457,7 +520,8 @@ pub(crate) fn call_method(
             }
             Ok(Value::undefined())
         }
-        "установитьтолькодлячтения" | "установитьтолькочтение" => {
+        "установитьтолькодлячтения" | "установитьтолькочтение" =>
+        {
             if !args.is_empty() {
                 return Err(RuntimeError::Bsl("Метод не принимает аргументов".into()));
             }
@@ -468,12 +532,16 @@ pub(crate) fn call_method(
         }
         "разделить" => {
             if args.len() != 1 {
-                return Err(RuntimeError::Bsl("Метод Разделить ожидает 1 аргумент".into()));
+                return Err(RuntimeError::Bsl(
+                    "Метод Разделить ожидает 1 аргумент".into(),
+                ));
             }
             let mut delimiters: Vec<Vec<u8>> = Vec::new();
             if args[0].tag() == ValueTag::Obj {
                 if let Some(obj) = args[0].as_obj() {
-                    if let Ok(HeapObject::Array(items) | HeapObject::FixedArray(items)) = runtime.heap.get(obj) {
+                    if let Ok(HeapObject::Array(items) | HeapObject::FixedArray(items)) =
+                        runtime.heap.get(obj)
+                    {
                         let items = items.clone();
                         for item in items {
                             delimiters.push(value_bytes(runtime, item)?);
@@ -603,28 +671,24 @@ pub(crate) fn call_builtin(
     args: &[Value],
 ) -> Option<Result<Value, RuntimeError>> {
     let result = match name {
-        "получитьбуфердвоичныхданныхизстроки" => {
-            (|| {
-                expect_args(name, args, 1, 3)?;
-                let text = string_arg(&runtime.heap, args[0])?;
-                let encoding = crate::streams::optional_text_encoding(runtime, args.get(1).copied())?;
-                let bom = crate::streams::parse_bom_flag(runtime, args.get(2).copied())?;
-                let bytes = filesystem::encode_binary_text(
-                    &text,
-                    encoding.unwrap_or(TextEncoding::Utf8NoBom),
-                    bom,
-                );
-                Ok(new_from_bytes(runtime, bytes))
-            })()
-        }
-        "получитьстрокуизбуферадвоичныхданных" => {
-            (|| {
-                expect_args(name, args, 1, 2)?;
-                let bytes = value_bytes(runtime, args[0])?;
-                let encoding = crate::streams::optional_text_encoding(runtime, args.get(1).copied())?;
-                Ok(runtime.alloc_string(&filesystem::decode_binary_text(&bytes, encoding)))
-            })()
-        }
+        "получитьбуфердвоичныхданныхизстроки" => (|| {
+            expect_args(name, args, 1, 3)?;
+            let text = string_arg(&runtime.heap, args[0])?;
+            let encoding = crate::streams::optional_text_encoding(runtime, args.get(1).copied())?;
+            let bom = crate::streams::parse_bom_flag(runtime, args.get(2).copied())?;
+            let bytes = filesystem::encode_binary_text(
+                &text,
+                encoding.unwrap_or(TextEncoding::Utf8NoBom),
+                bom,
+            );
+            Ok(new_from_bytes(runtime, bytes))
+        })(),
+        "получитьстрокуизбуферадвоичныхданных" => (|| {
+            expect_args(name, args, 1, 2)?;
+            let bytes = value_bytes(runtime, args[0])?;
+            let encoding = crate::streams::optional_text_encoding(runtime, args.get(1).copied())?;
+            Ok(runtime.alloc_string(&filesystem::decode_binary_text(&bytes, encoding)))
+        })(),
         "получитьбуфердвоичныхданныхиздвоичныхданных" => {
             (|| {
                 expect_args(name, args, 1, 1)?;
@@ -643,20 +707,16 @@ pub(crate) fn call_builtin(
                 Ok(runtime.alloc_string(&hex_encode(&value_bytes(runtime, args[0])?)))
             })()
         }
-        "получитьдвоичныеданныеизhexстроки" => {
-            (|| {
-                expect_args(name, args, 1, 1)?;
-                let text = string_arg(&runtime.heap, args[0])?;
-                Ok(new_binary_data(runtime, decode_hex_lenient(&text)))
-            })()
-        }
-        "получитьбуфердвоичныхданныхизhexстроки" => {
-            (|| {
-                expect_args(name, args, 1, 1)?;
-                let text = string_arg(&runtime.heap, args[0])?;
-                Ok(new_from_bytes(runtime, decode_hex_strict(&text)?))
-            })()
-        }
+        "получитьдвоичныеданныеизhexстроки" => (|| {
+            expect_args(name, args, 1, 1)?;
+            let text = string_arg(&runtime.heap, args[0])?;
+            Ok(new_binary_data(runtime, decode_hex_lenient(&text)))
+        })(),
+        "получитьбуфердвоичныхданныхизhexстроки" => (|| {
+            expect_args(name, args, 1, 1)?;
+            let text = string_arg(&runtime.heap, args[0])?;
+            Ok(new_from_bytes(runtime, decode_hex_strict(&text)?))
+        })(),
         "получитьбуфердвоичныхданныхизhexбуферадвоичныхданных" => {
             (|| {
                 expect_args(name, args, 1, 1)?;
@@ -695,13 +755,11 @@ pub(crate) fn call_builtin(
                 Ok(runtime.alloc_string(&base64_encode(&bytes)))
             })()
         }
-        "получитьдвоичныеданныеизbase64строки" => {
-            (|| {
-                expect_args(name, args, 1, 1)?;
-                let text = string_arg(&runtime.heap, args[0])?;
-                Ok(new_binary_data(runtime, base64_decode_lenient(&text)))
-            })()
-        }
+        "получитьдвоичныеданныеизbase64строки" => (|| {
+            expect_args(name, args, 1, 1)?;
+            let text = string_arg(&runtime.heap, args[0])?;
+            Ok(new_binary_data(runtime, base64_decode_lenient(&text)))
+        })(),
         "получитьдвоичныеданныеизbase64двоичныхданных" => {
             (|| {
                 expect_args(name, args, 1, 1)?;
@@ -710,13 +768,12 @@ pub(crate) fn call_builtin(
                 Ok(new_binary_data(runtime, base64_decode_lenient(&text)))
             })()
         }
-        "получитьбуфердвоичныхданныхизbase64строки" => {
-            (|| {
-                expect_args(name, args, 1, 1)?;
-                let text = string_arg(&runtime.heap, args[0])?;
-                Ok(new_from_bytes(runtime, base64_decode_lenient(&text)))
-            })()
-        }
+        "получитьбуфердвоичныхданныхизbase64строки" => (|| {
+            expect_args(name, args, 1, 1)?;
+            let text = string_arg(&runtime.heap, args[0])?;
+            Ok(new_from_bytes(runtime, base64_decode_lenient(&text)))
+        })(
+        ),
         "получитьbase64буфердвоичныхданныхизбуферадвоичныхданных" => {
             (|| {
                 expect_args(name, args, 1, 1)?;
@@ -739,39 +796,43 @@ pub(crate) fn call_builtin(
                 Ok(new_binary_data(runtime, base64_encode(&bytes).into_bytes()))
             })()
         }
-        "соединитьдвоичныеданные" => {
-            (|| {
-                expect_args(name, args, 1, 1)?;
-                let id = args[0]
-                    .as_obj()
-                    .ok_or_else(|| RuntimeError::TypeMismatch { expected: "Массив".into(), actual: ops::type_name(&runtime.heap, args[0]) })?;
-                let items = match runtime.heap.get(id)? {
-                    HeapObject::Array(items) | HeapObject::FixedArray(items) => items.clone(),
-                    _ => return Err(RuntimeError::TypeMismatch { expected: "Массив".into(), actual: ops::type_name(&runtime.heap, args[0]) }),
-                };
-                let mut joined = Vec::new();
-                for item in items {
-                    joined.extend_from_slice(&value_bytes(runtime, item)?);
+        "соединитьдвоичныеданные" => (|| {
+            expect_args(name, args, 1, 1)?;
+            let id = args[0].as_obj().ok_or_else(|| RuntimeError::TypeMismatch {
+                expected: "Массив".into(),
+                actual: ops::type_name(&runtime.heap, args[0]),
+            })?;
+            let items = match runtime.heap.get(id)? {
+                HeapObject::Array(items) | HeapObject::FixedArray(items) => items.clone(),
+                _ => {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "Массив".into(),
+                        actual: ops::type_name(&runtime.heap, args[0]),
+                    })
                 }
-                Ok(new_binary_data(runtime, joined))
-            })()
-        }
-        "разделитьдвоичныеданные" => {
-            (|| {
-                expect_args(name, args, 2, 2)?;
-                let bytes = value_bytes(runtime, args[0])?;
-                let chunk_size = value_to_i64(runtime, args[1])?;
-                if chunk_size <= 0 {
-                    return Err(RuntimeError::Bsl("Размер блока должен быть положительным".into()));
-                }
-                let chunk_size = chunk_size as usize;
-                let mut parts = Vec::new();
-                for chunk in bytes.chunks(chunk_size) {
-                    parts.push(new_binary_data(runtime, chunk.to_vec()));
-                }
-                Ok(runtime.alloc_array(parts))
-            })()
-        }
+            };
+            let mut joined = Vec::new();
+            for item in items {
+                joined.extend_from_slice(&value_bytes(runtime, item)?);
+            }
+            Ok(new_binary_data(runtime, joined))
+        })(),
+        "разделитьдвоичныеданные" => (|| {
+            expect_args(name, args, 2, 2)?;
+            let bytes = value_bytes(runtime, args[0])?;
+            let chunk_size = value_to_i64(runtime, args[1])?;
+            if chunk_size <= 0 {
+                return Err(RuntimeError::Bsl(
+                    "Размер блока должен быть положительным".into(),
+                ));
+            }
+            let chunk_size = chunk_size as usize;
+            let mut parts = Vec::new();
+            for chunk in bytes.chunks(chunk_size) {
+                parts.push(new_binary_data(runtime, chunk.to_vec()));
+            }
+            Ok(runtime.alloc_array(parts))
+        })(),
         _ => return None,
     };
     Some(result)
@@ -786,7 +847,6 @@ fn _check_buffer_id(runtime: &Runtime, value: Value) -> Result<ObjId, RuntimeErr
 fn _state_copy(runtime: &Runtime, value: Value) -> Result<BinaryBufferState, RuntimeError> {
     state_copy(runtime, value)
 }
-
 
 pub(crate) fn write_buffer_slice(
     runtime: &mut Runtime,

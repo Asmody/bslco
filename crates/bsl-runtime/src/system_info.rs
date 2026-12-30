@@ -72,11 +72,13 @@ fn logical_drives() -> Vec<String> {
 pub fn special_folder_path(folder: &str) -> String {
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
-        .unwrap_or_else(|_| std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
-    let appdata = std::env::var("APPDATA")
-        .unwrap_or_else(|_| format!("{home}/AppData/Roaming"));
-    let local = std::env::var("LOCALAPPDATA")
-        .unwrap_or_else(|_| format!("{home}/AppData/Local"));
+        .unwrap_or_else(|_| {
+            std::env::current_dir()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+    let appdata = std::env::var("APPDATA").unwrap_or_else(|_| format!("{home}/AppData/Roaming"));
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| format!("{home}/AppData/Local"));
     let program_data = std::env::var("ProgramData").unwrap_or_else(|_| {
         if cfg!(windows) {
             "C:\\ProgramData".to_string()
@@ -88,7 +90,9 @@ pub fn special_folder_path(folder: &str) -> String {
     let path = match normalized.as_str() {
         "моидокументы" | "mydocuments" => join_home(&home, "Documents"),
         "данныеприложений" | "applicationdata" => appdata,
-        "локальныйкаталогданныхприложений" | "localapplicationdata" => local,
+        "локальныйкаталогданныхприложений" | "localapplicationdata" => {
+            local
+        }
         "рабочийстол" | "desktop" | "каталограбочийстол" | "commondesktop" => {
             join_home(&home, "Desktop")
         }
@@ -100,7 +104,8 @@ pub fn special_folder_path(folder: &str) -> String {
             format!("{program_data}/Microsoft/Windows/Templates")
         }
         "профильпользователя" | "userprofile" => home,
-        "общийкаталогданныхприложений" | "общийкаталогданныхприложения"
+        "общийкаталогданныхприложений"
+        | "общийкаталогданныхприложения"
         | "commonapplicationdata" => program_data,
         _ => home,
     };
@@ -112,7 +117,10 @@ fn join_home(home: &str, suffix: &str) -> String {
     format!("{}{}{}", home.trim_end_matches(['/', '\\']), sep, suffix)
 }
 
-pub(crate) fn new_system_info_object(rt: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
+pub(crate) fn new_system_info_object(
+    rt: &mut Runtime,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
     if !args.is_empty() {
         return Err(bsl(
             "Слишком много фактических параметров для конструктора СистемнаяИнформация",
@@ -134,7 +142,9 @@ pub(crate) fn system_info_get_property(
             let user = user_name();
             rt.alloc_string(&user)
         }
-        "это64битнаяоперационнаясистема" | "is64bitos" => Value::bool(usize::BITS == 64),
+        "это64битнаяоперационнаясистема" | "is64bitos" => {
+            Value::bool(usize::BITS == 64)
+        }
         "типплатформы" | "platformtype" => {
             let value = match (cfg!(windows), usize::BITS == 64) {
                 (true, true) => "Windows_x86_64",
@@ -156,10 +166,7 @@ pub(crate) fn system_info_get_property(
         }
         "именалогическихдисков" | "logicaldrives" => {
             let drives = logical_drives();
-            let values = drives
-                .iter()
-                .map(|drive| rt.alloc_string(drive))
-                .collect();
+            let values = drives.iter().map(|drive| rt.alloc_string(drive)).collect();
             rt.alloc_array(values)
         }
         "полнаякоманднаястрока" | "fullcommandline" => {

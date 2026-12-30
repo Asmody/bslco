@@ -51,18 +51,31 @@ fn module_var_and_method_may_share_a_name() {
     );
     let test = &result.module.methods[1];
     match &test.body[0] {
-        HirStmt::Assign { value: HirExpr::Var { symbol, .. }, .. } => {
-            assert_eq!(result.module.symbols.get(*symbol).kind, SymbolKind::ModuleVar);
+        HirStmt::Assign {
+            value: HirExpr::Var { symbol, .. },
+            ..
+        } => {
+            assert_eq!(
+                result.module.symbols.get(*symbol).kind,
+                SymbolKind::ModuleVar
+            );
         }
         other => panic!("unexpected stmt: {other:?}"),
     }
     match &test.body[1] {
         HirStmt::Assign {
-            value: HirExpr::Call { target: HirCallTarget::Method { symbol, name }, .. },
+            value:
+                HirExpr::Call {
+                    target: HirCallTarget::Method { symbol, name },
+                    ..
+                },
             ..
         } => {
             assert_eq!(name, "Значение");
-            assert_eq!(result.module.symbols.get(*symbol).kind, SymbolKind::ModuleMethod);
+            assert_eq!(
+                result.module.symbols.get(*symbol).kind,
+                SymbolKind::ModuleMethod
+            );
         }
         other => panic!("unexpected stmt: {other:?}"),
     }
@@ -94,19 +107,38 @@ fn implicit_local_may_shadow_module_method() {
         .id;
     let proc = &result.module.methods[1];
     match &proc.body[0] {
-        HirStmt::Assign { target: HirExpr::Var { symbol, .. }, .. } => {
-            assert_eq!(result.module.symbols.get(*symbol).kind, SymbolKind::LocalVar);
+        HirStmt::Assign {
+            target: HirExpr::Var { symbol, .. },
+            ..
+        } => {
+            assert_eq!(
+                result.module.symbols.get(*symbol).kind,
+                SymbolKind::LocalVar
+            );
         }
         other => panic!("unexpected stmt: {other:?}"),
     }
     match &proc.body[1] {
-        HirStmt::Assign { value: HirExpr::Var { symbol, .. }, .. } => {
-            assert_eq!(result.module.symbols.get(*symbol).kind, SymbolKind::LocalVar);
+        HirStmt::Assign {
+            value: HirExpr::Var { symbol, .. },
+            ..
+        } => {
+            assert_eq!(
+                result.module.symbols.get(*symbol).kind,
+                SymbolKind::LocalVar
+            );
         }
         other => panic!("unexpected stmt: {other:?}"),
     }
     match &proc.body[2] {
-        HirStmt::Expr { expr: HirExpr::Call { target: HirCallTarget::Method { symbol, .. }, .. }, .. } => {
+        HirStmt::Expr {
+            expr:
+                HirExpr::Call {
+                    target: HirCallTarget::Method { symbol, .. },
+                    ..
+                },
+            ..
+        } => {
             assert_eq!(*symbol, method_id);
         }
         other => panic!("unexpected stmt: {other:?}"),
@@ -125,20 +157,36 @@ fn local_may_shadow_global_function_for_value_reads() {
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     let proc = &result.module.methods[0];
     match &proc.body[0] {
-        HirStmt::Assign { target: HirExpr::Var { symbol, .. }, .. } => {
-            assert_eq!(result.module.symbols.get(*symbol).kind, SymbolKind::LocalVar);
+        HirStmt::Assign {
+            target: HirExpr::Var { symbol, .. },
+            ..
+        } => {
+            assert_eq!(
+                result.module.symbols.get(*symbol).kind,
+                SymbolKind::LocalVar
+            );
         }
         other => panic!("unexpected stmt: {other:?}"),
     }
     match &proc.body[1] {
-        HirStmt::Assign { value: HirExpr::Var { symbol, .. }, .. } => {
-            assert_eq!(result.module.symbols.get(*symbol).kind, SymbolKind::LocalVar);
+        HirStmt::Assign {
+            value: HirExpr::Var { symbol, .. },
+            ..
+        } => {
+            assert_eq!(
+                result.module.symbols.get(*symbol).kind,
+                SymbolKind::LocalVar
+            );
         }
         other => panic!("unexpected stmt: {other:?}"),
     }
     match &proc.body[2] {
         HirStmt::Assign {
-            value: HirExpr::Call { target: HirCallTarget::GlobalFunction { name, .. }, .. },
+            value:
+                HirExpr::Call {
+                    target: HirCallTarget::GlobalFunction { name, .. },
+                    ..
+                },
             ..
         } => {
             assert_eq!(name, "Pow");
@@ -203,10 +251,20 @@ fn assignment_to_implicit_this_object_is_rejected() {
              этотобъект = 1;\n\
          КонецПроцедуры",
     );
-    assert!(declared.diagnostics.is_empty(), "{:?}", declared.diagnostics);
+    assert!(
+        declared.diagnostics.is_empty(),
+        "{:?}",
+        declared.diagnostics
+    );
     match &declared.module.methods[0].body[0] {
-        HirStmt::Assign { target: HirExpr::Var { symbol, .. }, .. } => {
-            assert_eq!(declared.module.symbols.get(*symbol).kind, SymbolKind::ModuleVar);
+        HirStmt::Assign {
+            target: HirExpr::Var { symbol, .. },
+            ..
+        } => {
+            assert_eq!(
+                declared.module.symbols.get(*symbol).kind,
+                SymbolKind::ModuleVar
+            );
         }
         other => panic!("unexpected stmt: {other:?}"),
     }
@@ -236,14 +294,26 @@ fn mixed_case_names_resolve_case_insensitively() {
     assert_eq!(locals[0].name, "А");
     let proc = &result.module.methods[0];
     match &proc.body[0] {
-        HirStmt::Assign { target: HirExpr::Var { symbol, .. }, .. } => {
-            assert_eq!(result.module.symbols.get(*symbol).kind, SymbolKind::ModuleVar);
+        HirStmt::Assign {
+            target: HirExpr::Var { symbol, .. },
+            ..
+        } => {
+            assert_eq!(
+                result.module.symbols.get(*symbol).kind,
+                SymbolKind::ModuleVar
+            );
         }
         other => panic!("unexpected stmt: {other:?}"),
     }
     match &proc.body[1] {
-        HirStmt::Assign { value: HirExpr::Var { symbol, .. }, .. } => {
-            assert_eq!(result.module.symbols.get(*symbol).kind, SymbolKind::ModuleVar);
+        HirStmt::Assign {
+            value: HirExpr::Var { symbol, .. },
+            ..
+        } => {
+            assert_eq!(
+                result.module.symbols.get(*symbol).kind,
+                SymbolKind::ModuleVar
+            );
         }
         other => panic!("unexpected stmt: {other:?}"),
     }

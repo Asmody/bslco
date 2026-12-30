@@ -84,21 +84,8 @@ fn base64_decode_ignores_ascii_whitespace_and_rejects_invalid_input() {
     assert_eq!(base64_decode(" Z m 8 = ").unwrap(), b"fo");
 
     for invalid in [
-        "A",
-        "AA",
-        "AAA",
-        "Zg=",
-        "Zg===",
-        "====",
-        "=AAA",
-        "A===",
-        "Zm=8",
-        "Zm==Zm==",
-        "MTIz??",
-        "Zm9v-",
-        "Zm9v_",
-        "Zm9v!",
-        "Zm9vЖ",
+        "A", "AA", "AAA", "Zg=", "Zg===", "====", "=AAA", "A===", "Zm=8", "Zm==Zm==", "MTIz??",
+        "Zm9v-", "Zm9v_", "Zm9v!", "Zm9vЖ",
     ] {
         assert!(
             base64_decode(invalid).is_err(),
@@ -164,10 +151,7 @@ fn uuid_constructor_dispatches_random_and_parsed() {
     let parsed = rt
         .new_object("УникальныйИдентификатор", &[source])
         .expect("parsed uuid");
-    assert_eq!(
-        text_of(&rt, parsed),
-        "550e8400-e29b-41d4-a716-446655440000"
-    );
+    assert_eq!(text_of(&rt, parsed), "550e8400-e29b-41d4-a716-446655440000");
     let source_lower = s(&mut rt, "550e8400-e29b-41d4-a716-446655440000");
     let parsed_lower = rt
         .new_object("uuid", &[source_lower])
@@ -179,7 +163,10 @@ fn uuid_constructor_dispatches_random_and_parsed() {
         Ok(_) => panic!("invalid uuid text must fail"),
         Err(error) => error,
     };
-    assert!(matches!(error, RuntimeError::Bsl(_)), "unexpected error: {error:?}");
+    assert!(
+        matches!(error, RuntimeError::Bsl(_)),
+        "unexpected error: {error:?}"
+    );
 
     let extra_text = s(&mut rt, "550e8400-e29b-41d4-a716-446655440000");
     let extra = [extra_text, Value::int(1)];
@@ -187,14 +174,20 @@ fn uuid_constructor_dispatches_random_and_parsed() {
         Ok(_) => panic!("extra constructor args must fail"),
         Err(error) => error,
     };
-    assert!(matches!(error, RuntimeError::Bsl(_)), "unexpected error: {error:?}");
+    assert!(
+        matches!(error, RuntimeError::Bsl(_)),
+        "unexpected error: {error:?}"
+    );
 
     let wrong_type = rt.new_object("УникальныйИдентификатор", &[Value::int(42)]);
     let error = match wrong_type {
         Ok(_) => panic!("wrong argument type must fail"),
         Err(error) => error,
     };
-    assert!(matches!(error, RuntimeError::Bsl(_)), "unexpected error: {error:?}");
+    assert!(
+        matches!(error, RuntimeError::Bsl(_)),
+        "unexpected error: {error:?}"
+    );
 }
 
 #[test]
@@ -240,9 +233,7 @@ fn base64_globals_convert_binary_data_both_ways() {
         Err(RuntimeError::TypeMismatch { .. })
     ));
     assert!(rt.call_builtin("Base64Строка", &[]).is_err());
-    assert!(rt
-        .call_builtin("Base64Строка", &[data, data])
-        .is_err());
+    assert!(rt.call_builtin("Base64Строка", &[data, data]).is_err());
     assert!(rt.call_builtin("Base64Значение", &[]).is_err());
 
     let _ = fs::remove_dir_all(&dir);
@@ -275,9 +266,7 @@ fn binary_data_methods_size_write_and_bound_method_dispatch() {
         rt.member_get(data, "НетТакогоСвойства"),
         Err(RuntimeError::UnknownMember(_))
     ));
-    assert!(rt
-        .member_set(data, "Размер", Value::int(1))
-        .is_err());
+    assert!(rt.member_set(data, "Размер", Value::int(1)).is_err());
 
     let target = dir.join("copy.bin");
     fs::write(&target, b"old trailing bytes that must be truncated").unwrap();
@@ -353,7 +342,10 @@ fn binary_data_equality_is_content_based_and_gc_safe() {
 
     let id = first.as_obj().expect("binary data object");
     let freed = rt.heap.collect(&[first]);
-    assert!(freed >= 2, "unrooted strings and other binary data collected");
+    assert!(
+        freed >= 2,
+        "unrooted strings and other binary data collected"
+    );
     assert_eq!(rt.heap.live_count(), 1);
     assert!(rt.heap.get(id).is_ok());
     assert_eq!(
@@ -382,10 +374,7 @@ fn binary_data_size_and_write_after_gc_stress_collects() {
     rt.call_method(data, "Записать", &[target_value]).unwrap();
     rt.heap.collect(&[data]);
     assert_eq!(fs::read(&target).unwrap(), payload);
-    let missing_path = s(
-        &mut rt,
-        &dir.join("missing.bin").to_string_lossy().to_string(),
-    );
+    let missing_path = s(&mut rt, dir.join("missing.bin").to_string_lossy().as_ref());
     let missing = err_text(rt.new_object("ДвоичныеДанные", &[missing_path]));
     assert!(missing.contains("Ошибка чтения файла"));
     let _ = fs::remove_dir_all(&dir);

@@ -16,7 +16,10 @@ fn registry() -> ContextRegistry {
     r.register_global_function(
         "СтрПолучитьСтроку",
         &[],
-        vec![ParamInfo::required("Строка"), ParamInfo::required("НомерСтроки")],
+        vec![
+            ParamInfo::required("Строка"),
+            ParamInfo::required("НомерСтроки"),
+        ],
         true,
     );
     r.register_global_property("СтатусСообщения", &["MessageStatus"]);
@@ -60,9 +63,16 @@ fn module_and_method_declarations_build_symbols() {
     assert_eq!(method.params.len(), 2);
     assert!(!method.params[0].by_value);
     assert!(method.params[1].by_value);
-    assert!(matches!(method.params[1].default, Some(HirExpr::Number { ref raw, .. }) if raw == "1"));
+    assert!(
+        matches!(method.params[1].default, Some(HirExpr::Number { ref raw, .. }) if raw == "1")
+    );
 
-    let kinds: Vec<_> = result.module.symbols.iter().map(|s| (s.name.as_str(), s.kind)).collect();
+    let kinds: Vec<_> = result
+        .module
+        .symbols
+        .iter()
+        .map(|s| (s.name.as_str(), s.kind))
+        .collect();
     assert_eq!(
         kinds,
         vec![
@@ -73,7 +83,13 @@ fn module_and_method_declarations_build_symbols() {
             ("К", SymbolKind::Param),
         ]
     );
-    assert!(matches!(method_body(&result, 0)[0], HirStmt::Return { value: Some(HirExpr::Var { .. }), .. }));
+    assert!(matches!(
+        method_body(&result, 0)[0],
+        HirStmt::Return {
+            value: Some(HirExpr::Var { .. }),
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -94,7 +110,10 @@ fn implicit_locals_are_created_and_resolved() {
         .collect();
     assert_eq!(locals, vec!["А", "Б"]);
     match &method_body(&result, 0)[1] {
-        HirStmt::Assign { value: HirExpr::Binary { left, right, .. }, .. } => {
+        HirStmt::Assign {
+            value: HirExpr::Binary { left, right, .. },
+            ..
+        } => {
             assert!(matches!(**left, HirExpr::Var { symbol: 1, .. }));
             assert!(matches!(**right, HirExpr::Number { ref raw, .. } if raw == "2"));
         }
@@ -112,12 +131,24 @@ fn module_variable_mutated_in_method_is_not_shadowed_by_local() {
     );
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     assert_eq!(
-        result.module.symbols.iter().filter(|s| s.name == "Счетчик").count(),
+        result
+            .module
+            .symbols
+            .iter()
+            .filter(|s| s.name == "Счетчик")
+            .count(),
         1
     );
     match &method_body(&result, 0)[0] {
-        HirStmt::Assign { target: HirExpr::Var { symbol, .. }, value: HirExpr::Binary { left, .. }, .. } => {
-            assert_eq!(result.module.symbols.get(*symbol).kind, SymbolKind::ModuleVar);
+        HirStmt::Assign {
+            target: HirExpr::Var { symbol, .. },
+            value: HirExpr::Binary { left, .. },
+            ..
+        } => {
+            assert_eq!(
+                result.module.symbols.get(*symbol).kind,
+                SymbolKind::ModuleVar
+            );
             assert!(matches!(**left, HirExpr::Var { symbol: left_sym, .. } if left_sym == *symbol));
         }
         other => panic!("unexpected stmt: {other:?}"),
@@ -138,22 +169,27 @@ fn params_shadow_module_vars_and_this_is_a_fallback() {
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     let func_f = &result.module.methods[0];
     match &func_f.body[0] {
-        HirStmt::Return { value: Some(HirExpr::Binary { left, .. }), .. } => {
-            match **left {
-                HirExpr::Var { symbol, .. } => {
-                    assert_eq!(result.module.symbols.get(symbol).kind, SymbolKind::Param);
-                }
-                ref other => panic!("unexpected expr: {other:?}"),
+        HirStmt::Return {
+            value: Some(HirExpr::Binary { left, .. }),
+            ..
+        } => match **left {
+            HirExpr::Var { symbol, .. } => {
+                assert_eq!(result.module.symbols.get(symbol).kind, SymbolKind::Param);
             }
-        }
+            ref other => panic!("unexpected expr: {other:?}"),
+        },
         other => panic!("unexpected stmt: {other:?}"),
     }
     assert!(matches!(
         &result.module.methods[1].body[0],
-        HirStmt::Return { value: Some(HirExpr::This { .. }), .. }
+        HirStmt::Return {
+            value: Some(HirExpr::This { .. }),
+            ..
+        }
     ));
 
-    let declared_this = bind("Перем ЭтотОбъект Экспорт;\nФункция Г()\n Возврат ЭтотОбъект;\nКонецФункции");
+    let declared_this =
+        bind("Перем ЭтотОбъект Экспорт;\nФункция Г()\n Возврат ЭтотОбъект;\nКонецФункции");
     assert!(matches!(
         &declared_this.module.methods[0].body[0],
         HirStmt::Return { value: Some(HirExpr::Var { symbol, .. }), .. }
@@ -204,13 +240,27 @@ fn unknown_names_types_calls_and_arity_are_diagnosed() {
          КонецПроцедуры",
     );
     let codes = error_codes(&result);
-    assert_eq!(codes.iter().filter(|c| **c == "sem.unknown_identifier").count(), 2, "{codes:?}");
+    assert_eq!(
+        codes
+            .iter()
+            .filter(|c| **c == "sem.unknown_identifier")
+            .count(),
+        2,
+        "{codes:?}"
+    );
     assert!(
         !codes.contains(&"sem.unknown_type"),
         "unknown New type is deferred to runtime resolution: {codes:?}"
     );
     assert!(codes.contains(&"sem.not_callable"), "{codes:?}");
-    assert_eq!(codes.iter().filter(|c| **c == "sem.wrong_arg_count").count(), 2, "{codes:?}");
+    assert_eq!(
+        codes
+            .iter()
+            .filter(|c| **c == "sem.wrong_arg_count")
+            .count(),
+        2,
+        "{codes:?}"
+    );
     assert!(result.diagnostics.iter().all(|d| !d.message.is_empty()));
 }
 
@@ -236,18 +286,62 @@ fn calls_types_operators_and_simple_statements_bind() {
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     let proc = &result.module.methods[2];
     let body = &proc.body;
-    assert!(matches!(&body[0], HirStmt::Assign { value: HirExpr::New { type_ref: HirNewType::Resolved { .. }, .. }, .. }));
-    assert!(matches!(&body[1], HirStmt::Assign { value: HirExpr::New { type_ref: HirNewType::Dynamic(_), .. }, .. }));
-    assert!(matches!(&body[2], HirStmt::Assign { value: HirExpr::Ternary { .. }, .. }));
+    assert!(matches!(
+        &body[0],
+        HirStmt::Assign {
+            value: HirExpr::New {
+                type_ref: HirNewType::Resolved { .. },
+                ..
+            },
+            ..
+        }
+    ));
+    assert!(matches!(
+        &body[1],
+        HirStmt::Assign {
+            value: HirExpr::New {
+                type_ref: HirNewType::Dynamic(_),
+                ..
+            },
+            ..
+        }
+    ));
+    assert!(matches!(
+        &body[2],
+        HirStmt::Assign {
+            value: HirExpr::Ternary { .. },
+            ..
+        }
+    ));
     match &body[3] {
-        HirStmt::Assign { value: HirExpr::Call { target: HirCallTarget::GlobalFunction { name, .. }, .. }, .. } => {
+        HirStmt::Assign {
+            value:
+                HirExpr::Call {
+                    target: HirCallTarget::GlobalFunction { name, .. },
+                    ..
+                },
+            ..
+        } => {
             assert_eq!(name, "Pow");
         }
         other => panic!("unexpected stmt: {other:?}"),
     }
-    assert!(matches!(&body[4], HirStmt::Assign { value: HirExpr::MethodRef { .. }, .. }));
+    assert!(matches!(
+        &body[4],
+        HirStmt::Assign {
+            value: HirExpr::MethodRef { .. },
+            ..
+        }
+    ));
     match &body[5] {
-        HirStmt::Assign { value: HirExpr::Call { target: HirCallTarget::Method { name, .. }, .. }, .. } => {
+        HirStmt::Assign {
+            value:
+                HirExpr::Call {
+                    target: HirCallTarget::Method { name, .. },
+                    ..
+                },
+            ..
+        } => {
             assert_eq!(name, "Удвоить");
         }
         other => panic!("unexpected stmt: {other:?}"),
@@ -263,17 +357,21 @@ fn calls_types_operators_and_simple_statements_bind() {
 
 #[test]
 fn module_body_unknown_identifier_is_an_error() {
-    let result = bind("Неизвестно = 1;");
+    // Body assignments define implicit variables (OneScript oracle), so an
+    // unknown identifier must appear in an expression, not in an assignment.
+    let result = bind("Сообщить(Неизвестно);");
     assert!(error_codes(&result).contains(&"sem.unknown_identifier"));
 }
 
 #[test]
+fn module_body_assignment_defines_implicit_variable() {
+    let result = bind("Значение = 1;");
+    assert!(error_codes(&result).is_empty(), "{:?}", result.diagnostics);
+}
+
+#[test]
 fn deeply_nested_ast_reports_binding_depth_diagnostic() {
-    let text = SourceText::new(
-        SourceId(0),
-        "t.os",
-        "Функция Ф()\nВозврат 1;\nКонецФункции",
-    );
+    let text = SourceText::new(SourceId(0), "t.os", "Функция Ф()\nВозврат 1;\nКонецФункции");
     let mut parsed = parse_module(&text);
     assert!(parsed.diagnostics.is_empty());
     let span = parsed.module.span;

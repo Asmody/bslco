@@ -31,7 +31,10 @@ fn normalize_root(raw: &str) -> String {
     }
 }
 
-pub(crate) fn new_drive_info_object(rt: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
+pub(crate) fn new_drive_info_object(
+    rt: &mut Runtime,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
     if args.len() != 1 {
         return Err(RuntimeError::TypeMismatch {
             expected: "1 аргумент",
@@ -41,7 +44,10 @@ pub(crate) fn new_drive_info_object(rt: &mut Runtime, args: &[Value]) -> Result<
     let arg = args[0];
     let raw = if arg.tag() == ValueTag::Str {
         ops::decode_string(&rt.heap, arg)?
-    } else if matches!(arg.tag(), ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted) {
+    } else if matches!(
+        arg.tag(),
+        ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
+    ) {
         String::new()
     } else {
         return Err(RuntimeError::TypeMismatch {
@@ -90,9 +96,17 @@ fn disk_facts(root: &str) -> DiskFacts {
             total_free: 0,
             total_size: 0,
             ready,
-            fs_name: if ready { "ext4".to_string() } else { String::new() },
+            fs_name: if ready {
+                "ext4".to_string()
+            } else {
+                String::new()
+            },
             volume_label: String::new(),
-            drive_type: if ready { "Fixed".to_string() } else { "Unknown".to_string() },
+            drive_type: if ready {
+                "Fixed".to_string()
+            } else {
+                "Unknown".to_string()
+            },
         }
     }
 }
@@ -123,14 +137,8 @@ fn windows_disk_facts(root: &str) -> DiskFacts {
     let mut available = 0u64;
     let mut total = 0u64;
     let mut free = 0u64;
-    let free_ok = unsafe {
-        GetDiskFreeSpaceExW(
-            wide.as_ptr(),
-            &mut available,
-            &mut total,
-            &mut free,
-        ) != 0
-    };
+    let free_ok =
+        unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, &mut total, &mut free) != 0 };
     let mut volume_name = [0u16; 261];
     let mut fs_name = [0u16; 261];
     let mut serial = 0u32;
@@ -149,13 +157,19 @@ fn windows_disk_facts(root: &str) -> DiskFacts {
         ) != 0
     };
     let volume_label = if volume_ok {
-        let end = volume_name.iter().position(|&unit| unit == 0).unwrap_or(volume_name.len());
+        let end = volume_name
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(volume_name.len());
         String::from_utf16_lossy(&volume_name[..end])
     } else {
         String::new()
     };
     let fs_name = if volume_ok {
-        let end = fs_name.iter().position(|&unit| unit == 0).unwrap_or(fs_name.len());
+        let end = fs_name
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(fs_name.len());
         String::from_utf16_lossy(&fs_name[..end])
     } else if std::path::Path::new(root).exists() {
         "NTFS".to_string()
@@ -205,11 +219,12 @@ pub(crate) fn drive_info_get_property(
             let structure = rt.alloc_structure_with(vec![("Путь".to_string(), path)]);
             structure
         }
-        "общийобъемсвободногоместа" | "totalfreespace" => Value::int(facts.total_free),
+        "общийобъемсвободногоместа" | "totalfreespace" => {
+            Value::int(facts.total_free)
+        }
         "размердиска" | "totalsize" => Value::int(facts.total_size),
         "меткатома" | "volumelabel" => rt.alloc_string(&facts.volume_label),
         _ => return Ok(None),
     };
     Ok(Some(value))
 }
-

@@ -5,8 +5,8 @@ use crate::datetime;
 use crate::error::RuntimeError;
 use crate::filesystem;
 use crate::heap::{
-    HeapObject, JsonReaderFrameState, JsonReaderState, JsonWriteFrameState,
-    JsonWriteParamsState, JsonWriteTargetState, JsonWriterState,
+    HeapObject, JsonReaderFrameState, JsonReaderState, JsonWriteFrameState, JsonWriteParamsState,
+    JsonWriteTargetState, JsonWriterState,
 };
 use crate::ops;
 use crate::runtime::Runtime;
@@ -35,16 +35,18 @@ fn enum_lower(rt: &Runtime, value: Value, expected: &str) -> Option<String> {
 // Parameters
 // ---------------------------------------------------------------------------
 
-pub(crate) fn new_write_params(
-    rt: &mut Runtime,
-    args: &[Value],
-) -> Result<Value, RuntimeError> {
+pub(crate) fn new_write_params(rt: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
     if args.len() > 9 {
-        return Err(bsl_error("Слишком много аргументов для конструктора ПараметрыЗаписиJSON"));
+        return Err(bsl_error(
+            "Слишком много аргументов для конструктора ПараметрыЗаписиJSON",
+        ));
     }
     let mut params = JsonWriteParamsState::default();
     if let Some(value) = args.first().copied() {
-        if !matches!(value.tag(), ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted) {
+        if !matches!(
+            value.tag(),
+            ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
+        ) {
             let name = enum_lower(rt, value, "ПереносСтрокJSON").ok_or_else(|| {
                 RuntimeError::TypeMismatch {
                     expected: "ПереносСтрокJSON",
@@ -60,12 +62,18 @@ pub(crate) fn new_write_params(
         }
     }
     if let Some(value) = args.get(1).copied() {
-        if !matches!(value.tag(), ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted) {
+        if !matches!(
+            value.tag(),
+            ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
+        ) {
             params.indent = string_arg(&rt.heap, value)?;
         }
     }
     if let Some(value) = args.get(2).copied() {
-        if !matches!(value.tag(), ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted) {
+        if !matches!(
+            value.tag(),
+            ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
+        ) {
             if value.tag() != ValueTag::Bool {
                 return Err(RuntimeError::TypeMismatch {
                     expected: "Булево",
@@ -76,7 +84,10 @@ pub(crate) fn new_write_params(
         }
     }
     if let Some(value) = args.get(3).copied() {
-        if !matches!(value.tag(), ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted) {
+        if !matches!(
+            value.tag(),
+            ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
+        ) {
             let name = enum_lower(rt, value, "ЭкранированиеСимволовJSON").ok_or_else(|| {
                 RuntimeError::TypeMismatch {
                     expected: "ЭкранированиеСимволовJSON",
@@ -101,9 +112,7 @@ pub(crate) fn new_write_params(
             {
                 Ok(default)
             }
-            Some(value) if value.tag() == ValueTag::Bool => {
-                Ok(value.as_bool().unwrap_or(default))
-            }
+            Some(value) if value.tag() == ValueTag::Bool => Ok(value.as_bool().unwrap_or(default)),
             Some(value) => Err(RuntimeError::TypeMismatch {
                 expected: "Булево",
                 actual: ops::type_name(&rt.heap, value),
@@ -115,9 +124,7 @@ pub(crate) fn new_write_params(
     params.escape_ampersand = bool_flag(rt, 6, false)?;
     params.escape_single_quote = bool_flag(rt, 7, false)?;
     params.escape_slash = bool_flag(rt, 8, false)?;
-    let id = rt
-        .heap
-        .alloc(HeapObject::JsonWriteParams(Box::new(params)));
+    let id = rt.heap.alloc(HeapObject::JsonWriteParams(Box::new(params)));
     Ok(Value::obj(id))
 }
 
@@ -152,9 +159,13 @@ pub(crate) fn write_params_get_property_mut(
             rt.alloc_enum_value("ЭкранированиеСимволовJSON", name)
         }
         "экранироватьугловыескобки" => Value::bool(params.escape_angle),
-        "экранироватьразделителистрок" => Value::bool(params.escape_line_sep),
+        "экранироватьразделителистрок" => {
+            Value::bool(params.escape_line_sep)
+        }
         "экранироватьамперсанд" => Value::bool(params.escape_ampersand),
-        "экранироватьодинарныекавычки" => Value::bool(params.escape_single_quote),
+        "экранироватьодинарныекавычки" => {
+            Value::bool(params.escape_single_quote)
+        }
         "экранироватьслеш" => Value::bool(params.escape_slash),
         _ => return Ok(None),
     };
@@ -172,7 +183,11 @@ fn writer_state(rt: &Runtime, id: ObjId) -> Result<JsonWriterState, RuntimeError
     }
 }
 
-fn store_writer_state(rt: &mut Runtime, id: ObjId, state: JsonWriterState) -> Result<(), RuntimeError> {
+fn store_writer_state(
+    rt: &mut Runtime,
+    id: ObjId,
+    state: JsonWriterState,
+) -> Result<(), RuntimeError> {
     match rt.heap.get_mut(id)? {
         HeapObject::JsonWriter(slot) => {
             **slot = state;
@@ -260,9 +275,7 @@ fn encode_json_string(units: &[u16], params: &JsonWriteParamsState) -> String {
             consumed = 2;
             is_non_bmp = true;
         }
-        if (params.escape_mode == 1 && unit > 0x7F)
-            || (params.escape_mode == 2 && is_non_bmp)
-        {
+        if (params.escape_mode == 1 && unit > 0x7F) || (params.escape_mode == 2 && is_non_bmp) {
             for offset in 0..consumed {
                 escape_unit(&mut out, units[index + offset]);
             }
@@ -270,32 +283,30 @@ fn encode_json_string(units: &[u16], params: &JsonWriteParamsState) -> String {
             continue;
         }
         match character {
-            Some(ch) => {
-                match ch {
-                    '"' => out.push_str("\\\""),
-                    '\\' => out.push_str("\\\\"),
-                    '\u{08}' => out.push_str("\\b"),
-                    '\u{0C}' => out.push_str("\\f"),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    '\u{2028}' | '\u{2029}' if params.escape_line_sep => {
-                        escape_unit(&mut out, unit);
-                    }
-                    '<' if params.escape_angle => escape_unit(&mut out, unit),
-                    '>' if params.escape_angle => escape_unit(&mut out, unit),
-                    '&' if params.escape_ampersand => escape_unit(&mut out, unit),
-                    '\'' if params.escape_single_quote => escape_unit(&mut out, unit),
-                    '/' if params.escape_slash => out.push_str("\\/"),
-                    '\'' if delimiter == '\'' => escape_unit(&mut out, unit),
-                    ch if (ch as u32) < 0x20 => escape_unit(&mut out, unit),
-                    ch if ch == delimiter => {
-                        out.push('\\');
-                        out.push(ch);
-                    }
-                    ch => out.push(ch),
+            Some(ch) => match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\u{08}' => out.push_str("\\b"),
+                '\u{0C}' => out.push_str("\\f"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                '\u{2028}' | '\u{2029}' if params.escape_line_sep => {
+                    escape_unit(&mut out, unit);
                 }
-            }
+                '<' if params.escape_angle => escape_unit(&mut out, unit),
+                '>' if params.escape_angle => escape_unit(&mut out, unit),
+                '&' if params.escape_ampersand => escape_unit(&mut out, unit),
+                '\'' if params.escape_single_quote => escape_unit(&mut out, unit),
+                '/' if params.escape_slash => out.push_str("\\/"),
+                '\'' if delimiter == '\'' => escape_unit(&mut out, unit),
+                ch if (ch as u32) < 0x20 => escape_unit(&mut out, unit),
+                ch if ch == delimiter => {
+                    out.push('\\');
+                    out.push(ch);
+                }
+                ch => out.push(ch),
+            },
             None => escape_unit(&mut out, unit),
         }
         index += consumed;
@@ -304,7 +315,11 @@ fn encode_json_string(units: &[u16], params: &JsonWriteParamsState) -> String {
     out
 }
 
-fn encode_json_string_value(rt: &Runtime, value: Value, params: &JsonWriteParamsState) -> Result<String, RuntimeError> {
+fn encode_json_string_value(
+    rt: &Runtime,
+    value: Value,
+    params: &JsonWriteParamsState,
+) -> Result<String, RuntimeError> {
     let units = ops::string_units(&rt.heap, value)?;
     Ok(encode_json_string(units, params))
 }
@@ -315,7 +330,9 @@ fn before_value(state: &mut JsonWriterState) -> Result<(), RuntimeError> {
     };
     if parent.is_object {
         if !state.awaiting_value {
-            return Err(bsl_error("Перед значением свойства должно быть задано имя свойства"));
+            return Err(bsl_error(
+                "Перед значением свойства должно быть задано имя свойства",
+            ));
         }
         state.awaiting_value = false;
     } else {
@@ -454,10 +471,8 @@ fn emit_scalar(
                 .as_date_ticks()
                 .unwrap_or_else(datetime::year_one_ticks);
             let text = datetime::format_iso_naive(ticks);
-            let encoded = encode_json_string(
-                &text.encode_utf16().collect::<Vec<_>>(),
-                &state.params,
-            );
+            let encoded =
+                encode_json_string(&text.encode_utf16().collect::<Vec<_>>(), &state.params);
             push_str(&mut state.text, &encoded);
         }
         _ => {
@@ -478,16 +493,28 @@ fn map_key_text(rt: &Runtime, key: Value) -> Result<String, RuntimeError> {
     }
 }
 
+/// Matches the reader-side nesting limit (`MAX_NESTING_DEPTH` in `json.rs`).
+const MAX_JSON_WRITE_DEPTH: usize = 256;
+
+/// The current container path for cycle detection while writing JSON.
+type WritePath = Vec<ObjId>;
+
+fn write_cycle_error() -> RuntimeError {
+    bsl_error("Циклическая ссылка в записываемых данных: объект содержит сам себя")
+}
+
 fn emit_map_entries(
     rt: &mut Runtime,
     state: &mut JsonWriterState,
     entries: Vec<(Value, Value)>,
+    depth: usize,
+    path: &mut WritePath,
 ) -> Result<(), RuntimeError> {
     start_container(state, true)?;
     for (key, item) in entries {
         let key_text = map_key_text(rt, key)?;
         write_property_name(state, &key_text);
-        emit_value(rt, state, item)?;
+        emit_value(rt, state, item, depth, path)?;
     }
     end_container(state, true)
 }
@@ -496,36 +523,73 @@ fn emit_value(
     rt: &mut Runtime,
     state: &mut JsonWriterState,
     value: Value,
+    depth: usize,
+    path: &mut WritePath,
 ) -> Result<(), RuntimeError> {
+    if depth >= MAX_JSON_WRITE_DEPTH {
+        return Err(bsl_error(
+            "Превышена допустимая глубина вложенности при записи JSON",
+        ));
+    }
     match value.tag() {
         ValueTag::Obj => {
             let id = value.as_obj().ok_or(RuntimeError::InvalidHandle)?;
             match rt.heap.get(id)? {
                 HeapObject::Structure(fields) | HeapObject::FixedStructure(fields) => {
                     let fields = fields.clone();
-                    start_container(state, true)?;
-                    for (key, item) in fields {
-                        write_property_name(state, &key);
-                        emit_value(rt, state, item)?;
+                    if path.contains(&id) {
+                        return Err(write_cycle_error());
                     }
-                    end_container(state, true)
+                    path.push(id);
+                    let result = (|| -> Result<(), RuntimeError> {
+                        start_container(state, true)?;
+                        for (key, item) in fields {
+                            write_property_name(state, &key);
+                            emit_value(rt, state, item, depth + 1, path)?;
+                        }
+                        end_container(state, true)
+                    })();
+                    path.pop();
+                    result
                 }
                 HeapObject::Array(items) | HeapObject::FixedArray(items) => {
                     let items = items.clone();
-                    start_container(state, false)?;
-                    for item in items {
-                        emit_value(rt, state, item)?;
+                    if path.contains(&id) {
+                        return Err(write_cycle_error());
                     }
-                    end_container(state, false)
+                    path.push(id);
+                    let result = (|| -> Result<(), RuntimeError> {
+                        start_container(state, false)?;
+                        for item in items {
+                            emit_value(rt, state, item, depth + 1, path)?;
+                        }
+                        end_container(state, false)
+                    })();
+                    path.pop();
+                    result
                 }
                 HeapObject::Map(map) => {
-                    let entries: Vec<(Value, Value)> =
-                        map.live_entries().map(|(key, value)| (*key, *value)).collect();
-                    emit_map_entries(rt, state, entries)
+                    if path.contains(&id) {
+                        return Err(write_cycle_error());
+                    }
+                    path.push(id);
+                    let entries: Vec<(Value, Value)> = map
+                        .live_entries()
+                        .map(|(key, value)| (*key, *value))
+                        .collect();
+                    let result = emit_map_entries(rt, state, entries, depth + 1, path);
+                    path.pop();
+                    result
                 }
                 HeapObject::FixedMap(entries) => {
+                    if path.contains(&id) {
+                        return Err(write_cycle_error());
+                    }
+                    path.push(id);
                     let entries = entries.clone();
-                    emit_map_entries(rt, state, entries)
+                    let result = emit_map_entries(rt, state, entries, depth + 1, path);
+                    path.pop();
+                    result
                 }
                 _ => emit_scalar(rt, state, value, false),
             }
@@ -582,9 +646,7 @@ pub(crate) fn writer_get_property(
         HeapObject::JsonWriter(state) => state.params.clone(),
         _ => return Ok(None),
     };
-    let params_id = rt
-        .heap
-        .alloc(HeapObject::JsonWriteParams(Box::new(params)));
+    let params_id = rt.heap.alloc(HeapObject::JsonWriteParams(Box::new(params)));
     Ok(Some(Value::obj(params_id)))
 }
 
@@ -768,8 +830,15 @@ pub(crate) fn call_writer_method(
             }
             ensure_writer_open(&state)?;
             let key = string_arg(&rt.heap, args[0])?;
-            if !state.stack.last().map(|frame| frame.is_object).unwrap_or(false) {
-                return Err(bsl_error("ЗаписатьИмяСвойства допустим только внутри объекта"));
+            if !state
+                .stack
+                .last()
+                .map(|frame| frame.is_object)
+                .unwrap_or(false)
+            {
+                return Err(bsl_error(
+                    "ЗаписатьИмяСвойства допустим только внутри объекта",
+                ));
             }
             write_property_name(&mut state, &key);
             store_writer_state(rt, id, state)?;
@@ -777,11 +846,20 @@ pub(crate) fn call_writer_method(
         }
         "записатьзначение" => {
             if args.is_empty() || args.len() > 2 {
-                return Err(bsl_error("метод ЗаписатьЗначение ожидает от 1 до 2 аргументов"));
+                return Err(bsl_error(
+                    "метод ЗаписатьЗначение ожидает от 1 до 2 аргументов",
+                ));
             }
             ensure_writer_open(&state)?;
             let exponent = match args.get(1).copied() {
-                Some(value) if matches!(value.tag(), ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted) => false,
+                Some(value)
+                    if matches!(
+                        value.tag(),
+                        ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
+                    ) =>
+                {
+                    false
+                }
                 Some(value) if value.tag() == ValueTag::Bool => value.as_bool().unwrap_or(false),
                 Some(value) => {
                     return Err(RuntimeError::TypeMismatch {
@@ -829,7 +907,8 @@ pub(crate) fn write_json_value(
     }
     let mut state = writer_state(rt, id)?;
     ensure_writer_open(&state)?;
-    emit_value(rt, &mut state, value)?;
+    let mut path = WritePath::new();
+    emit_value(rt, &mut state, value, 0, &mut path)?;
     store_writer_state(rt, id, state)
 }
 
@@ -843,7 +922,9 @@ fn date_type_name(rt: &Runtime, value: Value) -> &'static str {
 
 pub(crate) fn write_date_json(rt: &mut Runtime, args: &[Value]) -> Result<Value, RuntimeError> {
     if args.is_empty() {
-        return Err(RuntimeError::InsufficientArguments("ЗаписатьДатуJSON".into()));
+        return Err(RuntimeError::InsufficientArguments(
+            "ЗаписатьДатуJSON".into(),
+        ));
     }
     if args.len() > 3 {
         return Err(RuntimeError::TypeMismatch {
@@ -865,7 +946,14 @@ pub(crate) fn write_date_json(rt: &mut Runtime, args: &[Value]) -> Result<Value,
     };
     let format = match args.get(1).copied() {
         None => "iso".to_string(),
-        Some(value) if matches!(value.tag(), ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted) => "iso".to_string(),
+        Some(value)
+            if matches!(
+                value.tag(),
+                ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
+            ) =>
+        {
+            "iso".to_string()
+        }
         Some(value) => enum_lower(rt, value, "ФорматДатыJSON").ok_or_else(|| {
             bsl_error(format!(
                 "Неверный тип аргумента номер 2: {}",
@@ -875,7 +963,12 @@ pub(crate) fn write_date_json(rt: &mut Runtime, args: &[Value]) -> Result<Value,
     };
     let variant = match args.get(2).copied() {
         None => "локальнаядата".to_string(),
-        Some(value) if matches!(value.tag(), ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted) => {
+        Some(value)
+            if matches!(
+                value.tag(),
+                ValueTag::Undefined | ValueTag::Null | ValueTag::Omitted
+            ) =>
+        {
             "локальнаядата".to_string()
         }
         Some(value) => enum_lower(rt, value, "ВариантЗаписиДатыJSON").ok_or_else(|| {
@@ -890,7 +983,8 @@ pub(crate) fn write_date_json(rt: &mut Runtime, args: &[Value]) -> Result<Value,
             "локалнаядата" | "локальнаядата" | "localdate" => {
                 datetime::format_iso_naive(local_ticks)
             }
-            "локальнаядатасосмещением" | "localdatewithoffset" | "localdatetimewithoffset" => {
+            "локальнаядатасосмещением" | "localdatewithoffset" | "localdatetimewithoffset" =>
+            {
                 let utc_ticks = datetime::utc_from_local_ticks(local_ticks);
                 let offset_seconds = (local_ticks - utc_ticks) / datetime::TICKS_PER_SECOND;
                 let sign = if offset_seconds < 0 { '-' } else { '+' };
@@ -918,7 +1012,8 @@ pub(crate) fn write_date_json(rt: &mut Runtime, args: &[Value]) -> Result<Value,
             }
         },
         "javascript" | "microsoft" => {
-            if variant != "универсальнаядата" && variant != "universaldate" && variant != "utcdate" {
+            if variant != "универсальнаядата" && variant != "universaldate" && variant != "utcdate"
+            {
                 let name = if format == "javascript" {
                     "JavaScript"
                 } else {
@@ -979,7 +1074,12 @@ pub(crate) fn new_reader(rt: &mut Runtime) -> Value {
 pub(crate) fn is_reader_method(name: &str) -> bool {
     matches!(
         ops::lower_name(name).as_str(),
-        "установитьстроку" | "открытьпоток" | "открытьфайл" | "закрыть" | "прочитать" | "пропустить"
+        "установитьстроку"
+            | "открытьпоток"
+            | "открытьфайл"
+            | "закрыть"
+            | "прочитать"
+            | "пропустить"
     )
 }
 
@@ -990,7 +1090,11 @@ fn reader_state(rt: &Runtime, id: ObjId) -> Result<JsonReaderState, RuntimeError
     }
 }
 
-fn store_reader_state(rt: &mut Runtime, id: ObjId, state: JsonReaderState) -> Result<(), RuntimeError> {
+fn store_reader_state(
+    rt: &mut Runtime,
+    id: ObjId,
+    state: JsonReaderState,
+) -> Result<(), RuntimeError> {
     match rt.heap.get_mut(id)? {
         HeapObject::JsonReader(slot) => {
             **slot = state;
@@ -1076,9 +1180,9 @@ fn parse_json_string_units(source: &[u16], pos: &mut usize) -> Result<Vec<u16>, 
         match unit {
             unit if unit == delimiter => return Ok(units),
             0x5C => {
-                let escape = *source
-                    .get(*pos)
-                    .ok_or_else(|| json_error_for_reader("незавершённая escape-последовательность"))?;
+                let escape = *source.get(*pos).ok_or_else(|| {
+                    json_error_for_reader("незавершённая escape-последовательность")
+                })?;
                 *pos += 1;
                 match escape {
                     0x22 => units.push(0x22),

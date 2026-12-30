@@ -9,7 +9,19 @@ const USAGE: &str = "usage: bslco check <file-or-dir>...\n       bslco test <fil
 const RUN_USAGE: &str = "usage: bslco run <script.os>";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // A non-UTF-8 argument must produce a diagnostic with exit code 2, not a
+    // panic (audit finding; `std::env::args` panics on invalid Unicode).
+    let args: Vec<String> = match std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string())
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(args) => args,
+        Err(_) => {
+            eprintln!("error: аргументы командной строки должны быть в UTF-8");
+            return ExitCode::from(2);
+        }
+    };
     match args.first().map(String::as_str) {
         Some("check") => {
             let paths = &args[1..];
@@ -151,13 +163,17 @@ fn run_script_with_args(script: PathBuf, script_args: Vec<String>) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let mut stdout = io::stdout();
-    if stdout
-        .write_all(run.output.as_bytes())
-        .and_then(|_| stdout.flush())
-        .is_err()
-    {
-        return ExitCode::from(2);
+    // When the session streamed output to stdout as it was produced, the
+    // captured buffer would only duplicate it.
+    if !run.streamed {
+        let mut stdout = io::stdout();
+        if stdout
+            .write_all(run.output.as_bytes())
+            .and_then(|_| stdout.flush())
+            .is_err()
+        {
+            return ExitCode::from(2);
+        }
     }
     match run.outcome {
         bsl_conformance::ScriptOutcome::Success => ExitCode::SUCCESS,
@@ -181,18 +197,27 @@ fn run_script_with_args(script: PathBuf, script_args: Vec<String>) -> ExitCode {
 }
 
 fn collect_test_files(path: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
-    if path.is_dir() {
-        for entry in fs::read_dir(path)? {
-            let entry = entry?;
-            let child = entry.path();
-            if child.is_dir() {
-                collect_test_files(&child, out)?;
-            } else if is_os_file(&child) {
-                out.push(child);
+    let mut visited = std::collections::HashSet::new();
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            // Follow symbolic links at most once per directory: a cycle of
+            // links pointing at itself must terminate (audit finding).
+            let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if !visited.insert(canonical) {
+                continue;
             }
+            for entry in fs::read_dir(&path)? {
+                let child = entry?.path();
+                if child.is_dir() {
+                    stack.push(child);
+                } else if is_os_file(&child) {
+                    out.push(child);
+                }
+            }
+        } else {
+            out.push(path);
         }
-    } else {
-        out.push(path.to_path_buf());
     }
     Ok(())
 }

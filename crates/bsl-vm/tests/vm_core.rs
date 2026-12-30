@@ -29,7 +29,10 @@ fn test_registry() -> ContextRegistry {
 fn temp_dir(name: &str) -> PathBuf {
     let id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
     let mut path = std::env::temp_dir();
-    path.push(format!("bslco_m2_vm_core_{name}_{}_{id}", std::process::id()));
+    path.push(format!(
+        "bslco_m2_vm_core_{name}_{}_{id}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
     path
@@ -51,7 +54,9 @@ fn build_vm(files: &[(&str, &str)]) -> Vm {
         }
     }
     let entry = entry.expect("main.os entry file is required");
-    let graph = ModuleLoader::new(Vec::new()).load(&entry).expect("load modules");
+    let graph = ModuleLoader::new(Vec::new())
+        .load(&entry)
+        .expect("load modules");
     assert!(
         graph.diagnostics.is_empty(),
         "module diagnostics: {:?}",

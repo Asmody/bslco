@@ -70,17 +70,29 @@ fn bitwise_or_and_xor_match_reference_cases() {
     assert_eq!(binary_ints(&mut rt, "ПобитовоеИли", 7, 1), 7);
     assert_eq!(binary_ints(&mut rt, "ПобитовоеИли", 17, 7), 23);
 
-    assert_eq!(binary_ints(&mut rt, "ПобитовоеИсключительноеИли", max, 0), max);
+    assert_eq!(
+        binary_ints(&mut rt, "ПобитовоеИсключительноеИли", max, 0),
+        max
+    );
     assert_eq!(binary_ints(&mut rt, "ПобитовоеИсключительноеИли", 7, 1), 6);
-    assert_eq!(binary_ints(&mut rt, "ПобитовоеИсключительноеИли", 17, 7), 22);
+    assert_eq!(
+        binary_ints(&mut rt, "ПобитовоеИсключительноеИли", 17, 7),
+        22
+    );
 }
 
 #[test]
 fn bitwise_operations_mask_to_u32() {
     let mut rt = Runtime::new();
 
-    assert_eq!(binary_ints(&mut rt, "ПобитовоеИ", -1, 4_294_967_295), 4_294_967_295);
-    assert_eq!(binary_ints(&mut rt, "ПобитовоеИ", 4_294_967_296, 4_294_967_295), 0);
+    assert_eq!(
+        binary_ints(&mut rt, "ПобитовоеИ", -1, 4_294_967_295),
+        4_294_967_295
+    );
+    assert_eq!(
+        binary_ints(&mut rt, "ПобитовоеИ", 4_294_967_296, 4_294_967_295),
+        0
+    );
     assert_eq!(
         binary_ints(&mut rt, "ПобитовыйСдвигВлево", 1, 31),
         2_147_483_648
@@ -210,11 +222,7 @@ fn bitwise_rejects_non_int_and_invalid_bit_or_shift() {
         "decimal operand",
     );
     assert_bsl_error(
-        call(
-            &mut rt,
-            "ПобитовыйСдвигВлево",
-            &[Value::int(1), text],
-        ),
+        call(&mut rt, "ПобитовыйСдвигВлево", &[Value::int(1), text]),
         "string shift",
     );
 

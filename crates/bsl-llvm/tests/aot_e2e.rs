@@ -294,11 +294,7 @@ fn assert_current_script_differential(
         write_script(dir.path(), file_name, content);
     }
     let main_path = dir.path().join(main);
-    let expected = format!(
-        "{}{}",
-        canonical_script_fields(&main_path),
-        extra_output
-    );
+    let expected = format!("{}{}", canonical_script_fields(&main_path), extra_output);
     let vm_normal = run_vm(&main_path, false);
     let vm_stress = run_vm(&main_path, true);
     assert_eq!(vm_normal, vm_stress, "VM must be stable under GC stress");
@@ -1167,8 +1163,7 @@ fn e2e_mutated_air_unreachable_exits_internal_and_is_not_catchable() {
 "#;
     let dir = TempDir::new("mutated_unreachable");
     let main_path = write_script(dir.path(), "main.os", source);
-    let (linked, mut modules) =
-        compile_file_air(&main_path).expect("compile unreachable fixture");
+    let (linked, mut modules) = compile_file_air(&main_path).expect("compile unreachable fixture");
     let entry_function = modules[0]
         .functions
         .iter()
@@ -1245,7 +1240,9 @@ fn e2e_mutated_air_unreachable_exits_internal_and_is_not_catchable() {
             "stdout before internal exit must be flushed"
         );
         assert!(
-            outcome.stderr.contains("Достигнута недостижимая инструкция"),
+            outcome
+                .stderr
+                .contains("Достигнута недостижимая инструкция"),
             "stderr should contain the internal diagnostic: {:?}",
             outcome.stderr
         );
@@ -1500,16 +1497,12 @@ fn e2e_aot_test_mode_exports_come_from_entry_module_not_module_zero() {
             output.program.main_ir
         );
         assert!(
-            table_lines
-                .iter()
-                .all(|line| line.contains("@bsl_fn_m1_")),
+            table_lines.iter().all(|line| line.contains("@bsl_fn_m1_")),
             "export table must reference entry module functions:\n{}",
             output.program.main_ir
         );
         assert!(
-            table_lines
-                .iter()
-                .all(|line| !line.contains("@bsl_fn_m0_")),
+            table_lines.iter().all(|line| !line.contains("@bsl_fn_m0_")),
             "module 0 functions leaked into export table:\n{}",
             output.program.main_ir
         );

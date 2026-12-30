@@ -20,11 +20,7 @@ fn field(rt: &mut Runtime, object: Value, name: &str) -> Value {
         .unwrap_or_else(|error| panic!("member_get {name}: {error}"))
 }
 
-fn field_result(
-    rt: &mut Runtime,
-    object: Value,
-    name: &str,
-) -> Result<Value, RuntimeError> {
+fn field_result(rt: &mut Runtime, object: Value, name: &str) -> Result<Value, RuntimeError> {
     rt.member_get(object, name)
 }
 
@@ -259,13 +255,7 @@ fn tree_columns_collection_operations_and_errors() {
     let copied_k1 = field(&mut rt, copied_columns, "К1");
     assert_eq!(column_index(&mut rt, cols, copied_k1), -1);
 
-    for (name, expected) in [
-        ("К1", k1),
-        ("К2", k2),
-        ("К3", k3),
-        ("К4", k4),
-        ("К5", k5),
-    ] {
+    for (name, expected) in [("К1", k1), ("К2", k2), ("К3", k3), ("К4", k4), ("К5", k5)] {
         let actual = call_s(&mut rt, cols, "Найти", name);
         assert_eq!(actual, expected);
     }
@@ -359,7 +349,11 @@ fn check_tree_order(rt: &mut Runtime, tree: Value, expected: &[i64]) {
     for (position, value) in expected.iter().enumerate() {
         let row = call(rt, copied_rows, "Получить", &[Value::int(position as i64)]);
         let actual = field(rt, row, "Индекс");
-        assert_eq!(actual, Value::int(*value), "row order at position {position}");
+        assert_eq!(
+            actual,
+            Value::int(*value),
+            "row order at position {position}"
+        );
     }
 }
 
@@ -533,10 +527,7 @@ fn tree_type_coercion_and_column_width() {
     // New rows get the default coerced value for typed columns.
     let default_row = add_tree_row(&mut rt, tree);
     assert_cell_s(&mut rt, default_row, "Колонка1", "");
-    assert_eq!(
-        field(&mut rt, default_row, "Колонка2"),
-        Value::undefined()
-    );
+    assert_eq!(field(&mut rt, default_row, "Колонка2"), Value::undefined());
 }
 
 #[test]
@@ -605,7 +596,12 @@ fn tree_unload_and_load_column() {
 
     let source = call_s(&mut rt, root_rows, "ВыгрузитьКолонку", "Значение");
     let target_name = s(&mut rt, "Ключ");
-    call(&mut rt, root_rows, "ЗагрузитьКолонку", &[source, target_name]);
+    call(
+        &mut rt,
+        root_rows,
+        "ЗагрузитьКолонку",
+        &[source, target_name],
+    );
     let keys_after = call_s(&mut rt, root_rows, "ВыгрузитьКолонку", "Ключ");
     let values_after = call_s(&mut rt, root_rows, "ВыгрузитьКолонку", "Значение");
     for position in 0..5 {
@@ -614,16 +610,9 @@ fn tree_unload_and_load_column() {
         assert!(values_equal(&rt.heap, a, b).unwrap());
     }
 
-    let short_array = rt
-        .new_object("Массив", &[Value::int(2)])
-        .expect("Массив");
+    let short_array = rt.new_object("Массив", &[Value::int(2)]).expect("Массив");
     let name = s(&mut rt, "Ключ");
-    let short_result = call_result(
-        &mut rt,
-        root_rows,
-        "ЗагрузитьКолонку",
-        &[short_array, name],
-    );
+    let short_result = call_result(&mut rt, root_rows, "ЗагрузитьКолонку", &[short_array, name]);
     assert!(short_result.is_err());
 
     let string_desc = new_desc(&mut rt, "Строка");
@@ -739,12 +728,7 @@ fn tree_find_and_find_rows_recursive() {
 
     // Strict typed search: Bool does not match Int.
     let strict_column = s(&mut rt, "Значение");
-    let not_found = call(
-        &mut rt,
-        bool_rows,
-        "Найти",
-        &[Value::int(1), strict_column],
-    );
+    let not_found = call(&mut rt, bool_rows, "Найти", &[Value::int(1), strict_column]);
     assert_eq!(not_found, Value::undefined());
     let int_filter = new_structure(&mut rt, &[("Значение", Value::int(1))]);
     let found = call(&mut rt, bool_rows, "НайтиСтроки", &[int_filter]);
@@ -922,12 +906,7 @@ fn tree_totals_and_children_toggle() {
     );
     assert!(values_equal(&rt.heap, root_only, root_total).unwrap());
     let sum_column = s(&mut rt, "Сумма");
-    let total = call(
-        &mut rt,
-        root_rows,
-        "Итог",
-        &[sum_column, Value::bool(true)],
-    );
+    let total = call(&mut rt, root_rows, "Итог", &[sum_column, Value::bool(true)]);
     assert!(values_equal(&rt.heap, total, all_total).unwrap());
     let cols = columns(&mut rt, tree);
     let sum_desc = field(&mut rt, cols, "Сумма");
@@ -1036,12 +1015,7 @@ fn tree_empty_collections_and_numeric_delete() {
     assert_eq!(row_count(&mut rt, root_rows), 0);
     assert_eq!(column_count(&mut rt, tree), 0);
     let sum_column_name = s(&mut rt, "Нет");
-    assert_bsl_error(call_result(
-        &mut rt,
-        root_rows,
-        "Итог",
-        &[sum_column_name],
-    ));
+    assert_bsl_error(call_result(&mut rt, root_rows, "Итог", &[sum_column_name]));
     assert_bsl_error(call_result(
         &mut rt,
         root_rows,
@@ -1059,7 +1033,6 @@ fn tree_empty_collections_and_numeric_delete() {
     assert_eq!(remaining, row2);
     let _ = row;
 }
-
 
 #[test]
 fn tree_shift_handles_i64_boundary_offsets() {
@@ -1081,19 +1054,13 @@ fn tree_shift_handles_i64_boundary_offsets() {
     assert_eq!(column_index(&mut rt, cols, col0), 2);
     assert_eq!(field(&mut rt, row, "К0"), Value::int(10));
     assert_eq!(field(&mut rt, row, "К2"), Value::int(30));
-    assert_eq!(
-        rt.index_get(row, Value::int(2)).unwrap(),
-        Value::int(10)
-    );
+    assert_eq!(rt.index_get(row, Value::int(2)).unwrap(), Value::int(10));
 
     call(&mut rt, cols, "Сдвинуть", &[col0, Value::int(i64::MIN)]);
     assert_eq!(column_index(&mut rt, cols, col0), 4);
     assert_eq!(field(&mut rt, row, "К0"), Value::int(10));
     assert_eq!(field(&mut rt, row, "К4"), Value::int(50));
-    assert_eq!(
-        rt.index_get(row, Value::int(4)).unwrap(),
-        Value::int(10)
-    );
+    assert_eq!(rt.index_get(row, Value::int(4)).unwrap(), Value::int(10));
 
     let row_tree = new_tree(&mut rt);
     add_column(&mut rt, row_tree, "Индекс");
@@ -1104,11 +1071,13 @@ fn tree_shift_handles_i64_boundary_offsets() {
     }
     let first = call(&mut rt, row_root, "Получить", &[Value::int(0)]);
 
-    call(&mut rt, row_root, "Сдвинуть", &[first, Value::int(i64::MAX)]);
-    assert_eq!(
-        call(&mut rt, row_root, "Индекс", &[first]),
-        Value::int(2)
+    call(
+        &mut rt,
+        row_root,
+        "Сдвинуть",
+        &[first, Value::int(i64::MAX)],
     );
+    assert_eq!(call(&mut rt, row_root, "Индекс", &[first]), Value::int(2));
     assert_eq!(field(&mut rt, first, "Индекс"), Value::int(1));
     let mut order = Vec::new();
     for position in 0..5 {
@@ -1117,11 +1086,13 @@ fn tree_shift_handles_i64_boundary_offsets() {
     }
     assert_eq!(order, vec![2, 3, 1, 4, 5]);
 
-    call(&mut rt, row_root, "Сдвинуть", &[first, Value::int(i64::MIN)]);
-    assert_eq!(
-        call(&mut rt, row_root, "Индекс", &[first]),
-        Value::int(4)
+    call(
+        &mut rt,
+        row_root,
+        "Сдвинуть",
+        &[first, Value::int(i64::MIN)],
     );
+    assert_eq!(call(&mut rt, row_root, "Индекс", &[first]), Value::int(4));
     let mut order = Vec::new();
     for position in 0..5 {
         let current = call(&mut rt, row_root, "Получить", &[Value::int(position)]);

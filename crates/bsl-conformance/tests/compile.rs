@@ -155,7 +155,11 @@ fn unknown_type_identifier_is_deferred_to_runtime_resolution() {
 #[test]
 fn parse_error_reports_module_diagnostics() {
     let dir = temp_dir("parse_error");
-    let path = write_script(&dir, "main.os", "Процедура П()\n    А = ;\nКонецПроцедуры\n");
+    let path = write_script(
+        &dir,
+        "main.os",
+        "Процедура П()\n    А = ;\nКонецПроцедуры\n",
+    );
     let error = compile_file(&path).expect_err("parse error should fail");
     let (stage, diagnostics) = diagnostics_for(error);
     assert_eq!(stage, "module");
@@ -248,11 +252,7 @@ fn standard_registry_covers_m3_matrix() {
         ("ИнформацияОбОшибке", &[]),
         (
             "HTTPСоединение",
-            &[
-                "HttpСоединение",
-                "HTTPConnection",
-                "HttpConnection",
-            ],
+            &["HttpСоединение", "HTTPConnection", "HttpConnection"],
         ),
         ("HTTPЗапрос", &["HttpЗапрос", "HTTPRequest", "HttpRequest"]),
         ("HTTPОтвет", &["HttpОтвет", "HTTPResponse", "HttpResponse"]),
@@ -532,7 +532,9 @@ fn shared_source_pipeline_handles_implicit_module_vars_across_entry_points() {
     let conformance_error = bsl_conformance::compile_source(invalid)
         .expect_err("invalid source must fail conformance compile_source");
     assert!(
-        conformance_error.to_string().contains("Ошибки на этапе 'parse'"),
+        conformance_error
+            .to_string()
+            .contains("Ошибки на этапе 'parse'"),
         "unexpected error: {conformance_error}"
     );
 }
@@ -562,17 +564,17 @@ fn iterator_directive_missing_next_reports_binder_diagnostic() {
 
 #[test]
 fn validate_source_reports_iterator_diagnostic_without_execution() {
-    let error = bsl_conformance::validate_source(
-        "#Итератор\nПроцедура Привет()\nКонецПроцедуры\n",
-    )
-    .expect_err("iterator module without Следующий must be invalid");
+    let error = bsl_conformance::validate_source("#Итератор\nПроцедура Привет()\nКонецПроцедуры\n")
+        .expect_err("iterator module without Следующий must be invalid");
     let (stage, diagnostics) = diagnostics_for(error);
     assert_eq!(stage, "bind");
     assert!(
         diagnostics
             .iter()
             .any(|diagnostic| diagnostic.code == "sem.iterator_missing_next"
-                && diagnostic.message.contains("Обязательный метод Следующий отсутствует")),
+                && diagnostic
+                    .message
+                    .contains("Обязательный метод Следующий отсутствует")),
         "diagnostics: {diagnostics:?}"
     );
 
@@ -649,12 +651,21 @@ fn compile_file_air_shares_pipeline_with_compile_file() {
         .collect();
     let rebuilt = VmProgram::from_linked(&linked, bytecodes).expect("VmProgram::from_linked");
     assert_eq!(rebuilt.modules.len(), program.modules.len());
-    for (index, (rebuilt_module, compiled_module)) in
-        rebuilt.modules.iter().zip(program.modules.iter()).enumerate()
+    for (index, (rebuilt_module, compiled_module)) in rebuilt
+        .modules
+        .iter()
+        .zip(program.modules.iter())
+        .enumerate()
     {
         assert_eq!(rebuilt_module.name, compiled_module.name, "module {index}");
-        assert_eq!(rebuilt_module.bytecode, compiled_module.bytecode, "module {index}");
-        assert_eq!(rebuilt_module.exports, compiled_module.exports, "module {index}");
+        assert_eq!(
+            rebuilt_module.bytecode, compiled_module.bytecode,
+            "module {index}"
+        );
+        assert_eq!(
+            rebuilt_module.exports, compiled_module.exports,
+            "module {index}"
+        );
         assert_eq!(
             rebuilt_module.symbol_functions, compiled_module.symbol_functions,
             "module {index}"
@@ -667,12 +678,18 @@ fn compile_file_air_shares_pipeline_with_compile_file() {
             rebuilt_module.module_objects, compiled_module.module_objects,
             "module {index}"
         );
-        assert!(compiled_module.source_text.is_some(), "module {index} retains source text");
+        assert!(
+            compiled_module.source_text.is_some(),
+            "module {index} retains source text"
+        );
     }
     assert_eq!(rebuilt.module_paths.len(), program.module_paths.len());
     for (index, source) in program.modules.iter().enumerate() {
         assert!(
-            source.source_text.as_deref().is_some_and(|text| !text.is_empty()),
+            source
+                .source_text
+                .as_deref()
+                .is_some_and(|text| !text.is_empty()),
             "module {index} source text"
         );
     }
@@ -713,11 +730,7 @@ fn compile_file_air_with_sources_returns_aligned_sources_and_paths() {
     use bsl_conformance::{compile_file_air_with_paths, compile_file_air_with_sources};
 
     let dir = temp_dir("air_sources");
-    write_script(
-        &dir,
-        "lib.os",
-        "Перем Значение Экспорт;\nЗначение = 1;\n",
-    );
+    write_script(&dir, "lib.os", "Перем Значение Экспорт;\nЗначение = 1;\n");
     let main_path = write_script(
         &dir,
         "main.os",

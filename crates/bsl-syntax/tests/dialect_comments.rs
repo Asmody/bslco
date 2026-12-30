@@ -19,9 +19,7 @@ fn block_comment_is_trivia_in_tbsl_and_keeps_line_positions() {
     let b_span = out
         .tokens
         .iter()
-        .find(|t| {
-            t.kind == TokenKind::Ident && &source.text[t.span.start..t.span.end] == "Б"
-        })
+        .find(|t| t.kind == TokenKind::Ident && &source.text[t.span.start..t.span.end] == "Б")
         .unwrap()
         .span;
     let (line, _) = source.line_col(b_span.start);

@@ -43,7 +43,10 @@ fn strict_os_rejects_tbsl_only_syntax() {
         let path = dir.join(format!("bad{index}.os"));
         fs::write(&path, source).unwrap();
         let result = run_test_file(&path);
-        assert!(matches!(result, Err(RunError::Compile(_))), "{source}: {result:?}");
+        assert!(
+            matches!(result, Err(RunError::Compile(_))),
+            "{source}: {result:?}"
+        );
     }
     let _ = fs::remove_dir_all(&dir);
 }

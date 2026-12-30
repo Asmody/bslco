@@ -4,6 +4,11 @@
 //! `ПолучитьСписокТестов` export and each exported test method directly via
 //! `NativeEntry`, records assertion failures and uncaught BSL exceptions, and
 //! appends deterministic `AOT-FAIL`/`AOT-REPORT` lines to the captured output.
+//!
+//! These are `#[no_mangle]` C ABI symbols with the same pointer contract as
+//! the rest of the AOT helpers (see `aot.rs`); clippy's
+//! `not_unsafe_ptr_arg_deref` is silenced for the module.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -11,7 +16,7 @@ use std::fmt::Write as _;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 
-use bsl_abi::{NativeExport, Rt, Status, STATUS_BSL, STATUS_INTERNAL, STATUS_OK, Value};
+use bsl_abi::{NativeExport, Rt, Status, Value, STATUS_BSL, STATUS_INTERNAL, STATUS_OK};
 
 use crate::aot::AotRuntime;
 use crate::test_host::{
@@ -136,9 +141,9 @@ pub(crate) unsafe fn run_test_module(rt: *mut Rt, exports: &[NativeExport]) -> S
     {
         // SAFETY: no other AotRuntime reference is alive here.
         let aot = &mut *rt.cast::<AotRuntime>();
-        unit_host = aot
-            .runtime
-            .add_host(Box::new(UnitTestHost { state: state.clone() }));
+        unit_host = aot.runtime.add_host(Box::new(UnitTestHost {
+            state: state.clone(),
+        }));
         assert_host = aot
             .runtime
             .add_host(Box::new(AssertRootHost::new(state.clone())));
@@ -171,9 +176,8 @@ pub(crate) unsafe fn run_test_module(rt: *mut Rt, exports: &[NativeExport]) -> S
         other => {
             let aot = &mut *rt.cast::<AotRuntime>();
             if aot.internal_error.is_none() {
-                aot.internal_error = Some(format!(
-                    "Ошибка получения списка тестов: статус {other}"
-                ));
+                aot.internal_error =
+                    Some(format!("Ошибка получения списка тестов: статус {other}"));
             }
             return STATUS_INTERNAL;
         }
@@ -212,10 +216,7 @@ pub(crate) unsafe fn run_test_module(rt: *mut Rt, exports: &[NativeExport]) -> S
         let before = state.borrow().failures.len();
         let lower = crate::ops::lower_name(name);
         let Some(&export_index) = export_indices.get(lower.as_ref()) else {
-            return record_internal(
-                rt,
-                format!("В таблице экспортов не найден метод '{name}'"),
-            );
+            return record_internal(rt, format!("В таблице экспортов не найден метод '{name}'"));
         };
         let test_fn = exports[export_index].function;
         let mut test_out = Value::undefined();
@@ -230,8 +231,7 @@ pub(crate) unsafe fn run_test_module(rt: *mut Rt, exports: &[NativeExport]) -> S
                 let _ = collect_new_failures(&state, before, name, &mut failures);
                 let description = {
                     let aot = &mut *rt.cast::<AotRuntime>();
-                    let description =
-                        aot.current_exception_description().unwrap_or_default();
+                    let description = aot.current_exception_description().unwrap_or_default();
                     aot.current_exception = None;
                     description
                 };
@@ -297,6 +297,9 @@ pub extern "C" fn bsl_run_test_module(
     if rt.is_null() {
         return STATUS_INTERNAL;
     }
+    // SAFETY: `rt` is non-null; shadow frames present before the runner run
+    // belong to the caller and must survive a panic unwind above them.
+    let entry_frame_depth = unsafe { (&mut *rt.cast::<AotRuntime>()).frames.len() };
     let result = catch_unwind(AssertUnwindSafe(|| {
         if exports_len > 0 {
             if exports_ptr.is_null() {
@@ -326,6 +329,8 @@ pub extern "C" fn bsl_run_test_module(
             // up on unwind, and this final pass clears roots defensively.
             unsafe {
                 let aot = &mut *rt.cast::<AotRuntime>();
+                aot.frames.truncate(entry_frame_depth);
+                aot.call_depth = aot.call_depth.min(entry_frame_depth);
                 aot.test_roots.clear();
                 aot.internal_error =
                     Some("Паника во время выполнения AOT-тест-раннера".to_string());

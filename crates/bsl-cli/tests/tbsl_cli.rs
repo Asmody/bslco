@@ -17,7 +17,11 @@ impl TempDir {
     fn new(name: &str) -> Self {
         let id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
         let mut path = std::env::temp_dir();
-        path.push(format!("bslco_tbsl_cli_{name}_{}_{}", std::process::id(), id));
+        path.push(format!(
+            "bslco_tbsl_cli_{name}_{}_{}",
+            std::process::id(),
+            id
+        ));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("create temp dir");
         Self { path }
@@ -72,7 +76,11 @@ fn run_tbsl_script_with_literals_and_spreads() {
         .expect("run bslco run");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(0), "stdout: {stdout}\nstderr: {stderr}");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
     assert_eq!(stdout, "2\nТест\n");
     assert!(stderr.is_empty(), "stderr: {stderr}");
 }
@@ -80,11 +88,11 @@ fn run_tbsl_script_with_literals_and_spreads() {
 #[test]
 fn check_scans_os_and_tbsl_extensions() {
     let dir = TempDir::new("check");
-    write_script(dir.path(), "ok.os", "А = 1;\n");
+    write_script(dir.path(), "ok.os", "Перем А;\nА = 1;\n");
     write_script(
         dir.path(),
         "ok.tbsl",
-        "А = [1, 2];\n/* block comment */\nБ = {X: А};\n",
+        "Перем А, Б;\nА = [1, 2];\n/* block comment */\nБ = {X: А};\n",
     );
     let output = bslco()
         .args(["check", dir.path().to_str().unwrap()])
@@ -97,7 +105,10 @@ fn check_scans_os_and_tbsl_extensions() {
         "stdout: {stdout}\nstderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(stdout.contains("2 files checked, 0 errors"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("2 files checked, 0 errors"),
+        "stdout: {stdout}"
+    );
 }
 
 #[test]
@@ -143,7 +154,11 @@ fn aot_test_runs_tbsl_literals() {
         .expect("run bslco aot-test");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(0), "stdout: {stdout}\nstderr: {stderr}");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
     assert!(
         stdout.contains("AOT-REPORT total=1 passed=1 failed=0 checks=2"),
         "stdout: {stdout}"
@@ -185,9 +200,16 @@ fn tbsl_import_prefers_tbsl_over_os() {
         .expect("run bslco run");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(0), "stdout: {stdout}
-stderr: {stderr}");
-    assert_eq!(stdout, "3
-");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout: {stdout}
+stderr: {stderr}"
+    );
+    assert_eq!(
+        stdout,
+        "3
+"
+    );
     assert!(stderr.is_empty(), "stderr: {stderr}");
 }

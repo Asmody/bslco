@@ -41,11 +41,7 @@ fn current_dir_canonical() -> PathBuf {
 fn run_script_file_prints_module_body_output() {
     serial(|| {
         let dir = temp_dir("success");
-        let path = write_script(
-            &dir,
-            "main.os",
-            "Сообщить(\"привет\"); Сообщить(2 + 2);\n",
-        );
+        let path = write_script(&dir, "main.os", "Сообщить(\"привет\"); Сообщить(2 + 2);\n");
         let run = run_script_file(&path).expect("run script");
         assert_eq!(run.output, "привет\n4\n");
         assert_eq!(run.outcome, ScriptOutcome::Success);
@@ -79,11 +75,7 @@ fn run_script_file_reports_bsl_exception_and_keeps_captured_output() {
 fn run_script_file_sets_start_script_to_script_file_name() {
     serial(|| {
         let dir = temp_dir("start_script");
-        let path = write_script(
-            &dir,
-            "main.os",
-            "Сообщить(СтартовыйСценарий().Имя);\n",
-        );
+        let path = write_script(&dir, "main.os", "Сообщить(СтартовыйСценарий().Имя);\n");
         let run = run_script_file(&path).expect("run script");
         assert_eq!(run.output, "main.os\n");
         assert_eq!(run.outcome, ScriptOutcome::Success);
@@ -156,9 +148,9 @@ fn run_script_file_maps_missing_parent_to_compile_error_and_restores_cwd() {
         let missing = missing_parent.join("nested").join("main.os");
         match run_script_file(&missing) {
             Err(RunError::Compile(_)) => {}
-            other => panic!(
-                "expected compile error for script under missing directory, got: {other:?}"
-            ),
+            other => {
+                panic!("expected compile error for script under missing directory, got: {other:?}")
+            }
         }
         assert_eq!(
             current_dir_canonical(),

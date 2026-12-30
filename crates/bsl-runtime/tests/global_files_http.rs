@@ -12,7 +12,9 @@ use bsl_runtime::{type_name, value_to_string, HeapObject, Runtime, Value, ValueT
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 static CWD_LOCK: Mutex<()> = Mutex::new(());
 
-const IMAGE_BYTES: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0xFF, 0x42];
+const IMAGE_BYTES: &[u8] = &[
+    0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0xFF, 0x42,
+];
 
 fn temp_dir(name: &str) -> PathBuf {
     let id = NEXT_DIR.fetch_add(1, Ordering::SeqCst);
@@ -110,7 +112,9 @@ struct LocalHttpServer {
 impl LocalHttpServer {
     fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind local server");
-        listener.set_nonblocking(true).expect("nonblocking listener");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
         let addr = listener.local_addr().expect("local addr");
         let stop = Arc::new(AtomicBool::new(false));
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -213,7 +217,9 @@ struct SilentServer {
 impl SilentServer {
     fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind silent server");
-        listener.set_nonblocking(true).expect("nonblocking listener");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
         let addr = listener.local_addr().expect("local addr");
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = stop.clone();
@@ -274,10 +280,7 @@ fn all_files_mask_and_wildcard_star_dot_star_matches_all_files() {
         .call_builtin("НайтиФайлы", &[dir_value, mask_value])
         .expect("НайтиФайлы with all mask");
     let names = file_names(&mut rt, found);
-    assert_eq!(
-        names,
-        vec!["noext".to_string(), "with_ext.txt".to_string()]
-    );
+    assert_eq!(names, vec!["noext".to_string(), "with_ext.txt".to_string()]);
 
     // Even on non-Windows, the Windows wildcard spelling matches all files
     // including extensionless ones.
@@ -380,24 +383,22 @@ fn find_files_supports_file_directory_missing_masks_recursive_and_relative_paths
     let dir_value = s(&mut rt, &dir.to_string_lossy());
     let mask_txt = s(&mut rt, "*.txt");
     let found = rt
-        .call_builtin(
-            "НайтиФайлы",
-            &[dir_value, mask_txt, Value::bool(true)],
-        )
+        .call_builtin("НайтиФайлы", &[dir_value, mask_txt, Value::bool(true)])
         .expect("НайтиФайлы recursive");
     let mut recursive_names = file_names(&mut rt, found);
     recursive_names.sort();
     assert_eq!(
         recursive_names,
-        vec!["a.txt".to_string(), "b.txt".to_string(), "d.txt".to_string()]
+        vec![
+            "a.txt".to_string(),
+            "b.txt".to_string(),
+            "d.txt".to_string()
+        ]
     );
     let dir_value = s(&mut rt, &dir.to_string_lossy());
     let mask_txt = s(&mut rt, "*.txt");
     let found = rt
-        .call_builtin(
-            "НайтиФайлы",
-            &[dir_value, mask_txt, Value::bool(false)],
-        )
+        .call_builtin("НайтиФайлы", &[dir_value, mask_txt, Value::bool(false)])
         .expect("НайтиФайлы non-recursive");
     assert_eq!(
         file_names(&mut rt, found),
@@ -470,7 +471,10 @@ fn delete_files_handles_file_directories_masks_and_missing_paths() {
     let mask_value = s(&mut rt, "*.log");
     rt.call_builtin("УдалитьФайлы", &[masked_value, mask_value])
         .expect("УдалитьФайлы(file, mask)");
-    assert!(masked.join("keep.log").exists(), "file-as-directory mask must not delete");
+    assert!(
+        masked.join("keep.log").exists(),
+        "file-as-directory mask must not delete"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -564,7 +568,9 @@ fn copy_and_move_local_files_support_overwrite_create_and_missing_errors() {
 
 #[test]
 fn filesystem_globals_handle_relative_paths_and_dot_components() {
-    let _cwd_lock = CWD_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _cwd_lock = CWD_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = temp_dir("relative");
     let rel = dir.join("rel");
     fs::create_dir_all(rel.join("sub")).unwrap();
@@ -600,7 +606,10 @@ fn filesystem_globals_handle_relative_paths_and_dot_components() {
             .expect("НайтиФайлы relative dotdot file");
         let items = array_items(&rt, found);
         assert_eq!(items.len(), 1);
-        assert_eq!(member_text(&mut rt, items[0], "ПолноеИмя"), "rel/../rel/a.txt");
+        assert_eq!(
+            member_text(&mut rt, items[0], "ПолноеИмя"),
+            "rel/../rel/a.txt"
+        );
 
         let src = s(&mut rt, "rel/a.txt");
         let dst = s(&mut rt, "rel/copy.txt");
@@ -702,20 +711,14 @@ fn environment_variable_and_binary_string_conversions_work() {
     let use_bom = member(&mut rt, bom_enum, "Использовать");
     let no_bom = member(&mut rt, bom_enum, "НеИспользовать");
     let data = rt
-        .call_builtin(
-            "ПолучитьДвоичныеДанныеИзСтроки",
-            &[text, utf8, no_bom],
-        )
+        .call_builtin("ПолучитьДвоичныеДанныеИзСтроки", &[text, utf8, no_bom])
         .expect("binary utf8 enum no bom");
     assert_eq!(binary_bytes(&rt, data), b"123");
 
     let text = s(&mut rt, "123");
     let utf8 = member(&mut rt, encoding_enum, "UTF8");
     let data = rt
-        .call_builtin(
-            "ПолучитьДвоичныеДанныеИзСтроки",
-            &[text, utf8, use_bom],
-        )
+        .call_builtin("ПолучитьДвоичныеДанныеИзСтроки", &[text, utf8, use_bom])
         .expect("binary utf8 enum use bom");
     assert_eq!(binary_bytes(&rt, data), expected_bom);
 
@@ -792,10 +795,7 @@ fn environment_variable_and_binary_string_conversions_work() {
     assert_eq!(binary_bytes(&rt, data), b"abc");
 
     assert!(rt
-        .call_builtin(
-            "ПолучитьДвоичныеДанныеИзСтроки",
-            &[Value::int(1)],
-        )
+        .call_builtin("ПолучитьДвоичныеДанныеИзСтроки", &[Value::int(1)],)
         .is_err());
     let not_binary = s(&mut rt, "abc");
     assert!(rt
@@ -873,7 +873,10 @@ fn http_connection_objects_and_local_get_delete_work() {
         .expect("HTTPЗапрос path");
     assert_eq!(type_name(&rt.heap, request), "HTTPЗапрос");
     assert_eq!(text_of(&rt, request), "HTTPЗапрос");
-    assert_eq!(member_text(&mut rt, request, "АдресРесурса"), "/get?p1=v1&p2=v2");
+    assert_eq!(
+        member_text(&mut rt, request, "АдресРесурса"),
+        "/get?p1=v1&p2=v2"
+    );
     let new_path = s(&mut rt, "/other");
     rt.member_set(request, "АдресРесурса", new_path)
         .expect("set АдресРесурса");
@@ -919,7 +922,12 @@ fn http_connection_objects_and_local_get_delete_work() {
         .expect("HTTPЗапрос /image");
     let image_response = call(&mut rt, connection, "Получить", &[request]);
     assert_eq!(member_int(&mut rt, image_response, "КодСостояния"), 200);
-    let image_binary = call(&mut rt, image_response, "ПолучитьТелоКакДвоичныеДанные", &[]);
+    let image_binary = call(
+        &mut rt,
+        image_response,
+        "ПолучитьТелоКакДвоичныеДанные",
+        &[],
+    );
     assert_eq!(binary_bytes(&rt, image_binary), IMAGE_BYTES);
 
     // DELETE /image returns 405 and body.
@@ -934,7 +942,9 @@ fn http_connection_objects_and_local_get_delete_work() {
 
     let requests = server.requests();
     assert!(
-        requests.iter().any(|line| line == "GET /get?p1=v1&p2=v2 HTTP/1.1"),
+        requests
+            .iter()
+            .any(|line| line == "GET /get?p1=v1&p2=v2 HTTP/1.1"),
         "requests: {requests:?}"
     );
     assert!(
@@ -958,9 +968,7 @@ fn http_https_errors_and_timeouts_are_deterministic_bsl_errors() {
         .new_object("HTTPСоединение", &[address])
         .expect("https connection object");
     let path = s(&mut rt, "/get");
-    let request = rt
-        .new_object("HTTPЗапрос", &[path])
-        .expect("request");
+    let request = rt.new_object("HTTPЗапрос", &[path]).expect("request");
     let error = rt
         .call_method(connection, "Получить", &[request])
         .expect_err("https GET must fail");
@@ -1059,9 +1067,18 @@ fn http_url_copy_and_move_file_transfer_semantics() {
     assert_eq!(fs::read(&failed_dest).unwrap(), b"move-fail-payload");
 
     let requests = server.requests();
-    assert!(requests.contains(&"GET /image HTTP/1.1".to_string()), "{requests:?}");
-    assert!(requests.contains(&"DELETE /move-ok HTTP/1.1".to_string()), "{requests:?}");
-    assert!(requests.contains(&"DELETE /move-fail HTTP/1.1".to_string()), "{requests:?}");
+    assert!(
+        requests.contains(&"GET /image HTTP/1.1".to_string()),
+        "{requests:?}"
+    );
+    assert!(
+        requests.contains(&"DELETE /move-ok HTTP/1.1".to_string()),
+        "{requests:?}"
+    );
+    assert!(
+        requests.contains(&"DELETE /move-fail HTTP/1.1".to_string()),
+        "{requests:?}"
+    );
 
     // HTTPS URL transfers fail deterministically before network access.
     let https_dest = dir.join("https.bin");
@@ -1070,7 +1087,10 @@ fn http_url_copy_and_move_file_transfer_semantics() {
     let error = rt
         .call_builtin("КопироватьФайл", &[source, dest])
         .expect_err("https copy must fail");
-    assert!(error.to_string().to_uppercase().contains("HTTPS"), "error: {error}");
+    assert!(
+        error.to_string().to_uppercase().contains("HTTPS"),
+        "error: {error}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

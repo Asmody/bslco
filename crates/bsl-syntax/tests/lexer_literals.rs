@@ -35,7 +35,11 @@ fn multiline_string_skips_comment_and_blank_lines_between_continuations() {
         "Текст = \"Первая\n\t// комментарий\n\n\t|Вторая\";",
     );
     let out = lex(&source);
-    assert!(out.diagnostics.is_empty(), "unexpected diagnostics: {:?}", out.diagnostics);
+    assert!(
+        out.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        out.diagnostics
+    );
     let string = out
         .tokens
         .iter()
@@ -64,7 +68,11 @@ fn date_literals_with_separators_and_words_are_valid() {
          Г = '0001-01-01 00:00';\n",
     );
     let out = lex(&source);
-    assert!(out.diagnostics.is_empty(), "unexpected diagnostics: {:?}", out.diagnostics);
+    assert!(
+        out.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        out.diagnostics
+    );
     assert_eq!(
         out.tokens
             .iter()
@@ -214,4 +222,14 @@ fn label_and_annotation_punctuation_tokens() {
             TokenKind::Eof,
         ]
     );
+}
+
+#[test]
+fn trailing_decimal_point_is_part_of_the_number() {
+    // BSL accepts `17.` (see parse_number_literal); the lexer must not emit
+    // the dot as a separate token.
+    let items = tokens("17.");
+    assert_eq!(items.len(), 2, "items: {items:?}");
+    assert_eq!(items[0].1, "17.", "items: {items:?}");
+    assert_eq!(items[1].0, TokenKind::Eof);
 }

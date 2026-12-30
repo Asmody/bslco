@@ -8,7 +8,10 @@ fn parse(src: &str) -> (Vec<Stmt>, Vec<bsl_syntax::Diagnostic>) {
 
 fn parse_ok(src: &str) -> Vec<Stmt> {
     let (statements, diagnostics) = parse(src);
-    assert!(diagnostics.is_empty(), "unexpected diagnostics for {src:?}: {diagnostics:?}");
+    assert!(
+        diagnostics.is_empty(),
+        "unexpected diagnostics for {src:?}: {diagnostics:?}"
+    );
     statements
 }
 
@@ -30,7 +33,11 @@ fn control_flow_constructs() {
     );
     assert_eq!(stmts.len(), 4);
     match &stmts[0] {
-        Stmt::If { branches, else_branch, .. } => {
+        Stmt::If {
+            branches,
+            else_branch,
+            ..
+        } => {
             assert_eq!(branches.len(), 2);
             assert!(else_branch.is_some());
         }
@@ -85,7 +92,9 @@ fn local_var_declaration() {
 fn missing_semicolon_recovers_and_keeps_parsing_next_statement() {
     let (stmts, diagnostics) = parse("А = 1\nБ = 2;");
     assert_eq!(stmts.len(), 2);
-    assert!(diagnostics.iter().any(|d| d.code == "parse.expected_semicolon"));
+    assert!(diagnostics
+        .iter()
+        .any(|d| d.code == "parse.expected_semicolon"));
 }
 
 #[test]
@@ -98,9 +107,14 @@ fn missing_endif_reports_diagnostic() {
 fn bare_raise_has_no_value() {
     let stmts = parse_ok("Попытка ВызватьИсключение; Исключение ВызватьИсключение; КонецПопытки;");
     match &stmts[0] {
-        Stmt::Try { body, except_body, .. } => {
+        Stmt::Try {
+            body, except_body, ..
+        } => {
             assert!(matches!(body.as_slice(), [Stmt::Raise { value: None, .. }]));
-            assert!(matches!(except_body.as_slice(), [Stmt::Raise { value: None, .. }]));
+            assert!(matches!(
+                except_body.as_slice(),
+                [Stmt::Raise { value: None, .. }]
+            ));
         }
         other => panic!("expected Try, got {other:?}"),
     }
@@ -115,7 +129,9 @@ fn excessively_nested_statements_report_depth_diagnostic() {
     );
     let (_statements, diagnostics) = parse(&source);
     assert!(
-        diagnostics.iter().any(|d| d.code == "parse.nesting_too_deep"),
+        diagnostics
+            .iter()
+            .any(|d| d.code == "parse.nesting_too_deep"),
         "expected nesting diagnostic, got {diagnostics:?}"
     );
 }

@@ -39,12 +39,24 @@ fn expect_bound_method(rt: &Runtime, value: Value, receiver: Value, name: &str) 
 #[test]
 fn int_arithmetic_division_mod_and_overflow() {
     let mut rt = Runtime::new();
-    assert_eq!(rt.binary(BinOp::Add, Value::int(1), Value::int(2)).unwrap(), Value::int(3));
-    assert_eq!(rt.binary(BinOp::Sub, Value::int(7), Value::int(2)).unwrap(), Value::int(5));
-    assert_eq!(rt.binary(BinOp::Mul, Value::int(6), Value::int(7)).unwrap(), Value::int(42));
+    assert_eq!(
+        rt.binary(BinOp::Add, Value::int(1), Value::int(2)).unwrap(),
+        Value::int(3)
+    );
+    assert_eq!(
+        rt.binary(BinOp::Sub, Value::int(7), Value::int(2)).unwrap(),
+        Value::int(5)
+    );
+    assert_eq!(
+        rt.binary(BinOp::Mul, Value::int(6), Value::int(7)).unwrap(),
+        Value::int(42)
+    );
 
     // Exact integer division stays Int.
-    assert_eq!(rt.binary(BinOp::Div, Value::int(6), Value::int(2)).unwrap(), Value::int(3));
+    assert_eq!(
+        rt.binary(BinOp::Div, Value::int(6), Value::int(2)).unwrap(),
+        Value::int(3)
+    );
     // Non-exact division returns Decimal.
     let seven_halves = rt.binary(BinOp::Div, Value::int(7), Value::int(2)).unwrap();
     assert_eq!(seven_halves.tag(), ValueTag::Decimal);
@@ -55,7 +67,8 @@ fn int_arithmetic_division_mod_and_overflow() {
 
     // Division by zero, both Int and Decimal rhs.
     assert_eq!(
-        rt.binary(BinOp::Div, Value::int(1), Value::int(0)).unwrap_err(),
+        rt.binary(BinOp::Div, Value::int(1), Value::int(0))
+            .unwrap_err(),
         RuntimeError::DivisionByZero
     );
     let zero = dec(&mut rt, "0");
@@ -65,17 +78,30 @@ fn int_arithmetic_division_mod_and_overflow() {
     );
 
     // Modulo.
-    assert_eq!(rt.binary(BinOp::Mod, Value::int(7), Value::int(3)).unwrap(), Value::int(1));
-    assert_eq!(rt.binary(BinOp::Mod, Value::int(-7), Value::int(3)).unwrap(), Value::int(-1));
     assert_eq!(
-        rt.binary(BinOp::Mod, Value::int(1), Value::int(0)).unwrap_err(),
+        rt.binary(BinOp::Mod, Value::int(7), Value::int(3)).unwrap(),
+        Value::int(1)
+    );
+    assert_eq!(
+        rt.binary(BinOp::Mod, Value::int(-7), Value::int(3))
+            .unwrap(),
+        Value::int(-1)
+    );
+    assert_eq!(
+        rt.binary(BinOp::Mod, Value::int(1), Value::int(0))
+            .unwrap_err(),
         RuntimeError::DivisionByZero
     );
-    let seven_and_half = dec(&mut rt, "7.5");
-    assert!(matches!(
-        rt.binary(BinOp::Mod, seven_and_half, Value::int(2)),
-        Err(RuntimeError::Unsupported(_))
-    ));
+    // Decimal remainder keeps the sign of the dividend (C# semantics,
+    // OneScript oracle: `5.5 % 2 = 1.5`, `-5.5 % 2 = -1.5`).
+    let five_and_half = dec(&mut rt, "5.5");
+    let remainder = rt.binary(BinOp::Mod, five_and_half, Value::int(2)).unwrap();
+    assert_eq!(text(&rt, remainder), "1.5");
+    let minus_five_and_half = dec(&mut rt, "-5.5");
+    let signed_remainder = rt
+        .binary(BinOp::Mod, minus_five_and_half, Value::int(2))
+        .unwrap();
+    assert_eq!(text(&rt, signed_remainder), "-1.5");
 
     // Decimal arithmetic with mixed operands.
     let one_half = dec(&mut rt, "1.5");
@@ -88,13 +114,19 @@ fn int_arithmetic_division_mod_and_overflow() {
     assert_eq!(text(&rt, difference), "-0.5");
 
     // Overflow promotes Int to Decimal instead of panicking.
-    let max_sum = rt.binary(BinOp::Add, Value::int(i64::MAX), Value::int(1)).unwrap();
+    let max_sum = rt
+        .binary(BinOp::Add, Value::int(i64::MAX), Value::int(1))
+        .unwrap();
     assert_eq!(max_sum.tag(), ValueTag::Decimal);
     assert_eq!(text(&rt, max_sum), "9223372036854775808");
-    let min_diff = rt.binary(BinOp::Sub, Value::int(i64::MIN), Value::int(1)).unwrap();
+    let min_diff = rt
+        .binary(BinOp::Sub, Value::int(i64::MIN), Value::int(1))
+        .unwrap();
     assert_eq!(min_diff.tag(), ValueTag::Decimal);
     assert_eq!(text(&rt, min_diff), "-9223372036854775809");
-    let product = rt.binary(BinOp::Mul, Value::int(i64::MAX), Value::int(2)).unwrap();
+    let product = rt
+        .binary(BinOp::Mul, Value::int(i64::MAX), Value::int(2))
+        .unwrap();
     assert_eq!(product.tag(), ValueTag::Decimal);
     assert_eq!(text(&rt, product), "18446744073709551614");
 
@@ -158,7 +190,11 @@ fn string_concat_equality_comparisons_and_logic() {
     assert!(rt.binary(BinOp::Gt, two, one).unwrap().as_bool().unwrap());
     assert!(rt.binary(BinOp::Ge, one, one).unwrap().as_bool().unwrap());
     let one_and_half = dec(&mut rt, "1.5");
-    assert!(rt.binary(BinOp::Lt, one_and_half, two).unwrap().as_bool().unwrap());
+    assert!(rt
+        .binary(BinOp::Lt, one_and_half, two)
+        .unwrap()
+        .as_bool()
+        .unwrap());
     let a = rt.alloc_string("А");
     let b = rt.alloc_string("Б");
     assert!(rt.binary(BinOp::Lt, a, b).unwrap().as_bool().unwrap());
@@ -174,20 +210,64 @@ fn string_concat_equality_comparisons_and_logic() {
 
     // Eq / NotEq operators.
     let one_decimal = dec(&mut rt, "1.0");
-    assert!(rt.binary(BinOp::Eq, Value::int(1), one_decimal).unwrap().as_bool().unwrap());
-    assert!(rt.binary(BinOp::NotEq, Value::int(1), Value::int(2)).unwrap().as_bool().unwrap());
-    assert!(!rt.binary(BinOp::NotEq, Value::null(), Value::null()).unwrap().as_bool().unwrap());
+    assert!(rt
+        .binary(BinOp::Eq, Value::int(1), one_decimal)
+        .unwrap()
+        .as_bool()
+        .unwrap());
+    assert!(rt
+        .binary(BinOp::NotEq, Value::int(1), Value::int(2))
+        .unwrap()
+        .as_bool()
+        .unwrap());
+    assert!(!rt
+        .binary(BinOp::NotEq, Value::null(), Value::null())
+        .unwrap()
+        .as_bool()
+        .unwrap());
 
     // Boolean logic and unary operators.
-    assert!(!rt.binary(BinOp::And, Value::bool(true), Value::bool(false)).unwrap().as_bool().unwrap());
-    assert!(rt.binary(BinOp::And, Value::bool(true), Value::bool(true)).unwrap().as_bool().unwrap());
-    assert!(rt.binary(BinOp::Or, Value::bool(false), Value::bool(true)).unwrap().as_bool().unwrap());
-    assert!(!rt.binary(BinOp::Or, Value::bool(false), Value::bool(false)).unwrap().as_bool().unwrap());
+    assert!(!rt
+        .binary(BinOp::And, Value::bool(true), Value::bool(false))
+        .unwrap()
+        .as_bool()
+        .unwrap());
+    assert!(rt
+        .binary(BinOp::And, Value::bool(true), Value::bool(true))
+        .unwrap()
+        .as_bool()
+        .unwrap());
+    assert!(rt
+        .binary(BinOp::Or, Value::bool(false), Value::bool(true))
+        .unwrap()
+        .as_bool()
+        .unwrap());
+    assert!(!rt
+        .binary(BinOp::Or, Value::bool(false), Value::bool(false))
+        .unwrap()
+        .as_bool()
+        .unwrap());
     let x = rt.alloc_string("x");
-    assert!(rt.binary(BinOp::And, Value::int(1), x).unwrap().as_bool().unwrap());
-    assert!(rt.unary(UnOp::Not, Value::bool(false)).unwrap().as_bool().unwrap());
-    assert!(!rt.unary(UnOp::Not, Value::bool(true)).unwrap().as_bool().unwrap());
-    assert!(rt.unary(UnOp::Not, Value::int(0)).unwrap().as_bool().unwrap());
+    assert!(rt
+        .binary(BinOp::And, Value::int(1), x)
+        .unwrap()
+        .as_bool()
+        .unwrap());
+    assert!(rt
+        .unary(UnOp::Not, Value::bool(false))
+        .unwrap()
+        .as_bool()
+        .unwrap());
+    assert!(!rt
+        .unary(UnOp::Not, Value::bool(true))
+        .unwrap()
+        .as_bool()
+        .unwrap());
+    assert!(rt
+        .unary(UnOp::Not, Value::int(0))
+        .unwrap()
+        .as_bool()
+        .unwrap());
 
     assert_eq!(rt.unary(UnOp::Plus, Value::int(5)).unwrap(), Value::int(5));
     let two_and_half = dec(&mut rt, "2.5");
@@ -204,7 +284,10 @@ fn string_concat_equality_comparisons_and_logic() {
         rt.unary(UnOp::Plus, not_a_number),
         Err(RuntimeError::TypeMismatch { .. })
     ));
-    assert_eq!(rt.unary(UnOp::Minus, Value::int(5)).unwrap(), Value::int(-5));
+    assert_eq!(
+        rt.unary(UnOp::Minus, Value::int(5)).unwrap(),
+        Value::int(-5)
+    );
     let min_negated = rt.unary(UnOp::Minus, Value::int(i64::MIN)).unwrap();
     assert_eq!(min_negated.tag(), ValueTag::Decimal);
     assert_eq!(text(&rt, min_negated), "9223372036854775808");
@@ -273,7 +356,10 @@ fn truthiness_type_names_and_value_to_string() {
     let decimal_text = value_to_string(&rt.heap, decimal_value).unwrap();
     assert_eq!(decimal_text, "1.5");
     assert_eq!(value_to_string(&rt.heap, Value::bool(true)).unwrap(), "Да");
-    assert_eq!(value_to_string(&rt.heap, Value::bool(false)).unwrap(), "Нет");
+    assert_eq!(
+        value_to_string(&rt.heap, Value::bool(false)).unwrap(),
+        "Нет"
+    );
     assert_eq!(value_to_string(&rt.heap, Value::null()).unwrap(), "Null");
     assert_eq!(value_to_string(&rt.heap, Value::undefined()).unwrap(), "");
     assert_eq!(value_to_string(&rt.heap, string_value).unwrap(), "x");
@@ -282,7 +368,9 @@ fn truthiness_type_names_and_value_to_string() {
     assert_eq!(value_to_string(&rt.heap, map).unwrap(), "Соответствие");
     assert_eq!(value_to_string(&rt.heap, cell).unwrap(), "Ссылка");
     assert_eq!(value_to_string(&rt.heap, Value::empty_date()).unwrap(), "");
-    assert!(!value_to_string(&rt.heap, Value::date(0)).unwrap().is_empty());
+    assert!(!value_to_string(&rt.heap, Value::date(0))
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -333,11 +421,20 @@ fn array_indexing_and_methods() {
         rt.call_method(array, "Добавить", &[Value::int(3)]).unwrap(),
         Value::undefined()
     );
-    assert_eq!(rt.call_method(array, "Количество", &[]).unwrap(), Value::int(3));
-    assert_eq!(rt.call_method(array, "ВГраница", &[]).unwrap(), Value::int(2));
+    assert_eq!(
+        rt.call_method(array, "Количество", &[]).unwrap(),
+        Value::int(3)
+    );
+    assert_eq!(
+        rt.call_method(array, "ВГраница", &[]).unwrap(),
+        Value::int(2)
+    );
     assert_eq!(rt.index_get(array, Value::int(2)).unwrap(), Value::int(3));
 
-    assert_eq!(rt.call_method(array, "Найти", &[Value::int(9)]).unwrap(), Value::int(1));
+    assert_eq!(
+        rt.call_method(array, "Найти", &[Value::int(9)]).unwrap(),
+        Value::int(1)
+    );
     assert_eq!(
         rt.call_method(array, "Найти", &[Value::int(2)]).unwrap(),
         Value::undefined()
@@ -356,8 +453,12 @@ fn array_indexing_and_methods() {
     );
 
     // Insert/delete (0-based, insert accepts 0..=len, delete returns removed).
-    rt.call_method(array, "Вставить", &[Value::int(1), Value::int(8)]).unwrap();
-    assert_eq!(rt.call_method(array, "Количество", &[]).unwrap(), Value::int(4));
+    rt.call_method(array, "Вставить", &[Value::int(1), Value::int(8)])
+        .unwrap();
+    assert_eq!(
+        rt.call_method(array, "Количество", &[]).unwrap(),
+        Value::int(4)
+    );
     assert_eq!(rt.index_get(array, Value::int(0)).unwrap(), Value::int(1));
     assert_eq!(rt.index_get(array, Value::int(1)).unwrap(), Value::int(8));
     assert_eq!(rt.index_get(array, Value::int(2)).unwrap(), Value::int(9));
@@ -370,7 +471,10 @@ fn array_indexing_and_methods() {
         rt.call_method(array, "Удалить", &[Value::int(1)]).unwrap(),
         Value::int(8)
     );
-    assert_eq!(rt.call_method(array, "Количество", &[]).unwrap(), Value::int(3));
+    assert_eq!(
+        rt.call_method(array, "Количество", &[]).unwrap(),
+        Value::int(3)
+    );
     assert_eq!(rt.index_get(array, Value::int(1)).unwrap(), Value::int(9));
     assert!(matches!(
         rt.call_method(array, "Удалить", &[Value::int(99)]),
@@ -380,15 +484,31 @@ fn array_indexing_and_methods() {
     // Copy is independent.
     let copy = rt.call_method(array, "Скопировать", &[]).unwrap();
     assert_ne!(copy, array);
-    assert_eq!(rt.call_method(copy, "Количество", &[]).unwrap(), Value::int(3));
-    rt.call_method(copy, "Добавить", &[Value::int(100)]).unwrap();
-    assert_eq!(rt.call_method(copy, "Количество", &[]).unwrap(), Value::int(4));
-    assert_eq!(rt.call_method(array, "Количество", &[]).unwrap(), Value::int(3));
+    assert_eq!(
+        rt.call_method(copy, "Количество", &[]).unwrap(),
+        Value::int(3)
+    );
+    rt.call_method(copy, "Добавить", &[Value::int(100)])
+        .unwrap();
+    assert_eq!(
+        rt.call_method(copy, "Количество", &[]).unwrap(),
+        Value::int(4)
+    );
+    assert_eq!(
+        rt.call_method(array, "Количество", &[]).unwrap(),
+        Value::int(3)
+    );
 
     // Clear.
     rt.call_method(array, "Очистить", &[]).unwrap();
-    assert_eq!(rt.call_method(array, "Количество", &[]).unwrap(), Value::int(0));
-    assert_eq!(rt.call_method(array, "ВГраница", &[]).unwrap(), Value::int(-1));
+    assert_eq!(
+        rt.call_method(array, "Количество", &[]).unwrap(),
+        Value::int(0)
+    );
+    assert_eq!(
+        rt.call_method(array, "ВГраница", &[]).unwrap(),
+        Value::int(-1)
+    );
     assert!(matches!(
         rt.index_get(array, Value::int(0)),
         Err(RuntimeError::IndexOutOfBounds(_))
@@ -426,7 +546,10 @@ fn structure_fields_and_methods() {
     assert_eq!(rt.member_get(structure, "ПОЛЕ").unwrap(), Value::int(5));
     rt.member_set(structure, "поле", Value::int(7)).unwrap();
     assert_eq!(rt.member_get(structure, "Поле").unwrap(), Value::int(7));
-    assert_eq!(rt.call_method(structure, "Количество", &[]).unwrap(), Value::int(1));
+    assert_eq!(
+        rt.call_method(structure, "Количество", &[]).unwrap(),
+        Value::int(1)
+    );
     assert!(matches!(
         rt.member_get(structure, "Нет"),
         Err(RuntimeError::UnknownMember(_))
@@ -437,14 +560,18 @@ fn structure_fields_and_methods() {
         .unwrap();
     assert_eq!(rt.member_get(structure, "другое").unwrap(), Value::int(9));
     assert_eq!(rt.index_get(structure, other_key).unwrap(), Value::int(9));
-    assert_eq!(rt.call_method(structure, "Количество", &[]).unwrap(), Value::int(2));
+    assert_eq!(
+        rt.call_method(structure, "Количество", &[]).unwrap(),
+        Value::int(2)
+    );
     assert_eq!(
         rt.call_method(structure, "Свойство", &[other_key]).unwrap(),
         Value::bool(true)
     );
     let missing_key = rt.alloc_string("Нет");
     assert_eq!(
-        rt.call_method(structure, "Свойство", &[missing_key]).unwrap(),
+        rt.call_method(structure, "Свойство", &[missing_key])
+            .unwrap(),
         Value::bool(false)
     );
     let out_ref = Value::ref_value(rt.make_ref_cell(Value::undefined()));
@@ -461,18 +588,27 @@ fn structure_fields_and_methods() {
 
     // Index assignment inserts/replaces fields case-insensitively.
     let lower_other = rt.alloc_string("другое");
-    rt.index_set(structure, lower_other, Value::int(11)).unwrap();
+    rt.index_set(structure, lower_other, Value::int(11))
+        .unwrap();
     assert_eq!(rt.member_get(structure, "Другое").unwrap(), Value::int(11));
-    assert_eq!(rt.call_method(structure, "Количество", &[]).unwrap(), Value::int(2));
+    assert_eq!(
+        rt.call_method(structure, "Количество", &[]).unwrap(),
+        Value::int(2)
+    );
 
     // Field lookup wins over method names on member_get.
-    rt.member_set(structure, "Количество", Value::int(42)).unwrap();
-    assert_eq!(rt.member_get(structure, "количество").unwrap(), Value::int(42));
-    assert_eq!(rt.call_method(structure, "Количество", &[]).unwrap(), Value::int(3));
-
-    let removed = rt
-        .call_method(structure, "Удалить", &[other_key])
+    rt.member_set(structure, "Количество", Value::int(42))
         .unwrap();
+    assert_eq!(
+        rt.member_get(structure, "количество").unwrap(),
+        Value::int(42)
+    );
+    assert_eq!(
+        rt.call_method(structure, "Количество", &[]).unwrap(),
+        Value::int(3)
+    );
+
+    let removed = rt.call_method(structure, "Удалить", &[other_key]).unwrap();
     assert_eq!(removed, Value::undefined());
     assert_eq!(
         rt.call_method(structure, "Свойство", &[other_key]).unwrap(),
@@ -482,7 +618,10 @@ fn structure_fields_and_methods() {
         rt.call_method(structure, "Удалить", &[other_key]).unwrap(),
         Value::undefined()
     );
-    assert_eq!(rt.call_method(structure, "Количество", &[]).unwrap(), Value::int(2));
+    assert_eq!(
+        rt.call_method(structure, "Количество", &[]).unwrap(),
+        Value::int(2)
+    );
 
     // Bound method lookup after field lookup.
     let bound = rt.member_get(structure, "Вставить").unwrap();
@@ -511,24 +650,42 @@ fn map_methods_and_indexing() {
     let mut rt = Runtime::new();
     let map = rt.alloc_map();
     let key = rt.alloc_string("Ключ");
-    rt.call_method(map, "Вставить", &[key, Value::int(1)]).unwrap();
+    rt.call_method(map, "Вставить", &[key, Value::int(1)])
+        .unwrap();
     let equal_key = rt.alloc_string("Ключ");
-    assert_eq!(rt.call_method(map, "Получить", &[equal_key]).unwrap(), Value::int(1));
+    assert_eq!(
+        rt.call_method(map, "Получить", &[equal_key]).unwrap(),
+        Value::int(1)
+    );
     assert_eq!(rt.index_get(map, equal_key).unwrap(), Value::int(1));
-    assert_eq!(rt.call_method(map, "Количество", &[]).unwrap(), Value::int(1));
+    assert_eq!(
+        rt.call_method(map, "Количество", &[]).unwrap(),
+        Value::int(1)
+    );
 
     // Replace existing semantic key.
-    rt.call_method(map, "Вставить", &[equal_key, Value::int(2)]).unwrap();
-    assert_eq!(rt.call_method(map, "Получить", &[key]).unwrap(), Value::int(2));
-    assert_eq!(rt.call_method(map, "Количество", &[]).unwrap(), Value::int(1));
+    rt.call_method(map, "Вставить", &[equal_key, Value::int(2)])
+        .unwrap();
+    assert_eq!(
+        rt.call_method(map, "Получить", &[key]).unwrap(),
+        Value::int(2)
+    );
+    assert_eq!(
+        rt.call_method(map, "Количество", &[]).unwrap(),
+        Value::int(1)
+    );
 
     // Non-string keys use semantic equality too.
     let seven_text = rt.alloc_string("семь");
-    rt.call_method(map, "Вставить", &[Value::int(7), seven_text]).unwrap();
+    rt.call_method(map, "Вставить", &[Value::int(7), seven_text])
+        .unwrap();
     let seven_decimal = dec(&mut rt, "7.0");
     let got_seven = rt.call_method(map, "Получить", &[seven_decimal]).unwrap();
     assert!(eq(&rt, got_seven, seven_text));
-    assert_eq!(rt.call_method(map, "Количество", &[]).unwrap(), Value::int(2));
+    assert_eq!(
+        rt.call_method(map, "Количество", &[]).unwrap(),
+        Value::int(2)
+    );
 
     // Index assignment through map.
     let new_key = rt.alloc_string("Новый");
@@ -538,7 +695,10 @@ fn map_methods_and_indexing() {
         Value::int(3)
     );
     rt.index_set(map, new_key, Value::int(4)).unwrap();
-    assert_eq!(rt.call_method(map, "Количество", &[]).unwrap(), Value::int(3));
+    assert_eq!(
+        rt.call_method(map, "Количество", &[]).unwrap(),
+        Value::int(3)
+    );
 
     let missing = rt.alloc_string("Нет");
     assert_eq!(
@@ -556,13 +716,19 @@ fn map_methods_and_indexing() {
         rt.call_method(map, "Удалить", &[equal_key]).unwrap(),
         Value::undefined()
     );
-    assert_eq!(rt.call_method(map, "Количество", &[]).unwrap(), Value::int(2));
+    assert_eq!(
+        rt.call_method(map, "Количество", &[]).unwrap(),
+        Value::int(2)
+    );
     assert_eq!(
         rt.call_method(map, "Получить", &[key]).unwrap(),
         Value::undefined()
     );
     rt.call_method(map, "Очистить", &[]).unwrap();
-    assert_eq!(rt.call_method(map, "Количество", &[]).unwrap(), Value::int(0));
+    assert_eq!(
+        rt.call_method(map, "Количество", &[]).unwrap(),
+        Value::int(0)
+    );
 
     let bound = rt.member_get(map, "вставить").unwrap();
     expect_bound_method(&rt, bound, map, "вставить");
@@ -603,7 +769,12 @@ impl HostObject for TestHost {
         }
     }
 
-    fn set_member(&mut self, _heap: &mut Heap, name: &str, value: Value) -> Result<(), RuntimeError> {
+    fn set_member(
+        &mut self,
+        _heap: &mut Heap,
+        name: &str,
+        value: Value,
+    ) -> Result<(), RuntimeError> {
         if name.to_lowercase() == "свойство" {
             self.member = value;
             Ok(())
@@ -691,7 +862,10 @@ fn host_object_member_and_method_dispatch() {
 
     let host_id = host.as_obj().unwrap();
     match rt.heap.get(host_id).unwrap() {
-        HeapObject::Host { id, type_name: stored_name } => {
+        HeapObject::Host {
+            id,
+            type_name: stored_name,
+        } => {
             assert_eq!(*id, 0);
             assert_eq!(stored_name.as_str(), "ТестовыйОбъект");
         }
@@ -716,15 +890,16 @@ fn host_object_member_and_method_dispatch() {
 
     // Direct method dispatch on the host object.
     let arg = rt.alloc_string("привет");
-    assert_eq!(rt.call_method(host, "Эхо", &[arg, Value::int(5)]).unwrap(), arg);
     assert_eq!(
-        rt.call_method(host, "Сумма", &[Value::int(2), Value::int(3)]).unwrap(),
+        rt.call_method(host, "Эхо", &[arg, Value::int(5)]).unwrap(),
+        arg
+    );
+    assert_eq!(
+        rt.call_method(host, "Сумма", &[Value::int(2), Value::int(3)])
+            .unwrap(),
         Value::int(5)
     );
-    assert_eq!(
-        rt.call_method(host, "Счётчик", &[]).unwrap(),
-        Value::int(3)
-    );
+    assert_eq!(rt.call_method(host, "Счётчик", &[]).unwrap(), Value::int(3));
     assert!(matches!(
         rt.call_method(host, "НетМетода", &[]),
         Err(RuntimeError::Host(_))
@@ -814,7 +989,8 @@ fn refs_cell_member_and_index() {
     assert_eq!(rt.member_get(structure, "Поле").unwrap(), Value::int(12));
     let map = rt.alloc_map();
     let map_key = rt.alloc_string("К");
-    rt.call_method(map, "Вставить", &[map_key, Value::int(1)]).unwrap();
+    rt.call_method(map, "Вставить", &[map_key, Value::int(1)])
+        .unwrap();
     let map_index_id = rt.make_ref_index(map, map_key);
     let map_index = Value::ref_value(map_index_id);
     assert_eq!(rt.ref_get(map_index).unwrap(), Value::int(1));
@@ -843,8 +1019,12 @@ fn refs_cell_member_and_index() {
     assert!(rt.ref_set(array_ref, Value::int(1)).is_err());
     // A stale Ref handle is rejected.
     let stale_id = rt.make_ref_cell(Value::int(1));
-    rt.heap.collect(&[cell, member_ref, index_ref, structure, array, map]);
-    assert_eq!(rt.ref_get(Value::ref_value(stale_id)), Err(RuntimeError::InvalidHandle));
+    rt.heap
+        .collect(&[cell, member_ref, index_ref, structure, array, map]);
+    assert_eq!(
+        rt.ref_get(Value::ref_value(stale_id)),
+        Err(RuntimeError::InvalidHandle)
+    );
 }
 
 #[test]
@@ -852,10 +1032,16 @@ fn new_object_and_builtins() {
     let mut rt = Runtime::new();
     let array = rt.new_object("Массив", &[]).unwrap();
     assert_eq!(type_name(&rt.heap, array), "Массив");
-    assert_eq!(rt.call_method(array, "Количество", &[]).unwrap(), Value::int(0));
+    assert_eq!(
+        rt.call_method(array, "Количество", &[]).unwrap(),
+        Value::int(0)
+    );
     let array2 = rt.new_object("массив", &[Value::int(1)]).unwrap();
     assert_eq!(type_name(&rt.heap, array2), "Массив");
-    assert_eq!(rt.call_method(array2, "Количество", &[]).unwrap(), Value::int(1));
+    assert_eq!(
+        rt.call_method(array2, "Количество", &[]).unwrap(),
+        Value::int(1)
+    );
     assert_eq!(
         rt.index_get(array2, Value::int(0)).unwrap(),
         Value::undefined()
@@ -939,10 +1125,16 @@ fn new_object_and_builtins() {
     let int_text = rt.alloc_string("42");
     let int_from_string = rt.call_builtin("Число", &[int_text]).unwrap();
     assert_eq!(int_from_string, Value::int(42));
-    assert_eq!(rt.call_builtin("Число", &[Value::int(5)]).unwrap(), Value::int(5));
+    assert_eq!(
+        rt.call_builtin("Число", &[Value::int(5)]).unwrap(),
+        Value::int(5)
+    );
     let decimal_number = rt.call_builtin("Число", &[decimal]).unwrap();
     assert_eq!(decimal_number.tag(), ValueTag::Decimal);
-    assert_eq!(rt.call_builtin("Число", &[Value::bool(true)]).unwrap(), Value::int(1));
+    assert_eq!(
+        rt.call_builtin("Число", &[Value::bool(true)]).unwrap(),
+        Value::int(1)
+    );
     let bad_number_text = rt.alloc_string("abc");
     assert!(matches!(
         rt.call_builtin("Число", &[bad_number_text]),
@@ -1007,9 +1199,13 @@ fn iterators_snapshot_done_and_close() {
     // Iterator snapshots the array at creation.
     let mutable = rt.alloc_array(vec![Value::int(1)]);
     let snapshot = rt.alloc_iterator(mutable).unwrap();
-    rt.call_method(mutable, "Добавить", &[Value::int(2)]).unwrap();
+    rt.call_method(mutable, "Добавить", &[Value::int(2)])
+        .unwrap();
     assert_eq!(rt.iterator_next(snapshot).unwrap(), (Value::int(1), false));
-    assert_eq!(rt.iterator_next(snapshot).unwrap(), (Value::undefined(), true));
+    assert_eq!(
+        rt.iterator_next(snapshot).unwrap(),
+        (Value::undefined(), true)
+    );
 
     // Closing is idempotent and makes the iterator exhausted.
     let closable_array = rt.alloc_array(vec![Value::int(1), Value::int(2)]);
@@ -1017,7 +1213,10 @@ fn iterators_snapshot_done_and_close() {
     assert_eq!(rt.iterator_next(closable).unwrap(), (Value::int(1), false));
     rt.iterator_close(closable).unwrap();
     rt.iterator_close(closable).unwrap();
-    assert_eq!(rt.iterator_next(closable).unwrap(), (Value::undefined(), true));
+    assert_eq!(
+        rt.iterator_next(closable).unwrap(),
+        (Value::undefined(), true)
+    );
 
     // Non-iterators are rejected.
     assert!(matches!(
@@ -1052,7 +1251,8 @@ fn gc_keeps_runtime_allocations_reachable_from_roots() {
     rt.member_set(structure, "поле", alive_text).unwrap();
     let map = rt.alloc_map();
     let map_key = rt.alloc_string("ключ");
-    rt.call_method(map, "Вставить", &[map_key, alive_text]).unwrap();
+    rt.call_method(map, "Вставить", &[map_key, alive_text])
+        .unwrap();
     let cell_id = rt.make_ref_cell(alive_text);
     let cell = Value::ref_value(cell_id);
     let array = rt.alloc_array(vec![
@@ -1071,7 +1271,10 @@ fn gc_keeps_runtime_allocations_reachable_from_roots() {
 
     let freed = rt.heap.collect(&[array, iterator, cell, alive_text]);
     assert_eq!(freed, 1);
-    assert_eq!(rt.heap.get(dead.heap_obj().unwrap()), Err(RuntimeError::InvalidHandle));
+    assert_eq!(
+        rt.heap.get(dead.heap_obj().unwrap()),
+        Err(RuntimeError::InvalidHandle)
+    );
     assert_eq!(rt.heap.collections(), 1);
 
     // Strings and nested values remain usable after GC.

@@ -1,9 +1,9 @@
 //! Runtime core: shared heap/host state, allocation helpers, standard globals,
 //! and dispatch entry points for members, builtins, and object constructors.
 
+mod builtin_dispatch;
 mod members;
 mod objects;
-mod builtin_dispatch;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -28,12 +28,8 @@ use crate::value::{ObjId, Value, ValueTag};
 pub trait HostObject {
     fn type_name(&self) -> &str;
     fn get_member(&mut self, heap: &mut Heap, name: &str) -> Option<Value>;
-    fn set_member(
-        &mut self,
-        heap: &mut Heap,
-        name: &str,
-        value: Value,
-    ) -> Result<(), RuntimeError>;
+    fn set_member(&mut self, heap: &mut Heap, name: &str, value: Value)
+        -> Result<(), RuntimeError>;
     fn call_method(
         &mut self,
         heap: &mut Heap,
@@ -67,6 +63,7 @@ pub struct Runtime {
     /// roots returned by [`Runtime::type_cache_roots`].
     type_cache: HashMap<String, ObjId>,
     output: String,
+    streaming_output: bool,
     command_line_args: Vec<String>,
     pub(crate) exit_code: Option<i32>,
     pub(crate) test_mode: bool,
@@ -94,7 +91,20 @@ impl Runtime {
             command_line_args: Vec::new(),
             exit_code: None,
             test_mode: false,
+            streaming_output: false,
         }
+    }
+
+    /// Enables streaming `Сообщить`/`Консоль` output to stdout as it is
+    /// produced. The buffer keeps a copy, so captured-output consumers are
+    /// unaffected; callers that print the buffer themselves must skip it when
+    /// streaming is on (see `ScriptRun::streamed`).
+    pub fn set_streaming_output(&mut self, enabled: bool) {
+        self.streaming_output = enabled;
+    }
+
+    pub fn streaming_output(&self) -> bool {
+        self.streaming_output
     }
 
     /// Sets the command-line arguments exposed as `АргументыКоманднойСтроки`.
@@ -134,9 +144,17 @@ impl Runtime {
         &self.output
     }
 
-    /// Appends text to the captured standard output buffer.
+    /// Appends text to the captured standard output buffer. When streaming
+    /// is enabled the text is also flushed to stdout immediately, so
+    /// interactive runs and timed-out runs keep their progress visible.
     pub fn write_output(&mut self, text: &str) {
         self.output.push_str(text);
+        if self.streaming_output {
+            use std::io::Write;
+            let mut stdout = std::io::stdout();
+            let _ = stdout.write_all(text.as_bytes());
+            let _ = stdout.flush();
+        }
     }
 
     /// Takes the captured `Сообщить` output, leaving the buffer empty.
@@ -219,7 +237,9 @@ impl Runtime {
     }
 
     pub fn alloc_map(&mut self) -> Value {
-        let id = self.heap.alloc(HeapObject::Map(Box::new(crate::heap::MapState::new())));
+        let id = self
+            .heap
+            .alloc(HeapObject::Map(Box::new(crate::heap::MapState::new())));
         Value::obj(id)
     }
 
@@ -277,10 +297,7 @@ impl Runtime {
 
     /// GC roots for interned type objects.
     pub fn type_cache_roots(&self) -> Vec<Value> {
-        self.type_cache
-            .values()
-            .map(|id| Value::obj(*id))
-            .collect()
+        self.type_cache.values().map(|id| Value::obj(*id)).collect()
     }
 
     pub fn type_of(&mut self, value: Value) -> Value {
@@ -349,7 +366,11 @@ impl Runtime {
         Value::obj(id)
     }
 
-    pub fn alloc_located_error_info(&mut self, description: &str, location: ErrorLocation) -> Value {
+    pub fn alloc_located_error_info(
+        &mut self,
+        description: &str,
+        location: ErrorLocation,
+    ) -> Value {
         self.alloc_error_info_state(ErrorInfoState {
             description: crate::encode_utf16(description),
             cause: None,
@@ -358,7 +379,8 @@ impl Runtime {
     }
 
     pub fn set_named_global(&mut self, name: &str, value: Value) {
-        self.named_globals.insert(crate::ops::lower_name(name).into_owned(), value);
+        self.named_globals
+            .insert(crate::ops::lower_name(name).into_owned(), value);
     }
 
     pub fn named_global(&self, name: &str) -> Option<Value> {
@@ -483,17 +505,18 @@ impl Runtime {
             "РежимОткрытияФайла",
             &["Открыть", "Создать", "ОткрытьИлиСоздать", "Обрезать"],
         );
-        self.install_enum_global(
-            "ДоступКФайлу",
-            &["Чтение", "Запись", "ЧтениеИЗапись"],
-        );
+        self.install_enum_global("ДоступКФайлу", &["Чтение", "Запись", "ЧтениеИЗапись"]);
         self.install_enum_global(
             "ХешФункция",
             &["MD5", "SHA1", "SHA256", "SHA384", "SHA512", "CRC32"],
         );
         self.install_enum_global(
             "ВариантЗаписиДатыJSON",
-            &["ЛокальнаяДата", "ЛокальнаяДатаСоСмещением", "УниверсальнаяДата"],
+            &[
+                "ЛокальнаяДата",
+                "ЛокальнаяДатаСоСмещением",
+                "УниверсальнаяДата",
+            ],
         );
         self.install_enum_global("ПереносСтрокJSON", &["Авто", "Windows", "Unix", "Нет"]);
         self.install_enum_global(

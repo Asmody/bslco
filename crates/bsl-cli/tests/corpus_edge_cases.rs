@@ -8,7 +8,10 @@ fn assert_clean(src: &str) {
         .iter()
         .filter(|d| d.severity == Severity::Error)
         .collect();
-    assert!(errors.is_empty(), "errors for snippet: {errors:?}\n---\n{src}");
+    assert!(
+        errors.is_empty(),
+        "errors for snippet: {errors:?}\n---\n{src}"
+    );
 }
 
 #[test]

@@ -27,7 +27,10 @@ fn occurrence_count_matches_reference_and_is_non_overlapping() {
     let text_value = s(&mut rt, "Здесь был Ежик. Ежик любит грибы, Я Ежик!!!");
     let absent = s(&mut rt, "колбаса");
     let occurrence = s(&mut rt, "Ежик");
-    assert_eq!(int_call(&mut rt, "СтрЧислоВхождений", &[text_value, absent]), 0);
+    assert_eq!(
+        int_call(&mut rt, "СтрЧислоВхождений", &[text_value, absent]),
+        0
+    );
     assert_eq!(
         int_call(&mut rt, "СтрЧислоВхождений", &[text_value, occurrence]),
         3
@@ -41,8 +44,14 @@ fn occurrence_count_matches_reference_and_is_non_overlapping() {
 
     // Empty search string has no occurrences.
     let empty = s(&mut rt, "");
-    assert_eq!(int_call(&mut rt, "СтрЧислоВхождений", &[text_value, empty]), 0);
-    assert_eq!(int_call(&mut rt, "СтрЧислоВхождений", &[empty, occurrence]), 0);
+    assert_eq!(
+        int_call(&mut rt, "СтрЧислоВхождений", &[text_value, empty]),
+        0
+    );
+    assert_eq!(
+        int_call(&mut rt, "СтрЧислоВхождений", &[empty, occurrence]),
+        0
+    );
 }
 
 #[test]
@@ -79,17 +88,19 @@ fn line_count_and_line_retrieval_match_reference() {
     // Leading and trailing line breaks and CRLF/CR endings.
     let with_breaks = s(&mut rt, "первая\r\nвторая\rтретья\n");
     assert_eq!(int_call(&mut rt, "СтрЧислоСтрок", &[with_breaks]), 4);
-    for (line, expected) in [(1, "первая"), (2, "вторая"), (3, "третья"), (4, "")] {
-        let result =
-            call(&mut rt, "СтрПолучитьСтроку", &[with_breaks, Value::int(line)]).unwrap();
+    for (line, expected) in [(1, "первая"), (2, "вторая"), (3, "третья"), (4, "")]
+    {
+        let result = call(
+            &mut rt,
+            "СтрПолучитьСтроку",
+            &[with_breaks, Value::int(line)],
+        )
+        .unwrap();
         assert_eq!(text(&rt, result), expected, "line {line}");
     }
 
     // StrGetLine reference layout: leading newline and empty lines.
-    let data = s(
-        &mut rt,
-        "\nСтр2\nСтр3\nСтр4\n\nСтр6\nСтр7\nСтр8\n\nСтр10",
-    );
+    let data = s(&mut rt, "\nСтр2\nСтр3\nСтр4\n\nСтр6\nСтр7\nСтр8\n\nСтр10");
     assert_eq!(int_call(&mut rt, "СтрЧислоСтрок", &[data]), 10);
     for (line, expected) in [(1, ""), (2, "Стр2"), (5, ""), (10, "Стр10")] {
         let result = call(&mut rt, "СтрПолучитьСтроку", &[data, Value::int(line)]).unwrap();
@@ -165,7 +176,10 @@ fn symbol_code_range_matches_oracle() {
 fn str_find_coerces_numeric_needle_and_haystack() {
     let mut rt = Runtime::new();
 
-    let description = s(&mut rt, "Ошибка при выполнении запроса 405 Method Not Allowed");
+    let description = s(
+        &mut rt,
+        "Ошибка при выполнении запроса 405 Method Not Allowed",
+    );
     let result = int_call(&mut rt, "СтрНайти", &[description, Value::int(405)]);
     assert!(result > 0, "numeric needle should be coerced to string");
 
@@ -202,7 +216,13 @@ fn str_find_coerces_numeric_needle_and_haystack() {
         int_call(
             &mut rt,
             "СтрНайти",
-            &[numbers, comma, Value::int(1), Value::omitted(), Value::int(2)]
+            &[
+                numbers,
+                comma,
+                Value::int(1),
+                Value::omitted(),
+                Value::int(2)
+            ]
         ),
         2
     );

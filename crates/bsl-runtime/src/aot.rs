@@ -41,6 +41,19 @@
 //! `internal_error` instead of entering BSL exception handling.
 //! `ТекущийСценарий` is supported natively from script path metadata, and
 //! `bsl_new` rejects reflector construction under the static-only policy.
+//!
+//! # Safety contract of the exported helpers
+//!
+//! These are `#[no_mangle]` C ABI symbols: the C caller cannot enforce Rust's
+//! `unsafe` discipline, so clippy's `not_unsafe_ptr_arg_deref` (which fires on
+//! safe-looking Rust signatures) is a false positive here, silenced at module
+//! level. The pointer contract instead is: `rt` must be a live handle from
+//! `bsl_rt_new`; `slots` pointers must belong to a registered frame;
+//! `out`/`value` pointers must point to valid, correctly aligned `Value`s;
+//! string/byte pointers must be readable for the given length. Violations are
+//! handled defensively at run time (null checks, frame membership, bounds)
+//! with [`STATUS_INTERNAL`], as documented per helper.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -49,8 +62,22 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub use bsl_abi::{
-    FrameDesc, NativeEntry, Rt, Status, STATUS_BSL, STATUS_INTERNAL, STATUS_OK, Value, ValueTag,
+    FrameDesc, NativeEntry, Rt, Status, Value, ValueTag, DEFAULT_MAX_CALL_DEPTH, STATUS_BSL,
+    STATUS_INTERNAL, STATUS_OK,
 };
+
+/// Reads the effective call-depth limit; same semantics as the VM's override
+/// in `bsl-vm` so both backends agree on `BSLCO_MAX_CALL_DEPTH`.
+fn max_call_depth_from_env() -> usize {
+    match std::env::var("BSLCO_MAX_CALL_DEPTH") {
+        Ok(value) => value
+            .trim()
+            .parse::<usize>()
+            .map(|depth| depth.clamp(32, 1_048_576))
+            .unwrap_or(DEFAULT_MAX_CALL_DEPTH),
+        Err(_) => DEFAULT_MAX_CALL_DEPTH,
+    }
+}
 
 use crate::error::RuntimeError;
 use crate::error_info::{self, ErrorLocation};
@@ -84,6 +111,11 @@ pub struct AotRuntime {
     pub module_globals: Vec<Vec<Value>>,
     pub module_entries: Vec<Option<NativeEntry>>,
     pub frames: Vec<AotFrame>,
+    /// Current BSL call depth; each `bsl_frame_push` counts once. Kept in
+    /// lockstep with the VM's `call_depth` for VM/AOT parity.
+    pub call_depth: usize,
+    /// Maximum BSL call depth (shared default with the VM; see `bsl-abi`).
+    pub max_call_depth: usize,
     pub script_path: Option<PathBuf>,
     pub(crate) test_roots: Vec<Value>,
     pub current_exception: Option<Value>,
@@ -179,6 +211,8 @@ impl AotRuntime {
             module_globals: vec![Vec::new(); module_count],
             module_entries: vec![None; module_count],
             frames: Vec::new(),
+            call_depth: 0,
+            max_call_depth: max_call_depth_from_env(),
             script_path: None,
             test_roots: Vec::new(),
             current_exception: None,
@@ -407,9 +441,9 @@ impl AotRuntime {
             Some(ModuleState::Initialized) => return EnsureAction::Return(STATUS_OK),
             Some(ModuleState::Initializing) => {
                 let name = format!("module_{module_id}");
-                return EnsureAction::Return(self.fail_bsl_message(format!(
-                    "Циклическая инициализация модуля '{name}'"
-                )));
+                return EnsureAction::Return(
+                    self.fail_bsl_message(format!("Циклическая инициализация модуля '{name}'")),
+                );
             }
             Some(ModuleState::Uninitialized) => {}
             None => {
@@ -442,16 +476,14 @@ impl AotRuntime {
             }
             STATUS_BSL => {
                 if self.current_exception.is_none() {
-                    let _ = self.fail_bsl_message(format!(
-                        "Ошибка инициализации модуля {module_id}"
-                    ));
+                    let _ =
+                        self.fail_bsl_message(format!("Ошибка инициализации модуля {module_id}"));
                 }
                 STATUS_BSL
             }
             STATUS_INTERNAL => {
                 if self.internal_error.is_none() {
-                    self.internal_error =
-                        Some(format!("Ошибка инициализации модуля {module_id}"));
+                    self.internal_error = Some(format!("Ошибка инициализации модуля {module_id}"));
                 }
                 STATUS_INTERNAL
             }
@@ -529,6 +561,18 @@ fn record_panic(rt: *mut Rt) {
     }
     let aot = unsafe { &mut *rt.cast::<AotRuntime>() };
     aot.internal_error = Some("Паника во время выполнения AOT-хелпера".to_string());
+}
+
+/// Drops shadow frames pushed above `depth` and restores the call-depth
+/// counter after a panic unwound through generated frames (`bsl_frame_pop`
+/// never ran on that path).
+fn truncate_frames_after_panic(rt: *mut Rt, depth: usize) {
+    if rt.is_null() {
+        return;
+    }
+    let aot = unsafe { &mut *rt.cast::<AotRuntime>() };
+    aot.frames.truncate(depth);
+    aot.call_depth = aot.call_depth.min(depth);
 }
 
 /// Fast path for helpers called from generated native code. Panics (if any)
@@ -668,7 +712,8 @@ fn dispatch_builtin_normalized(
             }
             Ok(aot.runtime.alloc_current_script(aot.script_path.as_deref()))
         }
-        "подробноепредставлениеошибки" | "краткоепредставлениеошибки" => {
+        "подробноепредставлениеошибки" | "краткоепредставлениеошибки" =>
+        {
             if args.len() != 1 {
                 let message = format!(
                     "Неверное количество аргументов '{name}': передано {}, ожидается 1",
@@ -781,11 +826,13 @@ pub extern "C-unwind" fn bsl_ensure_module(rt: *mut Rt, module_id: u32) -> Statu
     match action {
         EnsureAction::Return(status) => status,
         EnsureAction::Invoke(entry) => {
+            let entry_frame_depth = unsafe { (&mut *rt.cast::<AotRuntime>()).frames.len() };
             let status = match catch_unwind(AssertUnwindSafe(|| {
                 entry(rt, std::ptr::null(), 0, std::ptr::null_mut())
             })) {
                 Ok(status) => status,
                 Err(_) => {
+                    truncate_frames_after_panic(rt, entry_frame_depth);
                     record_panic(rt);
                     STATUS_INTERNAL
                 }
@@ -859,7 +906,11 @@ pub extern "C-unwind" fn bsl_rt_print_exception(rt: *mut Rt) {
 /// [`STATUS_INTERNAL`]. Used by emitted code for unreachable branches and
 /// other non-BSL failures so process exit status 2 has a non-empty diagnostic.
 #[no_mangle]
-pub extern "C-unwind" fn bsl_fail_internal(rt: *mut Rt, msg_ptr: *const u8, msg_len: u32) -> Status {
+pub extern "C-unwind" fn bsl_fail_internal(
+    rt: *mut Rt,
+    msg_ptr: *const u8,
+    msg_len: u32,
+) -> Status {
     with_rt_status(rt, |aot| match read_utf8(msg_ptr, msg_len) {
         Ok(message) => aot.fail_internal(message),
         Err(error) => aot.fail_internal(error),
@@ -868,21 +919,33 @@ pub extern "C-unwind" fn bsl_fail_internal(rt: *mut Rt, msg_ptr: *const u8, msg_
 
 /// Registers a shadow frame covering `desc.slot_count` values at `slots`.
 #[no_mangle]
-pub extern "C-unwind" fn bsl_frame_push(rt: *mut Rt, slots: *mut Value, desc: *const FrameDesc) {
-    with_rt_void(rt, |aot| {
+pub extern "C-unwind" fn bsl_frame_push(
+    rt: *mut Rt,
+    slots: *mut Value,
+    desc: *const FrameDesc,
+) -> Status {
+    with_rt_status(rt, |aot| {
+        if aot.call_depth >= aot.max_call_depth {
+            return aot.fail_bsl_message(format!(
+                "Превышена максимальная глубина вызовов ({})",
+                aot.max_call_depth
+            ));
+        }
         if desc.is_null() {
-            return;
+            return STATUS_OK;
         }
         let desc = unsafe { *desc };
         if slots.is_null() && desc.slot_count > 0 {
-            return;
+            return STATUS_OK;
         }
         aot.frames.push(AotFrame {
             slots,
             slot_count: desc.slot_count,
             caught: Vec::new(),
         });
-    });
+        aot.call_depth += 1;
+        STATUS_OK
+    })
 }
 
 /// Removes the most recently pushed shadow frame.
@@ -890,6 +953,7 @@ pub extern "C-unwind" fn bsl_frame_push(rt: *mut Rt, slots: *mut Value, desc: *c
 pub extern "C-unwind" fn bsl_frame_pop(rt: *mut Rt) {
     with_rt_void(rt, |aot| {
         aot.frames.pop();
+        aot.call_depth = aot.call_depth.saturating_sub(1);
     });
 }
 
@@ -913,12 +977,16 @@ pub extern "C-unwind" fn bsl_local_get(
         if slots_base.is_null() || out.is_null() {
             return aot.fail_internal("Нулевой указатель в bsl_local_get");
         }
-        if let Some(frame) = find_frame(aot, slots_base) {
-            if slot_index >= frame.slot_count {
-                return aot.fail_runtime(RuntimeError::InvalidOperand(format!(
-                    "Локальный слот {slot_index} не найден"
-                )));
-            }
+        // The bounds check must not be skipped when the slots pointer does
+        // not match any active frame: a foreign pointer must be rejected,
+        // never dereferenced with an unchecked index.
+        let Some(frame) = find_frame(aot, slots_base) else {
+            return aot.fail_internal("Слоты не принадлежат активному кадру");
+        };
+        if slot_index >= frame.slot_count {
+            return aot.fail_runtime(RuntimeError::InvalidOperand(format!(
+                "Локальный слот {slot_index} не найден"
+            )));
         }
         let slot = unsafe { *slots_base.add(slot_index as usize) };
         let value = if slot.tag() == ValueTag::Ref {
@@ -949,12 +1017,13 @@ pub extern "C-unwind" fn bsl_local_set(
         if slots_base.is_null() {
             return aot.fail_internal("Нулевой указатель слотов в bsl_local_set");
         }
-        if let Some(frame) = find_frame(aot, slots_base) {
-            if slot_index >= frame.slot_count {
-                return aot.fail_runtime(RuntimeError::InvalidOperand(format!(
-                    "Локальный слот {slot_index} не найден"
-                )));
-            }
+        let Some(frame) = find_frame(aot, slots_base) else {
+            return aot.fail_internal("Слоты не принадлежат активному кадру");
+        };
+        if slot_index >= frame.slot_count {
+            return aot.fail_runtime(RuntimeError::InvalidOperand(format!(
+                "Локальный слот {slot_index} не найден"
+            )));
         }
         let slot = unsafe { &mut *slots_base.add(slot_index as usize) };
         let existing = *slot;
@@ -1044,12 +1113,13 @@ pub extern "C-unwind" fn bsl_ref_make_local(
         if slots_base.is_null() || out.is_null() {
             return aot.fail_internal("Нулевой указатель в bsl_ref_make_local");
         }
-        if let Some(frame) = find_frame(aot, slots_base) {
-            if slot_index >= frame.slot_count {
-                return aot.fail_runtime(RuntimeError::InvalidOperand(format!(
-                    "Локальный слот {slot_index} не найден"
-                )));
-            }
+        let Some(frame) = find_frame(aot, slots_base) else {
+            return aot.fail_internal("Слоты не принадлежат активному кадру");
+        };
+        if slot_index >= frame.slot_count {
+            return aot.fail_runtime(RuntimeError::InvalidOperand(format!(
+                "Локальный слот {slot_index} не найден"
+            )));
         }
         let slot = unsafe { &mut *slots_base.add(slot_index as usize) };
         let existing = *slot;
@@ -1219,14 +1289,13 @@ pub extern "C-unwind" fn bsl_const_string(
         }
         let raw = match std::str::from_utf8(bytes) {
             Ok(raw) => raw,
-            Err(error) => {
-                return aot.fail_internal(format!("Некорректная UTF-8 строка: {error}"))
-            }
+            Err(error) => return aot.fail_internal(format!("Некорректная UTF-8 строка: {error}")),
         };
         match crate::decode_string_literal(raw) {
             Ok(text) => {
                 let value = aot.runtime.alloc_string(&text);
-                aot.const_strings.insert(key, ConstCacheEntry { hash, value });
+                aot.const_strings
+                    .insert(key, ConstCacheEntry { hash, value });
                 write_value(out, value);
                 STATUS_OK
             }
@@ -1261,20 +1330,20 @@ pub extern "C-unwind" fn bsl_const_number(
         }
         let raw = match std::str::from_utf8(bytes) {
             Ok(raw) => raw,
-            Err(error) => {
-                return aot.fail_internal(format!("Некорректная UTF-8 строка: {error}"))
-            }
+            Err(error) => return aot.fail_internal(format!("Некорректная UTF-8 строка: {error}")),
         };
         match parse_number_literal(raw) {
             Ok(NumberLiteral::Int(value)) => {
                 let value = Value::int(value);
-                aot.const_decimals.insert(key, ConstCacheEntry { hash, value });
+                aot.const_decimals
+                    .insert(key, ConstCacheEntry { hash, value });
                 write_value(out, value);
                 STATUS_OK
             }
             Ok(NumberLiteral::Decimal(decimal)) => {
                 let value = aot.runtime.alloc_decimal(decimal);
-                aot.const_decimals.insert(key, ConstCacheEntry { hash, value });
+                aot.const_decimals
+                    .insert(key, ConstCacheEntry { hash, value });
                 write_value(out, value);
                 STATUS_OK
             }
@@ -1309,9 +1378,7 @@ pub extern "C-unwind" fn bsl_const_date(
         }
         let raw = match std::str::from_utf8(bytes) {
             Ok(raw) => raw,
-            Err(error) => {
-                return aot.fail_internal(format!("Некорректная UTF-8 строка: {error}"))
-            }
+            Err(error) => return aot.fail_internal(format!("Некорректная UTF-8 строка: {error}")),
         };
         match parse_date_literal(raw) {
             Ok(DateLiteral::Empty) => {
@@ -1459,10 +1526,12 @@ pub extern "C-unwind" fn bsl_new(
             Ok(name) => name,
             Err(message) => return aot.fail_internal(message),
         };
-        if matches!(crate::ops::lower_name(type_name).as_str(), "рефлектор" | "reflector") {
-            return aot.fail_internal(
-                "Создание объекта типа 'Рефлектор' не поддерживается в AOT-режиме",
-            );
+        if matches!(
+            crate::ops::lower_name(type_name).as_str(),
+            "рефлектор" | "reflector"
+        ) {
+            return aot
+                .fail_internal("Создание объекта типа 'Рефлектор' не поддерживается в AOT-режиме");
         }
         let args = match borrow_values(args_ptr, argc) {
             Ok(args) => args,
@@ -1782,8 +1851,7 @@ pub extern "C-unwind" fn bsl_call_dynamic(
                 "Динамический вызов методов модулей не поддерживается в AOT-режиме".to_string(),
             ),
             Ok(HeapObject::ScriptInstance { .. }) => DynamicTarget::Unsupported(
-                "Динамический вызов экземпляра сценария не поддерживается в AOT-режиме"
-                    .to_string(),
+                "Динамический вызов экземпляра сценария не поддерживается в AOT-режиме".to_string(),
             ),
             Ok(HeapObject::ModuleRef(_)) => DynamicTarget::Unsupported(
                 "Динамический вызов ссылки на модуль не поддерживается в AOT-режиме".to_string(),
@@ -1872,7 +1940,11 @@ pub extern "C-unwind" fn bsl_raise_value_at(
 
 /// Raises a string exception from UTF-8 text and returns `STATUS_BSL`.
 #[no_mangle]
-pub extern "C-unwind" fn bsl_raise_message(rt: *mut Rt, msg_ptr: *const u8, msg_len: u32) -> Status {
+pub extern "C-unwind" fn bsl_raise_message(
+    rt: *mut Rt,
+    msg_ptr: *const u8,
+    msg_len: u32,
+) -> Status {
     with_rt_status(rt, |aot| {
         let message = match read_utf8(msg_ptr, msg_len) {
             Ok(message) => message,
@@ -1911,10 +1983,7 @@ pub extern "C-unwind" fn bsl_catch_exception(rt: *mut Rt, out: *mut Value) -> St
         }
         let mut value = aot.current_exception.take();
         if value.is_none() {
-            value = aot
-                .frames
-                .last_mut()
-                .and_then(|frame| frame.caught.pop());
+            value = aot.frames.last_mut().and_then(|frame| frame.caught.pop());
         }
         let value = value.unwrap_or(Value::undefined());
         if let Some(frame) = aot.frames.last_mut() {
@@ -1942,9 +2011,7 @@ pub extern "C-unwind" fn bsl_current_exception_value(rt: *mut Rt, out: *mut Valu
         if out.is_null() {
             return;
         }
-        let value = aot
-            .current_exception_value()
-            .unwrap_or(Value::undefined());
+        let value = aot.current_exception_value().unwrap_or(Value::undefined());
         write_value(out, value);
     });
 }

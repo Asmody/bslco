@@ -133,13 +133,9 @@ impl ContextRegistry {
 
     pub fn register_type(&mut self, name: &str, aliases: &[&str], constructible: bool) -> TypeId {
         let id = TypeId(self.types.len() as u32);
-        self.type_lookup
-            .entry(name.to_lowercase())
-            .or_insert(id);
+        self.type_lookup.entry(name.to_lowercase()).or_insert(id);
         for alias in aliases {
-            self.type_lookup
-                .entry(alias.to_lowercase())
-                .or_insert(id);
+            self.type_lookup.entry(alias.to_lowercase()).or_insert(id);
         }
         self.types.push(TypeInfo {
             id,

@@ -64,11 +64,8 @@ fn write_to_stream(rt: &mut Runtime, stream: Value, text: &str) -> Result<(), Ru
     };
     match rt.heap.get(id)? {
         HeapObject::MemoryStream(state) => {
-            let bytes = crate::filesystem::encode_binary_text(
-                text,
-                rt.console_output_encoding,
-                false,
-            );
+            let bytes =
+                crate::filesystem::encode_binary_text(text, rt.console_output_encoding, false);
             let mut inner = state.inner.borrow_mut();
             if inner.closed {
                 return Err(bsl(crate::streams::CLOSED_STREAM_MESSAGE));
@@ -82,11 +79,8 @@ fn write_to_stream(rt: &mut Runtime, stream: Value, text: &str) -> Result<(), Ru
             Ok(())
         }
         HeapObject::FileStream(state) => {
-            let bytes = crate::filesystem::encode_binary_text(
-                text,
-                rt.console_output_encoding,
-                false,
-            );
+            let bytes =
+                crate::filesystem::encode_binary_text(text, rt.console_output_encoding, false);
             let mut slot = state.clone();
             if slot.closed {
                 return Err(bsl(crate::streams::CLOSED_STREAM_MESSAGE));
@@ -112,7 +106,11 @@ fn write_to_stream(rt: &mut Runtime, stream: Value, text: &str) -> Result<(), Ru
 }
 
 fn write_console_text(rt: &mut Runtime, is_error: bool, text: &str) -> Result<(), RuntimeError> {
-    let key = if is_error { ERR_STREAM_KEY } else { OUT_STREAM_KEY };
+    let key = if is_error {
+        ERR_STREAM_KEY
+    } else {
+        OUT_STREAM_KEY
+    };
     if let Some(stream) = hidden_stream(rt, key) {
         return write_to_stream(rt, stream, text);
     }
@@ -184,7 +182,9 @@ pub(crate) fn console_set_property(
             rt.console_output_encoding = encoding_from_arg(rt, value)?;
             Ok(())
         }
-        "цветтекста" | "foregroundcolor" | "цветфона" | "backgroundcolor" => Ok(()),
+        "цветтекста" | "foregroundcolor" | "цветфона" | "backgroundcolor" => {
+            Ok(())
+        }
         _ => Err(RuntimeError::UnknownMember(name.to_string())),
     }
 }

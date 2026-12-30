@@ -11,9 +11,20 @@ pub type HostId = u32;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallableValue {
-    ModuleMethod { module: u32, symbol: u32, name: String },
-    ExportMethod { module: u32, export: u32, name: String },
-    Builtin { id: u32, name: String },
+    ModuleMethod {
+        module: u32,
+        symbol: u32,
+        name: String,
+    },
+    ExportMethod {
+        module: u32,
+        export: u32,
+        name: String,
+    },
+    Builtin {
+        id: u32,
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -672,15 +683,27 @@ pub enum HeapObject {
     Map(Box<MapState>),
     FixedMap(Vec<(Value, Value)>),
     Ref(RefTarget),
-    BoundMethod { receiver: Value, name: String },
+    BoundMethod {
+        receiver: Value,
+        name: String,
+    },
     Callable(CallableValue),
     Iterator(IteratorState),
     ModuleRef(u32),
-    Host { id: HostId, type_name: String },
+    Host {
+        id: HostId,
+        type_name: String,
+    },
     ErrorInfo(Box<ErrorInfoState>),
-    Type { name: String },
-    Script { source: String },
-    Uuid { bytes: [u8; 16] },
+    Type {
+        name: String,
+    },
+    Script {
+        source: String,
+    },
+    Uuid {
+        bytes: [u8; 16],
+    },
     KeyValue(Box<KeyValueState>),
     RandomGenerator(Box<RandomGeneratorState>),
     Action(Box<ActionState>),
@@ -712,9 +735,18 @@ pub enum HeapObject {
     TreeRows(TreeRowsState),
     XmlWriter(Box<crate::xml_stream::XmlWriterState>),
     XmlReader(Box<crate::xml_stream::XmlReaderState>),
-    XmlContext { owner: ObjId, reader: bool },
-    EnumType { name: String, values: Vec<String> },
-    EnumValue { enum_name: String, value_name: String },
+    XmlContext {
+        owner: ObjId,
+        reader: bool,
+    },
+    EnumType {
+        name: String,
+        values: Vec<String>,
+    },
+    EnumValue {
+        enum_name: String,
+        value_name: String,
+    },
     Reflector,
     TextWriter(Box<TextWriterState>),
     TextReader(Box<TextReaderState>),
@@ -762,6 +794,48 @@ pub struct Heap {
     gc_stress: bool,
     collections: u64,
     allocs_since_collect: u64,
+    /// Live-object snapshot taken at the end of the last collection. The
+    /// object-count threshold compares against this snapshot, not the
+    /// current live count: comparing against current live made the
+    /// inequality unsatisfiable while the heap grew, so GC never ran during
+    /// growth phases (independent audits of 2026-12-29/30).
+    gc_threshold: u64,
+    /// Approximate payload bytes allocated since the last collection.
+    bytes_since_collect: u64,
+    /// Byte threshold: twice the live payload at the last collection. Defends
+    /// against heaps with few but large objects (few-count threshold alone
+    /// would let multi-megabyte strings accumulate unchecked).
+    gc_bytes_threshold: u64,
+}
+
+/// Minimum object count between collections.
+const MIN_GC_THRESHOLD: u64 = 1024;
+/// Minimum payload bytes between collections (~2 MiB).
+const MIN_GC_BYTES: u64 = 1 << 21;
+
+/// Approximate heap payload of one object for the byte-based GC threshold.
+/// Precision is not required: the threshold only needs the order of magnitude
+/// of live data, and large strings dominate real heaps.
+fn object_payload_bytes(object: &HeapObject) -> u64 {
+    const BASE: u64 = 64;
+    match object {
+        HeapObject::String(data) => BASE + 2 * data.len() as u64,
+        HeapObject::Array(items) | HeapObject::FixedArray(items) => BASE + 16 * items.len() as u64,
+        HeapObject::Structure(fields) | HeapObject::FixedStructure(fields) => {
+            BASE + fields
+                .iter()
+                .map(|(key, _)| 24 + key.len() as u64 + 16)
+                .sum::<u64>()
+        }
+        HeapObject::FixedMap(entries) => BASE + 32 * entries.len() as u64,
+        HeapObject::Script { source } => BASE + source.len() as u64,
+        HeapObject::Type { name }
+        | HeapObject::Host {
+            type_name: name, ..
+        }
+        | HeapObject::BoundMethod { name, .. } => BASE + name.len() as u64,
+        _ => BASE,
+    }
 }
 
 impl Default for Heap {
@@ -780,11 +854,15 @@ impl Heap {
             // Collect at the first safepoint of a fresh heap so arguments
             // living only in host/VM locals are rooted through initialization.
             allocs_since_collect: u64::MAX / 2,
+            gc_threshold: MIN_GC_THRESHOLD,
+            bytes_since_collect: 0,
+            gc_bytes_threshold: MIN_GC_BYTES,
         }
     }
 
     pub fn alloc(&mut self, object: HeapObject) -> ObjId {
         self.allocs_since_collect = self.allocs_since_collect.wrapping_add(1);
+        self.bytes_since_collect += object_payload_bytes(&object);
         if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
             debug_assert!(slot.object.is_none());
@@ -854,6 +932,8 @@ impl Heap {
             }
         }
         let mut freed = 0usize;
+        let mut live_after = 0u64;
+        let mut live_bytes_after = 0u64;
         for (index, slot) in self.slots.iter_mut().enumerate() {
             if slot.object.is_some() && !slot.marked {
                 slot.object = None;
@@ -863,29 +943,41 @@ impl Heap {
                 freed += 1;
             } else {
                 slot.marked = false;
+                if let Some(object) = &slot.object {
+                    live_after += 1;
+                    live_bytes_after += object_payload_bytes(object);
+                }
             }
         }
         self.allocs_since_collect = 0;
+        self.bytes_since_collect = 0;
+        self.gc_threshold = live_after.max(MIN_GC_THRESHOLD);
+        self.gc_bytes_threshold = (2 * live_bytes_after).max(MIN_GC_BYTES);
         freed
     }
 
     /// Returns true when the next GC safepoint should run a collection.
     ///
     /// `BSLCO_GC_STRESS` keeps collecting on every safepoint; normal mode
-    /// collects after a number of allocations proportional to the live heap,
-    /// which amortizes marking/sweeping to O(1) per allocation.
+    /// collects when allocations since the last collection exceed either the
+    /// live-object snapshot taken at that collection or twice its live
+    /// payload bytes, which amortizes marking/sweeping to O(1) per
+    /// allocation while guaranteeing collection during heap growth.
     pub fn should_collect(&self) -> bool {
         if self.gc_stress {
             return true;
         }
-        const MIN_GC_THRESHOLD: u64 = 1024;
-        let live = self.slots.len().saturating_sub(self.free.len()) as u64;
-        let threshold = live.max(MIN_GC_THRESHOLD);
-        self.allocs_since_collect >= threshold
+        if self.allocs_since_collect >= self.gc_threshold.max(MIN_GC_THRESHOLD) {
+            return true;
+        }
+        self.bytes_since_collect >= self.gc_bytes_threshold.max(MIN_GC_BYTES)
     }
 
     pub fn live_count(&self) -> usize {
-        self.slots.iter().filter(|slot| slot.object.is_some()).count()
+        self.slots
+            .iter()
+            .filter(|slot| slot.object.is_some())
+            .count()
     }
 
     pub fn set_gc_stress(&mut self, enabled: bool) {

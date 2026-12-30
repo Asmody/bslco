@@ -53,7 +53,11 @@ fn passing_test_file_reports_one_test_and_checks() {
     assert_eq!(report.passed_tests, 1);
     assert_eq!(report.failed_tests, 0);
     assert_eq!(report.checks, 1);
-    assert!(report.failures.is_empty(), "failures: {:?}", report.failures);
+    assert!(
+        report.failures.is_empty(),
+        "failures: {:?}",
+        report.failures
+    );
     assert!(report.ok());
     assert_eq!(report.file, dir.join("passing.os"));
     let _ = fs::remove_dir_all(&dir);
@@ -322,7 +326,9 @@ fn unknown_method_and_missing_argument_do_not_increment_checks() {
         report.failures[0].message
     );
     assert!(
-        report.failures[1].message.contains("Недостаточно аргументов"),
+        report.failures[1]
+            .message
+            .contains("Недостаточно аргументов"),
         "message: {}",
         report.failures[1].message
     );
@@ -426,7 +432,9 @@ fn check_code_with_error_fails_when_code_compiles_or_error_differs() {
     assert_eq!(report.failures.len(), 2, "failures: {:?}", report.failures);
     assert_eq!(report.failures[0].test, "ТестКомпилируется");
     assert!(
-        report.failures[0].message.contains("Обязательный метод Следующий отсутствует"),
+        report.failures[0]
+            .message
+            .contains("Обязательный метод Следующий отсутствует"),
         "message: {}",
         report.failures[0].message
     );
@@ -437,7 +445,9 @@ fn check_code_with_error_fails_when_code_compiles_or_error_differs() {
         report.failures[1].message
     );
     assert!(
-        report.failures[1].message.contains("Обязательный метод Следующий отсутствует"),
+        report.failures[1]
+            .message
+            .contains("Обязательный метод Следующий отсутствует"),
         "message: {}",
         report.failures[1].message
     );
@@ -472,7 +482,9 @@ fn check_code_with_error_missing_or_non_string_arguments_throw() {
     assert!(!report.ok());
     assert_eq!(report.failures.len(), 2, "failures: {:?}", report.failures);
     assert!(
-        report.failures[0].message.contains("Недостаточно аргументов"),
+        report.failures[0]
+            .message
+            .contains("Недостаточно аргументов"),
         "message: {}",
         report.failures[0].message
     );

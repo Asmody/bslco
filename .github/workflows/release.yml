@@ -5,7 +5,7 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -48,11 +48,14 @@ jobs:
       - run: cargo build -p bsl-runtime
       - run: cargo test --workspace
       - run: cargo build --release --locked --workspace
+      # The AOT linker needs the runtime static library next to the binary.
+      - run: cargo build --release --locked -p bsl-runtime
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
           mkdir -p dist
-          cp target/release/bslco README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE dist/
+          cp target/release/bslco target/release/libbsl_runtime.a \
+            README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE dist/
           cp -r crates/bsl-frontend/stdlib dist/stdlib
           tar -czf bslco-linux-x64.tar.gz -C dist .
       - name: Package (Windows)
@@ -60,7 +63,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/bslco.exe, README.md, CHANGELOG.md, LICENSE-MIT, LICENSE-APACHE dist/
+          Copy-Item target/release/bslco.exe, target/release/bsl_runtime.lib, README.md, CHANGELOG.md, LICENSE-MIT, LICENSE-APACHE dist/
           Copy-Item crates/bsl-frontend/stdlib dist/stdlib -Recurse
           Compress-Archive -Path dist/* -DestinationPath bslco-windows-x64.zip
       - uses: actions/upload-artifact@v4
@@ -69,9 +72,60 @@ jobs:
           path: ${{ matrix.asset }}
           if-no-files-found: error
 
-  publish:
+  smoke:
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: bslco-linux-x64
+          - os: windows-latest
+            artifact: bslco-windows-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: artifact
+      - name: Install Linux LLVM toolchain
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+      - name: Smoke-test AOT build from a clean directory (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          smoke="${RUNNER_TEMP:-/tmp}/bslco-smoke-clean"
+          rm -rf "$smoke" && mkdir -p "$smoke"
+          tar -xzf artifact/bslco-linux-x64.tar.gz -C "$smoke"
+          cd "$smoke"
+          printf 'Сообщить("привет из AOT");\n' > hello.os
+          ./bslco build hello.os -o hello
+          out="$(./hello)"
+          test "$out" = "привет из AOT"
+      - name: Smoke-test AOT build from a clean directory (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $smoke = Join-Path $env:RUNNER_TEMP 'bslco-smoke-clean'
+          if (Test-Path $smoke) { Remove-Item $smoke -Recurse -Force }
+          New-Item -ItemType Directory $smoke | Out-Null
+          Expand-Archive -Path artifact/bslco-windows-x64.zip -DestinationPath $smoke
+          Set-Location $smoke
+          Set-Content -Path hello.os -Value 'Сообщить("привет из AOT");' -Encoding utf8
+          ./bslco build hello.os -o hello
+          $out = ./hello
+          if ("$out" -ne 'привет из AOT') { throw "unexpected output: $out" }
+
+  publish:
+    needs: [build, smoke]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:

@@ -10,8 +10,7 @@ use bsl_runtime::{HostObject, ObjId, Runtime, RuntimeError, Value};
 
 static NEXT_TEMP: AtomicUsize = AtomicUsize::new(1);
 
-const AOT_UNSUPPORTED: &str =
-    "ПроверитьКодСОшибкой не поддерживается в статической AOT-сборке";
+const AOT_UNSUPPORTED: &str = "ПроверитьКодСОшибкой не поддерживается в статической AOT-сборке";
 
 #[test]
 fn default_state_check_code_records_aot_unsupported_failure_without_executing() {
@@ -132,10 +131,7 @@ fn check_code_with_checker_invokes_callback_and_records_returned_failure() {
     assert!(state.borrow().failures.is_empty());
     assert_eq!(
         seen.borrow().as_slice(),
-        [(
-            "ВызватьИсключение \"Бум\"".to_string(),
-            "Бум".to_string()
-        )]
+        [("ВызватьИсключение \"Бум\"".to_string(), "Бум".to_string())]
     );
 
     host.call_method(
@@ -255,23 +251,14 @@ fn prebrat_test_records_failure_and_requires_message() {
         .expect("ПрерватьТест must return Undefined");
     assert_eq!(result.tag(), bsl_runtime::ValueTag::Undefined);
     assert_eq!(state.borrow().checks, 1);
-    assert_eq!(
-        state.borrow().failures,
-        vec!["остановка теста".to_string()]
-    );
+    assert_eq!(state.borrow().failures, vec!["остановка теста".to_string()]);
 
     let missing = host
         .call_method(&mut rt.heap, "прерватьтест", &[])
         .expect_err("message is required");
-    assert_eq!(
-        missing.to_string(),
-        "Недостаточно аргументов: прерватьтест"
-    );
+    assert_eq!(missing.to_string(), "Недостаточно аргументов: прерватьтест");
     assert_eq!(state.borrow().checks, 1);
-    assert_eq!(
-        state.borrow().failures,
-        vec!["остановка теста".to_string()]
-    );
+    assert_eq!(state.borrow().failures, vec!["остановка теста".to_string()]);
 }
 
 #[test]
