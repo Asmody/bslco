@@ -316,7 +316,7 @@ pub struct XmlWriteElement {
     pub last_was_element: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct XmlWriterState {
     pub text: String,
     pub params: XmlWriteParams,
@@ -325,20 +325,6 @@ pub struct XmlWriterState {
     pub ns_stack: Vec<Vec<(String, String)>>,
     pub after_declaration: bool,
     pub closed: bool,
-}
-
-impl Default for XmlWriterState {
-    fn default() -> Self {
-        Self {
-            text: String::new(),
-            params: XmlWriteParams::default(),
-            target_path: None,
-            elements: Vec::new(),
-            ns_stack: Vec::new(),
-            after_declaration: false,
-            closed: false,
-        }
-    }
 }
 
 impl XmlWriterState {
@@ -721,9 +707,7 @@ fn escape_attribute(text: &str) -> String {
 }
 
 pub(crate) fn new_xml_writer(rt: &mut Runtime, _args: &[Value]) -> Result<Value, RuntimeError> {
-    let id = rt
-        .heap
-        .alloc(HeapObject::XmlWriter(Box::new(XmlWriterState::default())));
+    let id = rt.heap.alloc(HeapObject::XmlWriter(Box::default()));
     Ok(Value::obj(id))
 }
 
@@ -1158,14 +1142,16 @@ impl<'a> XmlParserState<'a> {
                 self.parse_text()?;
             }
         }
-        let mut state = XmlReaderState::default();
-        state.params = self.params.clone();
-        state.ignore_whitespace = self.params.ignore_whitespace;
-        state.initialized = true;
-        state.events = self.events;
-        state.version = self.version;
-        state.encoding = self.encoding;
-        state.language = self.language;
+        let state = XmlReaderState {
+            params: self.params.clone(),
+            ignore_whitespace: self.params.ignore_whitespace,
+            initialized: true,
+            events: self.events,
+            version: self.version,
+            encoding: self.encoding,
+            language: self.language,
+            ..XmlReaderState::default()
+        };
         Ok(state)
     }
 
@@ -1611,9 +1597,7 @@ fn parse_attributes_with_prefixes(text: &str) -> Vec<(String, String)> {
 }
 
 pub(crate) fn new_xml_reader(rt: &mut Runtime, _args: &[Value]) -> Result<Value, RuntimeError> {
-    let id = rt
-        .heap
-        .alloc(HeapObject::XmlReader(Box::new(XmlReaderState::default())));
+    let id = rt.heap.alloc(HeapObject::XmlReader(Box::default()));
     Ok(Value::obj(id))
 }
 

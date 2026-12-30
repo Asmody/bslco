@@ -421,11 +421,12 @@ fn link_command(
 ) -> LinkCommand {
     match linker {
         LinkerKind::LldLink(tool) | LinkerKind::MsvcLink(tool) => {
-            let mut args: Vec<OsString> = Vec::new();
-            args.push(prefixed_arg("/OUT:", output));
-            args.push(OsString::from("/NOLOGO"));
-            args.push(OsString::from("/SUBSYSTEM:CONSOLE"));
-            args.push(OsString::from("/ENTRY:mainCRTStartup"));
+            let mut args: Vec<OsString> = vec![
+                prefixed_arg("/OUT:", output),
+                OsString::from("/NOLOGO"),
+                OsString::from("/SUBSYSTEM:CONSOLE"),
+                OsString::from("/ENTRY:mainCRTStartup"),
+            ];
             for libpath in libpaths {
                 args.push(prefixed_arg("/LIBPATH:", libpath));
             }

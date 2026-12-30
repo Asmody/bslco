@@ -449,12 +449,18 @@ fn decimal_arithmetic_and_comparison() {
         RuntimeError::DivisionByZero
     );
 
-    assert_eq!(dec("1.0").cmp(&dec("1")), std::cmp::Ordering::Equal);
-    assert_eq!(dec("-1").cmp(&dec("1")), std::cmp::Ordering::Less);
-    assert_eq!(dec("1.25").cmp(&dec("1.250")), std::cmp::Ordering::Equal);
-    assert_eq!(dec("2.5").cmp(&dec("2.49")), std::cmp::Ordering::Greater);
+    assert_eq!(dec("1.0").compare(&dec("1")), std::cmp::Ordering::Equal);
+    assert_eq!(dec("-1").compare(&dec("1")), std::cmp::Ordering::Less);
     assert_eq!(
-        dec("0.1").add(&dec("0.2")).unwrap().cmp(&dec("0.3")),
+        dec("1.25").compare(&dec("1.250")),
+        std::cmp::Ordering::Equal
+    );
+    assert_eq!(
+        dec("2.5").compare(&dec("2.49")),
+        std::cmp::Ordering::Greater
+    );
+    assert_eq!(
+        dec("0.1").add(&dec("0.2")).unwrap().compare(&dec("0.3")),
         std::cmp::Ordering::Equal
     );
 

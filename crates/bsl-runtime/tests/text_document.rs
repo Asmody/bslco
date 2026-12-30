@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bsl_runtime::{type_name, value_to_string, HeapObject, Runtime, RuntimeError, Value};
@@ -91,7 +91,7 @@ fn encoding(rt: &mut Runtime, name: &str) -> Value {
         .unwrap_or_else(|error| panic!("КодировкаТекста.{name}: {error}"))
 }
 
-fn path_text(path: &PathBuf) -> String {
+fn path_text(path: &Path) -> String {
     path.to_string_lossy().to_string()
 }
 

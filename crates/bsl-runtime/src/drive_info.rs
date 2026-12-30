@@ -86,7 +86,7 @@ fn disk_facts(root: &str) -> DiskFacts {
     }
     #[cfg(windows)]
     {
-        return windows_disk_facts(root);
+        windows_disk_facts(root)
     }
     #[cfg(not(windows))]
     {
@@ -216,8 +216,7 @@ pub(crate) fn drive_info_get_property(
         "имя" | "name" => rt.alloc_string(&state.root),
         "корневойкаталог" | "rootdirectory" => {
             let path = rt.alloc_string(&state.root);
-            let structure = rt.alloc_structure_with(vec![("Путь".to_string(), path)]);
-            structure
+            rt.alloc_structure_with(vec![("Путь".to_string(), path)])
         }
         "общийобъемсвободногоместа" | "totalfreespace" => {
             Value::int(facts.total_free)

@@ -25,10 +25,8 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      # Non-blocking until the existing clippy findings are cleaned up (v1.4.0).
-      - name: cargo clippy (report only)
-        continue-on-error: true
-        run: cargo clippy --workspace --all-targets
+      # Blocking: the workspace is clippy-clean; new findings must not land.
+      - run: cargo clippy --workspace --all-targets -- -D warnings
   test:
     strategy:
       fail-fast: false

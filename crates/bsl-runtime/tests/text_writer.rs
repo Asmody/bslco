@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bsl_runtime::{value_to_string, HeapObject, Runtime, Value, ValueTag};
@@ -114,7 +114,7 @@ fn bom_prefixed(bytes: &[u8]) -> Vec<u8> {
     result
 }
 
-fn write_file(dir: &PathBuf, name: &str, bytes: &[u8]) -> String {
+fn write_file(dir: &Path, name: &str, bytes: &[u8]) -> String {
     let path = dir.join(name);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).unwrap();

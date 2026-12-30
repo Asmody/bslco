@@ -231,21 +231,21 @@ fn inflate_dynamic(reader: &mut BitReader<'_>, output: &mut Vec<u8>) -> Result<(
                 if lengths.len() + repeat > total {
                     return Err(bsl("Переполнение таблицы длин кодов gzip"));
                 }
-                lengths.extend(std::iter::repeat(previous).take(repeat));
+                lengths.extend(std::iter::repeat_n(previous, repeat));
             }
             17 => {
                 let repeat = reader.read_bits(3)? as usize + 3;
                 if lengths.len() + repeat > total {
                     return Err(bsl("Переполнение таблицы длин кодов gzip"));
                 }
-                lengths.extend(std::iter::repeat(0).take(repeat));
+                lengths.extend(std::iter::repeat_n(0, repeat));
             }
             18 => {
                 let repeat = reader.read_bits(7)? as usize + 11;
                 if lengths.len() + repeat > total {
                     return Err(bsl("Переполнение таблицы длин кодов gzip"));
                 }
-                lengths.extend(std::iter::repeat(0).take(repeat));
+                lengths.extend(std::iter::repeat_n(0, repeat));
             }
             _ => return Err(bsl("Некорректный код длины в gzip")),
         }

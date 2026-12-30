@@ -14,7 +14,13 @@ pub struct Decimal {
 
 impl PartialEq for Decimal {
     fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
+        self.compare(other) == Ordering::Equal
+    }
+}
+
+impl std::fmt::Display for Decimal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.render())
     }
 }
 
@@ -229,8 +235,8 @@ impl Decimal {
     }
 
     /// Canonical formatting: no trailing fractional zeros, no leading zero
-    /// suppression for values below one.
-    pub fn to_string(&self) -> String {
+    /// suppression for values below one. Exposed through `Display`.
+    fn render(&self) -> String {
         let magnitude = self.mantissa.unsigned_abs();
         let scale = self.scale as u32;
         let divisor = 10u128.pow(scale);
@@ -327,7 +333,9 @@ impl Decimal {
         Decimal::from_parts(mantissa, self.scale)
     }
 
-    pub fn cmp(&self, other: &Decimal) -> Ordering {
+    /// Domain ordering of two decimals; named `compare` to stay distinct from
+    /// the `Ord` trait convention.
+    pub fn compare(&self, other: &Decimal) -> Ordering {
         let left_sign = self.mantissa.signum();
         let right_sign = other.mantissa.signum();
         if left_sign != right_sign {

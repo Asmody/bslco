@@ -237,9 +237,7 @@ impl Runtime {
     }
 
     pub fn alloc_map(&mut self) -> Value {
-        let id = self
-            .heap
-            .alloc(HeapObject::Map(Box::new(crate::heap::MapState::new())));
+        let id = self.heap.alloc(HeapObject::Map(Box::default()));
         Value::obj(id)
     }
 

@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use bsl_frontend::ModuleLoader;
 use bsl_semantics::{
@@ -15,14 +15,14 @@ fn temp_dir(name: &str) -> PathBuf {
     p
 }
 
-fn write(dir: &PathBuf, name: &str, content: &str) -> PathBuf {
+fn write(dir: &Path, name: &str, content: &str) -> PathBuf {
     let path = dir.join(name);
     fs::write(&path, content).unwrap();
     path
 }
 
 fn bind_two_with_registry(
-    dir: &PathBuf,
+    dir: &Path,
     main_src: &str,
     lib_src: &str,
     registry: &ContextRegistry,
@@ -33,7 +33,7 @@ fn bind_two_with_registry(
     bind_graph(&graph, registry)
 }
 
-fn bind_two(dir: &PathBuf, main_src: &str, lib_src: &str) -> LinkedProgram {
+fn bind_two(dir: &Path, main_src: &str, lib_src: &str) -> LinkedProgram {
     bind_two_with_registry(dir, main_src, lib_src, &ContextRegistry::new())
 }
 

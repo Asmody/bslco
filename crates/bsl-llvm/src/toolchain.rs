@@ -232,11 +232,9 @@ fn runtime_staticlib_candidates(name: &str, dev_search: bool) -> Vec<PathBuf> {
         })
     });
     let add_under = |root: &Path, candidates: &mut Vec<PathBuf>| {
-        if let Some(target_dir) = &target_dir_override {
-            if let Some(target_dir) = target_dir {
-                for profile in profiles {
-                    push_unique(candidates, target_dir.join(profile).join(name));
-                }
+        if let Some(Some(target_dir)) = &target_dir_override {
+            for profile in profiles {
+                push_unique(candidates, target_dir.join(profile).join(name));
             }
         }
         for profile in profiles {

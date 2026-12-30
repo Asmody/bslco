@@ -34,8 +34,9 @@ fn byref_and_by_value_arg_modes_follow_param_declarations() {
     );
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     let body = &result.module.methods[2].body;
-    for index in 1..=3 {
-        match &body[index] {
+    for (offset, stmt) in body[1..=3].iter().enumerate() {
+        let index = offset + 1;
+        match stmt {
             HirStmt::Expr {
                 expr:
                     HirExpr::Call {
@@ -51,8 +52,9 @@ fn byref_and_by_value_arg_modes_follow_param_declarations() {
             other => panic!("expected local method call, got {other:?}"),
         }
     }
-    for index in 4..=5 {
-        match &body[index] {
+    for (offset, stmt) in body[4..=5].iter().enumerate() {
+        let index = offset + 4;
+        match stmt {
             HirStmt::Expr {
                 expr:
                     HirExpr::Call {
@@ -118,8 +120,8 @@ fn non_lvalue_and_omitted_args_fall_back_to_value() {
     );
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     let body = &result.module.methods[3].body;
-    for index in 0..=1 {
-        match &body[index] {
+    for (index, stmt) in body[0..=1].iter().enumerate() {
+        match stmt {
             HirStmt::Expr {
                 expr: HirExpr::Call { arg_modes, .. },
                 ..

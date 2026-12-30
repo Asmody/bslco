@@ -30,7 +30,7 @@ fn uptime_milliseconds() -> i64 {
             fn GetTickCount64() -> u64;
         }
         let value = GetTickCount64() as i64;
-        return value.max(1);
+        value.max(1)
     }
     #[cfg(not(windows))]
     {

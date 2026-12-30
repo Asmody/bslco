@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use bsl_frontend::ModuleLoader;
 use bsl_ir::{lower_program, AirCallTarget, AirInstr};
@@ -18,13 +18,13 @@ fn temp_dir(name: &str) -> PathBuf {
     p
 }
 
-fn write(dir: &PathBuf, name: &str, content: &str) -> PathBuf {
+fn write(dir: &Path, name: &str, content: &str) -> PathBuf {
     let path = dir.join(name);
     fs::write(&path, content).unwrap();
     path
 }
 
-fn link(dir: &PathBuf, main_src: &str, lib_src: &str) -> LinkedProgram {
+fn link(dir: &Path, main_src: &str, lib_src: &str) -> LinkedProgram {
     let entry = write(dir, "main.os", main_src);
     write(dir, "lib.os", lib_src);
     let graph = ModuleLoader::new(Vec::new())

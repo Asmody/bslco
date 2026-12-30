@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bsl_runtime::{value_to_string, Runtime, Value, ValueTag};
@@ -49,7 +49,7 @@ fn read_all(rt: &mut Runtime, reader: Value) -> Option<String> {
     call_opt(rt, reader, "Прочитать", &[])
 }
 
-fn write_file(dir: &PathBuf, name: &str, bytes: &[u8]) -> String {
+fn write_file(dir: &Path, name: &str, bytes: &[u8]) -> String {
     let path = dir.join(name);
     fs::write(&path, bytes).unwrap();
     path.to_string_lossy().to_string()

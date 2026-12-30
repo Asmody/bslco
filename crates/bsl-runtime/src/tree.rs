@@ -24,7 +24,7 @@ const INDEX_READ_ONLY_MESSAGE: &str =
     "Свойство \"Индекс\" строки дерева должно быть только на чтение";
 const BAD_MOVE_MESSAGE: &str = "Неправильное смещение внутри коллекции";
 
-fn tree_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a ValueTreeState, RuntimeError> {
+fn tree_state(heap: &Heap, id: ObjId) -> Result<&ValueTreeState, RuntimeError> {
     match heap.get(id)? {
         HeapObject::ValueTree(state) => Ok(state),
         _ => Err(RuntimeError::InvalidOperand(
@@ -33,10 +33,7 @@ fn tree_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a ValueTreeState, Runti
     }
 }
 
-fn tree_state_mut<'a>(
-    heap: &'a mut Heap,
-    id: ObjId,
-) -> Result<&'a mut ValueTreeState, RuntimeError> {
+fn tree_state_mut(heap: &mut Heap, id: ObjId) -> Result<&mut ValueTreeState, RuntimeError> {
     match heap.get_mut(id)? {
         HeapObject::ValueTree(state) => Ok(state),
         _ => Err(RuntimeError::InvalidOperand(
@@ -45,7 +42,7 @@ fn tree_state_mut<'a>(
     }
 }
 
-fn column_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a TableColumnState, RuntimeError> {
+fn column_state(heap: &Heap, id: ObjId) -> Result<&TableColumnState, RuntimeError> {
     match heap.get(id)? {
         HeapObject::TreeColumn(state) => Ok(state),
         _ => Err(RuntimeError::InvalidOperand(
@@ -54,7 +51,7 @@ fn column_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a TableColumnState, R
     }
 }
 
-fn row_state<'a>(heap: &'a Heap, id: ObjId) -> Result<&'a TreeRowState, RuntimeError> {
+fn row_state(heap: &Heap, id: ObjId) -> Result<&TreeRowState, RuntimeError> {
     match heap.get(id)? {
         HeapObject::TreeRow(state) => Ok(state),
         _ => Err(RuntimeError::InvalidOperand(
@@ -1724,7 +1721,7 @@ fn tree_rows_cmd_load_column(
     }
     let type_desc = column_type_desc_at(&runtime.heap, collection.tree, column_index)?;
     let values = tabular::coerce_column_values(runtime, type_desc, items)?;
-    for (handle, value) in rows.iter().copied().zip(values.into_iter()) {
+    for (handle, value) in rows.iter().copied().zip(values) {
         let Some(row_id) = handle.as_obj() else {
             continue;
         };

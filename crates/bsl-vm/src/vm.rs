@@ -2970,7 +2970,7 @@ impl Vm {
             self.transient_roots.push(*parameter);
         }
         let result = (|| -> Result<(), StepError> {
-            for handler in handlers.to_vec() {
+            for handler in handlers.iter().copied() {
                 self.invoke_dynamic_callee(frame_index, handler, &parameters)?;
             }
             Ok(())

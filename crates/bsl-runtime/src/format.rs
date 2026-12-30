@@ -184,7 +184,7 @@ fn decode_quoted_value(raw: &str) -> String {
         let inner = if trimmed.len() >= 2 && trimmed.ends_with('\'') {
             &trimmed[1..trimmed.len() - 1]
         } else {
-            &trimmed[1..]
+            trimmed.strip_prefix('\'').unwrap_or(trimmed)
         };
         let chars: Vec<char> = inner.chars().collect();
         let mut result = String::with_capacity(inner.len());
