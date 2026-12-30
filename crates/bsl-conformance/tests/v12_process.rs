@@ -1,3 +1,7 @@
+// The process fixtures exercise `cmd /c` and are Windows-only; everything
+// below is gated to keep non-Windows lint runs free of unused items.
+#![cfg(windows)]
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
