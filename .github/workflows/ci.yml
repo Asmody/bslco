@@ -59,3 +59,40 @@ jobs:
       - run: cargo build --locked -p bsl-runtime
       - run: cargo build --locked --release --workspace
       - run: cargo test --locked --workspace
+
+  # Reference (OneScript corpus) suites: the compatibility gate. The corpus is
+  # pinned by sha; bump ONE_SCRIPT_CORPUS_SHA when a corpus refresh is vetted
+  # locally (`BSLCO_REFERENCE_TESTS=<corpus>/tests cargo test ... -- --ignored`).
+  reference:
+    runs-on: ubuntu-latest
+    env:
+      ONE_SCRIPT_CORPUS_REPO: https://github.com/Asmody/OneScript.git
+      ONE_SCRIPT_CORPUS_SHA: 5964562c42f18f8e1a1b0640502e8d3d22dcbab2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux LLVM toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+      - name: Pin the OneScript reference corpus
+        run: |
+          git clone --filter=blob:none --no-checkout "$ONE_SCRIPT_CORPUS_REPO" corpus
+          git -C corpus sparse-checkout set tests
+          git -C corpus checkout "$ONE_SCRIPT_CORPUS_SHA"
+          echo "corpus sha: $(git -C corpus rev-parse HEAD)"
+      - name: Run the OneScript reference suites
+        env:
+          BSLCO_REFERENCE_TESTS: ${{ github.workspace }}/corpus/tests
+        run: |
+          # reference_m4b links AOT executables: the runtime staticlib must
+          # exist (cargo test does not build it).
+          cargo build --locked -p bsl-runtime
+          cargo test --locked -p bsl-cli --test parse_all -- --ignored
+          for suite in reference_m2 reference_m3 reference_m3b reference_m3b2 \
+                       reference_m3b3 reference_m3c1 reference_m3c2 reference_m3c3 \
+                       reference_v11_stdlib reference_v12_script; do
+            cargo test --locked -p bsl-conformance --test "$suite" -- --ignored
+          done
+          cargo test --locked -p bsl-llvm --test reference_m4b -- --ignored

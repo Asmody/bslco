@@ -177,7 +177,9 @@ fn run_script_with_args(script: PathBuf, script_args: Vec<String>) -> ExitCode {
     }
     match run.outcome {
         bsl_conformance::ScriptOutcome::Success => ExitCode::SUCCESS,
-        bsl_conformance::ScriptOutcome::Exit(code) => ExitCode::from(code as u8),
+        // `ExitCode` is a byte: a plain `as u8` would silently turn
+        // ЗавершитьРаботу(256) into exit code 0 (success). Clamp instead.
+        bsl_conformance::ScriptOutcome::Exit(code) => ExitCode::from(code.clamp(0, 255) as u8),
         bsl_conformance::ScriptOutcome::BslException { message, trace } => {
             eprint!("error: {message}");
             for frame in &trace {

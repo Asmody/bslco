@@ -154,3 +154,22 @@ fn run_help_and_global_help_mention_run() {
     let stdout = String::from_utf8_lossy(&help.stdout);
     assert!(stdout.contains("bslco run <script.os>"), "stdout: {stdout}");
 }
+
+#[test]
+fn exit_code_is_clamped_into_the_byte_range() {
+    // Audit item 3.8: ЗавершитьРаботу(256) must not silently become exit 0.
+    for (argument, expected) in [(0usize, 0usize), (255, 255), (256, 255), (1000, 255)] {
+        let dir = temp_dir("exit");
+        let path = write_script(&dir, "exit.os", &format!("ЗавершитьРаботу({argument});\n"));
+        let output = bslco()
+            .args(["run", path.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(expected as i32),
+            "ЗавершитьРаботу({argument}) exit code"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
