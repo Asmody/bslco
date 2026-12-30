@@ -593,3 +593,86 @@ fn http_connection_follows_redirects_unless_disabled() {
     );
     assert_eq!(captured.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn user_host_and_transfer_encoding_are_not_duplicated() {
+    let (server, captured) =
+        OneShotServer::start(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec());
+    let headers = [
+        ("Host".to_string(), "evil.example.com".to_string()),
+        ("Transfer-Encoding".to_string(), "chunked".to_string()),
+    ];
+    let timeout = Some(Duration::from_secs(2));
+    let response = request(&server.url(), "GET", &headers, None, timeout).unwrap();
+    assert_eq!(response.status, 200);
+    let raw = captured.lock().unwrap();
+    let request = String::from_utf8_lossy(&raw[0]).to_lowercase();
+    assert_eq!(
+        request.matches("host:").count(),
+        1,
+        "only the client's Host line may be sent: {request}"
+    );
+    assert!(
+        !request.contains("transfer-encoding"),
+        "the client must not speak chunked encoding: {request}"
+    );
+}
+
+#[test]
+fn slow_drip_response_hits_overall_deadline() {
+    // A server that never finishes the status line: the overall deadline
+    // must abort the request instead of dribbling forever (audit item 2.11).
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind slow server");
+    let addr = listener.local_addr().expect("local addr");
+    let handle = thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 1024];
+        loop {
+            match stream.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => {
+                    request.extend_from_slice(&buffer[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        // Send half a status line, then drip one byte every 100 ms forever.
+        let _ = stream.write_all(b"HTTP/1.1 200 O");
+        let _ = stream.flush();
+        for _ in 0..600 {
+            thread::sleep(Duration::from_millis(100));
+            // Stop as soon as the client disconnects: the test joins this
+            // thread, and a dead socket must not keep it sleeping.
+            if stream.write_all(b"K").is_err() {
+                break;
+            }
+        }
+    });
+    let started = std::time::Instant::now();
+    let error = request(
+        &format!("http://{addr}"),
+        "GET",
+        &[],
+        None,
+        Some(Duration::from_secs(1)),
+    )
+    .expect_err("the dribbling response must hit the deadline");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "the deadline must abort promptly, took {elapsed:?}"
+    );
+    let message = error.to_string();
+    assert!(
+        message.contains("Таймаут HTTP"),
+        "expected a timeout diagnostic, got: {message}"
+    );
+    handle.join().ok();
+}

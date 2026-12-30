@@ -299,13 +299,66 @@ fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a s
         .map(|(_, value)| value.as_str())
 }
 
-fn read_line_bounded<R: BufRead>(
+/// Overall response deadline: one request must not take longer than the
+/// effective timeout, even if the server dribbles bytes. Each blocking read
+/// re-arms the stream timeout to the smaller of the per-operation cap and
+/// the time remaining until the deadline (audit item 2.11).
+#[derive(Clone, Copy)]
+pub(crate) struct ResponseClock {
+    op_timeout: Duration,
+    deadline: Option<Instant>,
+}
+
+impl ResponseClock {
+    pub(crate) fn new(op_timeout: Duration, deadline: Option<Instant>) -> Self {
+        Self {
+            op_timeout,
+            deadline,
+        }
+    }
+
+    /// A clock for in-memory readers (tests): never arms a timeout.
+    pub(crate) fn for_tests() -> Self {
+        Self {
+            op_timeout: Duration::from_secs(3600),
+            deadline: None,
+        }
+    }
+}
+
+trait HttpRead: BufRead {
+    fn arm_read(&mut self, clock: &ResponseClock);
+}
+
+impl HttpRead for BufReader<TcpStream> {
+    fn arm_read(&mut self, clock: &ResponseClock) {
+        let remaining = remaining_until(clock.deadline, clock.op_timeout);
+        let effective = remaining.min(clock.op_timeout);
+        if effective.is_zero() {
+            let _ = self
+                .get_ref()
+                .set_read_timeout(Some(Duration::from_millis(1)));
+        } else {
+            let _ = self.get_ref().set_read_timeout(Some(effective));
+        }
+    }
+}
+
+impl HttpRead for std::io::Cursor<&[u8]> {
+    fn arm_read(&mut self, _clock: &ResponseClock) {}
+}
+
+fn read_line_bounded<R: HttpRead>(
     reader: &mut R,
     max_bytes: usize,
     context: &str,
+    clock: &ResponseClock,
 ) -> Result<Option<String>, RuntimeError> {
     let mut line = Vec::new();
     loop {
+        // Arm per blocking read: a dribbling server must not reset the
+        // deadline with every slow but successful byte.
+        reader.arm_read(clock);
         let available = reader
             .fill_buf()
             .map_err(|error| io_error(context, error))?;
@@ -357,13 +410,18 @@ struct ResponseHead {
     header_bytes: usize,
 }
 
-fn read_response_head<R: BufRead>(
+fn read_response_head<R: HttpRead>(
     reader: &mut R,
     limits: &ResponseLimits,
     max_body: Option<usize>,
+    clock: &ResponseClock,
 ) -> Result<ResponseHead, RuntimeError> {
-    let Some(status_line) =
-        read_line_bounded(reader, limits.max_status_line, "чтение строки состояния")?
+    let Some(status_line) = read_line_bounded(
+        reader,
+        limits.max_status_line,
+        "чтение строки состояния",
+        clock,
+    )?
     else {
         return Err(bsl("Пустой ответ HTTP-сервера".to_string()));
     };
@@ -388,7 +446,8 @@ fn read_response_head<R: BufRead>(
     let mut header_count = 0usize;
     let mut header_bytes = 0usize;
     loop {
-        let Some(line) = read_line_bounded(reader, limits.max_header_line, "чтение заголовков")?
+        let Some(line) =
+            read_line_bounded(reader, limits.max_header_line, "чтение заголовков", clock)?
         else {
             return Err(bsl(
                 "Неожиданный конец HTTP-ответа (заголовки не завершены)".to_string(),
@@ -454,16 +513,18 @@ fn read_response_head<R: BufRead>(
     })
 }
 
-fn read_exact_body<R: BufRead>(
+fn read_exact_body<R: HttpRead>(
     reader: &mut R,
     length: usize,
     io_context: &str,
     eof_message: &str,
+    clock: &ResponseClock,
     sink: &mut impl FnMut(&[u8]) -> Result<(), RuntimeError>,
 ) -> Result<(), RuntimeError> {
     let mut remaining = length;
     let mut buffer = [0u8; 8192];
     while remaining > 0 {
+        reader.arm_read(clock);
         let want = remaining.min(buffer.len());
         let count = reader
             .read(&mut buffer[..want])
@@ -477,12 +538,13 @@ fn read_exact_body<R: BufRead>(
     Ok(())
 }
 
-fn read_response_body<R: BufRead>(
+fn read_response_body<R: HttpRead>(
     reader: &mut R,
     is_head: bool,
     limits: &ResponseLimits,
     head: &mut ResponseHead,
     max_body: Option<usize>,
+    clock: &ResponseClock,
     mut sink: impl FnMut(&[u8]) -> Result<(), RuntimeError>,
 ) -> Result<(), RuntimeError> {
     if is_head {
@@ -493,8 +555,12 @@ fn read_response_body<R: BufRead>(
     if is_chunked {
         let mut total = 0usize;
         loop {
-            let Some(size_line) =
-                read_line_bounded(reader, limits.max_chunk_line, "чтение chunked-ответа")?
+            let Some(size_line) = read_line_bounded(
+                reader,
+                limits.max_chunk_line,
+                "чтение chunked-ответа",
+                clock,
+            )?
             else {
                 return Err(bsl(
                     "Неожиданный конец HTTP-ответа (ожидался размер chunk-блока)".to_string(),
@@ -512,6 +578,7 @@ fn read_response_body<R: BufRead>(
                         reader,
                         limits.max_header_line,
                         "чтение chunked-заголовков",
+                        clock,
                     )?
                     else {
                         return Err(bsl(
@@ -558,10 +625,11 @@ fn read_response_body<R: BufRead>(
                 size,
                 "чтение chunked-тела",
                 "Неожиданный конец HTTP-ответа (чтение chunked-тела)",
+                clock,
                 &mut sink,
             )?;
             total = new_total;
-            let Some(crlf) = read_line_bounded(reader, 16, "чтение chunked-разделителя")?
+            let Some(crlf) = read_line_bounded(reader, 16, "чтение chunked-разделителя", clock)?
             else {
                 return Err(bsl(
                     "Неожиданный конец HTTP-ответа (ожидался разделитель после chunk-блока)"
@@ -581,12 +649,14 @@ fn read_response_body<R: BufRead>(
             length,
             "чтение тела ответа",
             "Неожиданный конец HTTP-ответа (чтение тела ответа)",
+            clock,
             &mut sink,
         )?;
     } else {
         let mut total = 0usize;
         let mut buffer = [0u8; 8192];
         loop {
+            reader.arm_read(clock);
             let count = reader
                 .read(&mut buffer)
                 .map_err(|error| io_error("чтение тела ответа", error))?;
@@ -607,12 +677,13 @@ fn read_response_body<R: BufRead>(
     Ok(())
 }
 
-fn read_response<R: BufRead>(
+fn read_response<R: HttpRead>(
     reader: &mut R,
     is_head: bool,
     limits: &ResponseLimits,
+    clock: &ResponseClock,
 ) -> Result<HttpResponseData, RuntimeError> {
-    let mut head = read_response_head(reader, limits, Some(limits.max_body))?;
+    let mut head = read_response_head(reader, limits, Some(limits.max_body), clock)?;
     let mut response_body = Vec::new();
     if !is_head {
         if let Some(length) = head.content_length {
@@ -624,6 +695,7 @@ fn read_response<R: BufRead>(
             limits,
             &mut head,
             Some(limits.max_body),
+            clock,
             |chunk| {
                 response_body.extend_from_slice(chunk);
                 Ok(())
@@ -684,7 +756,7 @@ fn send_request(
     headers: &[(String, String)],
     body: Option<&[u8]>,
     timeout: Option<Duration>,
-) -> Result<(BufReader<TcpStream>, bool), RuntimeError> {
+) -> Result<(BufReader<TcpStream>, bool, ResponseClock), RuntimeError> {
     let parsed = parse_url(url)?;
     if parsed.scheme == "https" {
         return Err(bsl(HTTPS_ERROR));
@@ -795,6 +867,12 @@ fn send_request(
     head.push_str(&host_header);
     head.push_str("\r\nConnection: close\r\nAccept-Encoding: identity\r\n");
     for (name, value) in headers {
+        // The client owns these request lines: a duplicate `Host` makes the
+        // request invalid (proxies disagree on which host wins), and we do
+        // not speak chunked encoding (audit item 2.11).
+        if name.eq_ignore_ascii_case("host") || name.eq_ignore_ascii_case("transfer-encoding") {
+            continue;
+        }
         head.push_str(name);
         head.push_str(": ");
         head.push_str(value);
@@ -822,7 +900,8 @@ fn send_request(
 
     let reader = BufReader::new(stream);
     let is_head = method.eq_ignore_ascii_case("HEAD");
-    Ok((reader, is_head))
+    let clock = ResponseClock::new(effective_timeout, deadline);
+    Ok((reader, is_head, clock))
 }
 
 /// Performs one HTTP request against a URL.
@@ -833,8 +912,8 @@ pub fn request(
     body: Option<&[u8]>,
     timeout: Option<Duration>,
 ) -> Result<HttpResponseData, RuntimeError> {
-    let (mut reader, is_head) = send_request(url, method, headers, body, timeout)?;
-    read_response(&mut reader, is_head, &ResponseLimits::default())
+    let (mut reader, is_head, clock) = send_request(url, method, headers, body, timeout)?;
+    read_response(&mut reader, is_head, &ResponseLimits::default(), &clock)
 }
 
 fn download_url_to_file(
@@ -843,18 +922,26 @@ fn download_url_to_file(
     timeout: Option<Duration>,
     failure_prefix: &str,
 ) -> Result<(), RuntimeError> {
-    let (mut reader, _) = send_request(url, "GET", &[], None, timeout)?;
+    let (mut reader, _, clock) = send_request(url, "GET", &[], None, timeout)?;
     let limits = ResponseLimits::default();
-    let mut head = read_response_head(&mut reader, &limits, None)?;
+    let mut head = read_response_head(&mut reader, &limits, None, &clock)?;
     if !(200..=299).contains(&head.status) {
         return Err(bsl(format!("{failure_prefix}: статус {}", head.status)));
     }
     filesystem::write_binary_file_streaming(destination, |file| {
-        read_response_body(&mut reader, false, &limits, &mut head, None, |chunk| {
-            file.write_all(chunk).map_err(|error| {
-                RuntimeError::Bsl(format!("Ошибка записи в файл '{destination}': {error}"))
-            })
-        })
+        read_response_body(
+            &mut reader,
+            false,
+            &limits,
+            &mut head,
+            None,
+            &clock,
+            |chunk| {
+                file.write_all(chunk).map_err(|error| {
+                    RuntimeError::Bsl(format!("Ошибка записи в файл '{destination}': {error}"))
+                })
+            },
+        )
     })
 }
 
@@ -1798,7 +1885,7 @@ mod tests {
         limits: &ResponseLimits,
     ) -> Result<HttpResponseData, RuntimeError> {
         let mut reader = Cursor::new(response);
-        read_response(&mut reader, false, limits)
+        read_response(&mut reader, false, limits, &ResponseClock::for_tests())
     }
 
     #[test]
