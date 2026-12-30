@@ -125,12 +125,25 @@ jobs:
           Write-Host "script bytes: $((Get-Item hello.os).Length)"
           ./bslco build hello.os -o hello
           Write-Host "build exit: $LASTEXITCODE"
-          $out = & ./hello 2>&1
+          # Runner diagnostics: Defender state and exclusions.
+          Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, BehaviorMonitorEnabled | Out-String | Write-Host
+          Get-MpPreference | Select-Object -ExpandProperty ExclusionPath | Out-String | Write-Host
+          # Capture stdout/stderr to files: bypasses pwsh pipe decoding entirely.
+          Copy-Item hello hello.exe
+          .\hello.exe > hello_stdout.txt 2> hello_stderr.txt
           Write-Host "hello exit: $LASTEXITCODE"
-          Write-Host "hello output: [$($out -join '|')]"
+          $stdoutBytes = (Get-Item hello_stdout.txt).Length
+          $stderrBytes = (Get-Item hello_stderr.txt).Length
+          Write-Host "stdout bytes: $stdoutBytes stderr bytes: $stderrBytes"
+          # pwsh's Set-Location does not change the .NET process directory:
+          # relative paths must be resolved through the pwsh provider, not
+          # [IO.File] (it would look in the workspace root).
+          $stdout = (Get-Content hello_stdout.txt -Raw -Encoding UTF8)
+          $stderr = (Get-Content hello_stderr.txt -Raw -Encoding UTF8)
+          Write-Host "stdout: [$($stdout.TrimEnd())]"
+          Write-Host "stderr: [$($stderr.TrimEnd())]"
           if ($LASTEXITCODE -ne 0) { throw "hello.exe exited with $LASTEXITCODE" }
-          $joined = $out -join ''
-          if ($joined -ne 'привет из AOT') { throw "unexpected output: $joined" }
+          if ($stdout.TrimEnd() -ne 'привет из AOT') { throw "unexpected stdout: $($stdout.TrimEnd())" }
 
   publish:
     needs: [build, smoke]
