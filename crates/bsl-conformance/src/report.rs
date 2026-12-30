@@ -141,8 +141,10 @@ pub fn run_script_file_with_args(path: &Path, args: &[String]) -> Result<ScriptR
 /// by the host thread's stack.
 fn run_script_vm_work(canonical_path: PathBuf, args: Vec<String>) -> Result<ScriptRun, RunError> {
     let program = compile_file(&canonical_path).map_err(RunError::Compile)?;
+    let gc_stress = env_gc_stress();
     let runtime = new_runtime(&VmSessionConfig {
         command_line_args: &args,
+        gc_stress,
         ..VmSessionConfig::default()
     });
     let mut vm = new_vm(program, runtime, Some(canonical_path.clone()));
@@ -232,7 +234,17 @@ fn run_test_file_inner(
         })?;
     }
     let report_path = path.to_path_buf();
+    let gc_stress = gc_stress || env_gc_stress();
     run_on_vm_thread(move || run_test_vm_work(canonical_path, module_name, report_path, gc_stress))
+}
+
+/// `BSLCO_GC_STRESS=1` forces collection on every VM safepoint, also in
+/// `bslco run` / `bslco test`, as documented in the README (audit finding:
+/// the variable was only honored by the programmatic API).
+fn env_gc_stress() -> bool {
+    std::env::var("BSLCO_GC_STRESS")
+        .map(|value| value == "1")
+        .unwrap_or(false)
 }
 
 /// Compile-and-run body of [`run_test_file_inner`]; runs on the VM thread so

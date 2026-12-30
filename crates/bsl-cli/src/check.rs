@@ -85,18 +85,27 @@ pub fn run_check(paths: &[String]) -> io::Result<bool> {
 }
 
 fn collect_files(path: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
-    if path.is_dir() {
-        for entry in fs::read_dir(path)? {
-            let entry = entry?;
-            let child = entry.path();
-            if child.is_dir() {
-                collect_files(&child, out)?;
-            } else if is_bsl_file(&child) {
-                out.push(child);
+    let mut visited = std::collections::HashSet::new();
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            // Follow symbolic links at most once per directory: a cycle of
+            // links pointing at itself must terminate (audit finding).
+            let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if !visited.insert(canonical) {
+                continue;
             }
+            for entry in fs::read_dir(&path)? {
+                let child = entry?.path();
+                if child.is_dir() {
+                    stack.push(child);
+                } else if is_bsl_file(&child) {
+                    out.push(child);
+                }
+            }
+        } else {
+            out.push(path);
         }
-    } else {
-        out.push(path.to_path_buf());
     }
     Ok(())
 }
