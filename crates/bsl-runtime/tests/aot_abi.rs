@@ -2428,3 +2428,26 @@ fn aot_const_caches_validate_reused_buffer_contents() {
 
     free_rt(rt);
 }
+
+#[test]
+fn local_slot_access_rejects_foreign_slots_pointers() {
+    // The bounds check must not be skipped when the slots pointer does not
+    // match any active frame: a foreign pointer gets STATUS_INTERNAL instead
+    // of an unchecked indexed dereference.
+    let rt = new_rt(0);
+    let mut out = Value::undefined();
+    let mut foreign = [Value::undefined(); 4];
+    let value = Value::int(1);
+    assert_eq!(
+        bsl_local_get(rt, foreign.as_mut_ptr(), 0, &mut out),
+        STATUS_INTERNAL
+    );
+    assert_eq!(
+        bsl_local_set(rt, foreign.as_mut_ptr(), 0, &value),
+        STATUS_INTERNAL
+    );
+    assert_eq!(
+        bsl_ref_make_local(rt, foreign.as_mut_ptr(), 0, &mut out),
+        STATUS_INTERNAL
+    );
+}

@@ -964,12 +964,16 @@ pub extern "C-unwind" fn bsl_local_get(
         if slots_base.is_null() || out.is_null() {
             return aot.fail_internal("Нулевой указатель в bsl_local_get");
         }
-        if let Some(frame) = find_frame(aot, slots_base) {
-            if slot_index >= frame.slot_count {
-                return aot.fail_runtime(RuntimeError::InvalidOperand(format!(
-                    "Локальный слот {slot_index} не найден"
-                )));
-            }
+        // The bounds check must not be skipped when the slots pointer does
+        // not match any active frame: a foreign pointer must be rejected,
+        // never dereferenced with an unchecked index.
+        let Some(frame) = find_frame(aot, slots_base) else {
+            return aot.fail_internal("Слоты не принадлежат активному кадру");
+        };
+        if slot_index >= frame.slot_count {
+            return aot.fail_runtime(RuntimeError::InvalidOperand(format!(
+                "Локальный слот {slot_index} не найден"
+            )));
         }
         let slot = unsafe { *slots_base.add(slot_index as usize) };
         let value = if slot.tag() == ValueTag::Ref {
@@ -1000,12 +1004,13 @@ pub extern "C-unwind" fn bsl_local_set(
         if slots_base.is_null() {
             return aot.fail_internal("Нулевой указатель слотов в bsl_local_set");
         }
-        if let Some(frame) = find_frame(aot, slots_base) {
-            if slot_index >= frame.slot_count {
-                return aot.fail_runtime(RuntimeError::InvalidOperand(format!(
-                    "Локальный слот {slot_index} не найден"
-                )));
-            }
+        let Some(frame) = find_frame(aot, slots_base) else {
+            return aot.fail_internal("Слоты не принадлежат активному кадру");
+        };
+        if slot_index >= frame.slot_count {
+            return aot.fail_runtime(RuntimeError::InvalidOperand(format!(
+                "Локальный слот {slot_index} не найден"
+            )));
         }
         let slot = unsafe { &mut *slots_base.add(slot_index as usize) };
         let existing = *slot;
@@ -1095,12 +1100,13 @@ pub extern "C-unwind" fn bsl_ref_make_local(
         if slots_base.is_null() || out.is_null() {
             return aot.fail_internal("Нулевой указатель в bsl_ref_make_local");
         }
-        if let Some(frame) = find_frame(aot, slots_base) {
-            if slot_index >= frame.slot_count {
-                return aot.fail_runtime(RuntimeError::InvalidOperand(format!(
-                    "Локальный слот {slot_index} не найден"
-                )));
-            }
+        let Some(frame) = find_frame(aot, slots_base) else {
+            return aot.fail_internal("Слоты не принадлежат активному кадру");
+        };
+        if slot_index >= frame.slot_count {
+            return aot.fail_runtime(RuntimeError::InvalidOperand(format!(
+                "Локальный слот {slot_index} не найден"
+            )));
         }
         let slot = unsafe { &mut *slots_base.add(slot_index as usize) };
         let existing = *slot;
