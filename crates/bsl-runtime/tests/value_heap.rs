@@ -547,9 +547,7 @@ fn gc_collects_during_growth_not_only_after_it() {
     let mut heap = Heap::new();
     let mut root: Option<Value> = None;
     for _ in 0..60_000 {
-        let id = heap.alloc(HeapObject::String(encode_utf16(
-            "аааааааааааааааа",
-        )));
+        let id = heap.alloc(HeapObject::String(encode_utf16("аааааааааааааааа")));
         root = Some(Value::string(id));
         if heap.should_collect() {
             heap.collect(&[root.unwrap()]);

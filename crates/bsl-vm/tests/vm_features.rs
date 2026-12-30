@@ -810,5 +810,8 @@ fn shared_literal_decoders_match_vm_constant_rules() {
         other => panic!("expected Decimal, got {other:?}"),
     }
     assert!(parse_number_literal("1e100000").is_err());
-    assert!(parse_number_literal("17.").is_err());
+    match parse_number_literal("17.").unwrap() {
+        NumberLiteral::Int(17) => {}
+        other => panic!("expected Int(17), got {other:?}"),
+    }
 }

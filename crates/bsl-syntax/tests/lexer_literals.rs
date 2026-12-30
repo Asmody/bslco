@@ -223,3 +223,13 @@ fn label_and_annotation_punctuation_tokens() {
         ]
     );
 }
+
+#[test]
+fn trailing_decimal_point_is_part_of_the_number() {
+    // BSL accepts `17.` (see parse_number_literal); the lexer must not emit
+    // the dot as a separate token.
+    let items = tokens("17.");
+    assert_eq!(items.len(), 2, "items: {items:?}");
+    assert_eq!(items[0].1, "17.", "items: {items:?}");
+    assert_eq!(items[1].0, TokenKind::Eof);
+}

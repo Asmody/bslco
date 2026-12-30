@@ -92,11 +92,16 @@ fn int_arithmetic_division_mod_and_overflow() {
             .unwrap_err(),
         RuntimeError::DivisionByZero
     );
-    let seven_and_half = dec(&mut rt, "7.5");
-    assert!(matches!(
-        rt.binary(BinOp::Mod, seven_and_half, Value::int(2)),
-        Err(RuntimeError::Unsupported(_))
-    ));
+    // Decimal remainder keeps the sign of the dividend (C# semantics,
+    // OneScript oracle: `5.5 % 2 = 1.5`, `-5.5 % 2 = -1.5`).
+    let five_and_half = dec(&mut rt, "5.5");
+    let remainder = rt.binary(BinOp::Mod, five_and_half, Value::int(2)).unwrap();
+    assert_eq!(text(&rt, remainder), "1.5");
+    let minus_five_and_half = dec(&mut rt, "-5.5");
+    let signed_remainder = rt
+        .binary(BinOp::Mod, minus_five_and_half, Value::int(2))
+        .unwrap();
+    assert_eq!(text(&rt, signed_remainder), "-1.5");
 
     // Decimal arithmetic with mixed operands.
     let one_half = dec(&mut rt, "1.5");

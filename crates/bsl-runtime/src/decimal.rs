@@ -309,6 +309,19 @@ impl Decimal {
         Decimal::from_parts(quotient, target)
     }
 
+    /// Remainder with C# decimal semantics: `self - other * trunc(self/other)`,
+    /// so the result keeps the sign of the dividend (`5.5 % 2 = 1.5`,
+    /// `-5.5 % 2 = -1.5`). Truncation happens on the 12-digit division
+    /// quotient, matching how integer division rounds toward zero.
+    pub fn rem(&self, other: &Decimal) -> Result<Decimal, RuntimeError> {
+        let quotient = self.div(other)?;
+        let factor = pow10(quotient.scale as u32).ok_or_else(overflow)?;
+        let truncated = quotient.mantissa / factor;
+        let whole = Decimal::from_parts(truncated, 0)?;
+        let product = other.mul(&whole)?;
+        self.sub(&product)
+    }
+
     pub fn neg(&self) -> Result<Decimal, RuntimeError> {
         let mantissa = self.mantissa.checked_neg().ok_or_else(overflow)?;
         Decimal::from_parts(mantissa, self.scale)

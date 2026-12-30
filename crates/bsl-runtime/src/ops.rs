@@ -502,14 +502,10 @@ pub enum NumberLiteral {
 /// plain integers (no `.`, `e`, or `E`) that fit in `i64` become `Int`, all
 /// other accepted forms are parsed as `Decimal`.
 pub fn parse_number_literal(raw: &str) -> Result<NumberLiteral, RuntimeError> {
-    let text = raw.trim();
-    let plain_integer = !text.contains('.') && !text.contains('e') && !text.contains('E');
-    if plain_integer {
-        if let Ok(value) = text.parse::<i64>() {
-            return Ok(NumberLiteral::Int(value));
-        }
+    match parse_number_text(raw.trim())? {
+        ParsedNumber::Int(value) => Ok(NumberLiteral::Int(value)),
+        ParsedNumber::Decimal(decimal) => Ok(NumberLiteral::Decimal(decimal)),
     }
-    Decimal::parse(text).map(NumberLiteral::Decimal)
 }
 
 pub(crate) fn parse_number_text(text: &str) -> Result<ParsedNumber, RuntimeError> {
@@ -1261,8 +1257,12 @@ impl Runtime {
             let remainder = l.checked_rem(r).unwrap_or(0);
             return Ok(Value::int(remainder));
         }
-        Err(RuntimeError::Unsupported(
-            "Операция Остаток не поддерживается для десятичных чисел".to_string(),
-        ))
+        // Decimal remainder with C# semantics (the result keeps the sign of
+        // the dividend): OneScript computes `5.5 % 2 = 1.5`, `i64::MIN % -1`
+        // must not overflow the integer fast path above.
+        let l = decimal_from_value(&self.heap, left)?;
+        let r = decimal_from_value(&self.heap, right)?;
+        let remainder = l.rem(&r)?;
+        Ok(self.alloc_decimal(remainder))
     }
 }

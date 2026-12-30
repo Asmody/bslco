@@ -820,18 +820,19 @@ fn object_payload_bytes(object: &HeapObject) -> u64 {
     const BASE: u64 = 64;
     match object {
         HeapObject::String(data) => BASE + 2 * data.len() as u64,
-        HeapObject::Array(items) | HeapObject::FixedArray(items) => {
-            BASE + 16 * items.len() as u64
-        }
-        HeapObject::Structure(fields) | HeapObject::FixedStructure(fields) => BASE
-            + fields
+        HeapObject::Array(items) | HeapObject::FixedArray(items) => BASE + 16 * items.len() as u64,
+        HeapObject::Structure(fields) | HeapObject::FixedStructure(fields) => {
+            BASE + fields
                 .iter()
                 .map(|(key, _)| 24 + key.len() as u64 + 16)
-                .sum::<u64>(),
+                .sum::<u64>()
+        }
         HeapObject::FixedMap(entries) => BASE + 32 * entries.len() as u64,
         HeapObject::Script { source } => BASE + source.len() as u64,
         HeapObject::Type { name }
-        | HeapObject::Host { type_name: name, .. }
+        | HeapObject::Host {
+            type_name: name, ..
+        }
         | HeapObject::BoundMethod { name, .. } => BASE + name.len() as u64,
         _ => BASE,
     }

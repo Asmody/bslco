@@ -366,9 +366,10 @@ impl<'a> Lexer<'a> {
         while matches!(bytes.get(self.pos), Some(b'0'..=b'9')) {
             self.pos += 1;
         }
-        if bytes.get(self.pos) == Some(&b'.')
-            && matches!(bytes.get(self.pos + 1), Some(b'0'..=b'9'))
-        {
+        // A decimal point after digits always belongs to the number: BSL
+        // accepts a trailing decimal point (`17.`, see parse_number_literal),
+        // so the dot is consumed even when no fractional digits follow.
+        if bytes.get(self.pos) == Some(&b'.') {
             self.pos += 1;
             while matches!(bytes.get(self.pos), Some(b'0'..=b'9')) {
                 self.pos += 1;

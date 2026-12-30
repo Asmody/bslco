@@ -1063,7 +1063,11 @@ fn shared_date_and_number_literal_parity_rules() {
     }
     assert!(parse_number_literal("1e100000").is_err());
     assert!(parse_number_literal("").is_err());
-    assert!(parse_number_literal("17.").is_err());
+    // BSL accepts a trailing decimal point (OneScript oracle: `17.` prints 17).
+    match parse_number_literal("17.").unwrap() {
+        NumberLiteral::Int(17) => {}
+        other => panic!("expected Int(17), got {other:?}"),
+    }
 }
 
 #[test]
@@ -1131,10 +1135,8 @@ fn aot_constants_match_vm_shared_rules() {
     );
     assert!(describe(rt).contains("Недопустимый операнд"));
     bsl_end_try(rt);
-    assert_eq!(
-        bsl_const_number(rt, "17.".as_ptr(), 3, &mut out),
-        STATUS_BSL
-    );
+    assert_eq!(bsl_const_number(rt, "17.".as_ptr(), 3, &mut out), STATUS_OK);
+    assert_eq!(out, Value::int(17));
     bsl_end_try(rt);
     assert_eq!(
         bsl_const_number(rt, std::ptr::null(), 0, &mut out),
