@@ -63,6 +63,7 @@ pub struct Runtime {
     /// roots returned by [`Runtime::type_cache_roots`].
     type_cache: HashMap<String, ObjId>,
     output: String,
+    streaming_output: bool,
     command_line_args: Vec<String>,
     pub(crate) exit_code: Option<i32>,
     pub(crate) test_mode: bool,
@@ -90,7 +91,20 @@ impl Runtime {
             command_line_args: Vec::new(),
             exit_code: None,
             test_mode: false,
+            streaming_output: false,
         }
+    }
+
+    /// Enables streaming `Сообщить`/`Консоль` output to stdout as it is
+    /// produced. The buffer keeps a copy, so captured-output consumers are
+    /// unaffected; callers that print the buffer themselves must skip it when
+    /// streaming is on (see `ScriptRun::streamed`).
+    pub fn set_streaming_output(&mut self, enabled: bool) {
+        self.streaming_output = enabled;
+    }
+
+    pub fn streaming_output(&self) -> bool {
+        self.streaming_output
     }
 
     /// Sets the command-line arguments exposed as `АргументыКоманднойСтроки`.
@@ -130,9 +144,17 @@ impl Runtime {
         &self.output
     }
 
-    /// Appends text to the captured standard output buffer.
+    /// Appends text to the captured standard output buffer. When streaming
+    /// is enabled the text is also flushed to stdout immediately, so
+    /// interactive runs and timed-out runs keep their progress visible.
     pub fn write_output(&mut self, text: &str) {
         self.output.push_str(text);
+        if self.streaming_output {
+            use std::io::Write;
+            let mut stdout = std::io::stdout();
+            let _ = stdout.write_all(text.as_bytes());
+            let _ = stdout.flush();
+        }
     }
 
     /// Takes the captured `Сообщить` output, leaving the buffer empty.

@@ -163,13 +163,17 @@ fn run_script_with_args(script: PathBuf, script_args: Vec<String>) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let mut stdout = io::stdout();
-    if stdout
-        .write_all(run.output.as_bytes())
-        .and_then(|_| stdout.flush())
-        .is_err()
-    {
-        return ExitCode::from(2);
+    // When the session streamed output to stdout as it was produced, the
+    // captured buffer would only duplicate it.
+    if !run.streamed {
+        let mut stdout = io::stdout();
+        if stdout
+            .write_all(run.output.as_bytes())
+            .and_then(|_| stdout.flush())
+            .is_err()
+        {
+            return ExitCode::from(2);
+        }
     }
     match run.outcome {
         bsl_conformance::ScriptOutcome::Success => ExitCode::SUCCESS,

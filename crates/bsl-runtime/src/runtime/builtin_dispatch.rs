@@ -105,8 +105,8 @@ impl Runtime {
                     });
                 }
                 let rendered = ops::value_to_string(&self.heap, args[0])?;
-                self.output.push_str(&rendered);
-                self.output.push('\n');
+                self.write_output(&rendered);
+                self.write_output("\n");
                 Ok(Value::undefined())
             }
             "загрузитьсценарийизстроки" => {

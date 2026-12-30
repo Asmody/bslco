@@ -98,6 +98,9 @@ pub enum ScriptOutcome {
 pub struct ScriptRun {
     pub output: String,
     pub outcome: ScriptOutcome,
+    /// True when the run streamed `Сообщить` output to stdout as it was
+    /// produced; the caller must not print `output` again in that case.
+    pub streamed: bool,
 }
 
 /// Executes the module body of a script file without a test host and captures
@@ -142,11 +145,16 @@ pub fn run_script_file_with_args(path: &Path, args: &[String]) -> Result<ScriptR
 fn run_script_vm_work(canonical_path: PathBuf, args: Vec<String>) -> Result<ScriptRun, RunError> {
     let program = compile_file(&canonical_path).map_err(RunError::Compile)?;
     let gc_stress = env_gc_stress();
-    let runtime = new_runtime(&VmSessionConfig {
+    let mut runtime = new_runtime(&VmSessionConfig {
         command_line_args: &args,
         gc_stress,
         ..VmSessionConfig::default()
     });
+    // Streaming output: Сообщить reaches stdout as produced, so interactive
+    // scripts show progress and output survives a timeout or crash (audit
+    // item 2.6). The buffer still keeps a copy; the CLI skips it when
+    // `streamed` is set. Test runs stay buffered for their reports.
+    runtime.set_streaming_output(true);
     let mut vm = new_vm(program, runtime, Some(canonical_path.clone()));
 
     let result = vm.run_module_body();
@@ -161,7 +169,11 @@ fn run_script_vm_work(canonical_path: PathBuf, args: Vec<String>) -> Result<Scri
             Err(error) => ScriptOutcome::Internal(error.to_string()),
         },
     };
-    Ok(ScriptRun { output, outcome })
+    Ok(ScriptRun {
+        output,
+        outcome,
+        streamed: true,
+    })
 }
 
 pub fn run_test_file(path: &Path) -> Result<TestReport, RunError> {
