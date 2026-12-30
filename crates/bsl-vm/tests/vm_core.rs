@@ -404,3 +404,27 @@ fn call_export_arguments_are_rooted_across_module_initialization() {
         "expected GC stress collections"
     );
 }
+
+#[test]
+fn failed_module_init_is_reported_again_not_as_a_cycle() {
+    // Audit item 3.8: a failed module init must not leave the module in
+    // `Initializing`; later accesses re-run init and report the real error,
+    // not "Циклическая инициализация".
+    let source = "Функция Ф() Экспорт\n\
+                      Возврат 1;\n\
+                  КонецФункции\n\
+                  ВызватьИсключение \"сбой инициализации\";";
+    let files = [("main.os", source)];
+    let mut vm = build_vm(&files);
+    let first = vm.call_export("main", "Ф", vec![]).unwrap_err();
+    let second = vm.call_export("main", "Ф", vec![]).unwrap_err();
+    let message = match &first {
+        bsl_vm::VmError::BslException { message, .. } => message.clone(),
+        other => panic!("expected BSL exception, got {other:?}"),
+    };
+    assert!(message.contains("сбой инициализации"), "{message}");
+    assert!(
+        format!("{second:?}").contains("сбой инициализации"),
+        "second access must report the real init failure, got {second:?}"
+    );
+}

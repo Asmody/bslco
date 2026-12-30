@@ -143,22 +143,46 @@ struct TempDir {
 
 impl TempDir {
     fn new() -> Result<Self, LlvmBuildError> {
-        let id = TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let path = std::env::temp_dir().join(format!(
-            "bslco_build_{}_{}_{}",
-            std::process::id(),
-            id,
-            nanos
-        ));
-        fs::create_dir_all(&path).map_err(|source| LlvmBuildError::Io {
-            path: path.clone(),
-            source,
-        })?;
-        Ok(Self { path })
+        // Exclusive creation (never reuse a pre-existing directory) and
+        // owner-only permissions: the directory holds `.ll` sources with the
+        // script's string literals, which must not be readable by other
+        // users on a shared machine (audit item 3.8).
+        for _ in 0..3 {
+            let id = TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
+            let path = std::env::temp_dir().join(format!(
+                "bslco_build_{}_{}_{}",
+                std::process::id(),
+                id,
+                nanos
+            ));
+            // 0700 applies to Unix; on Windows ACLs differ and a fresh
+            // user-profile temp directory is already private.
+            #[cfg(unix)]
+            let created = {
+                let mut builder = fs::DirBuilder::new();
+                builder.mode(0o700);
+                builder.create(&path)
+            };
+            #[cfg(not(unix))]
+            let created = fs::DirBuilder::new().create(&path);
+            match created {
+                Ok(()) => return Ok(Self { path }),
+                Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(source) => {
+                    return Err(LlvmBuildError::Io {
+                        path: path.clone(),
+                        source,
+                    })
+                }
+            }
+        }
+        Err(LlvmBuildError::Toolchain(
+            "не удалось создать уникальный временный каталог сборки".to_string(),
+        ))
     }
 
     fn path(&self) -> &Path {
@@ -344,47 +368,60 @@ fn build_program_artifacts(
     };
     let opt_flag = if options.optimize { "-O2" } else { "-O0" };
     let temp_dir = temp.path();
-    let results: Vec<Result<PathBuf, LlvmBuildError>> = std::thread::scope(|scope| {
-        let clang = toolchain.clang.as_path();
-        let handles: Vec<_> = ll_paths
-            .iter()
-            .enumerate()
-            .map(|(index, ll_path)| {
-                let object_path = temp_dir.join(format!("unit_{index}.{object_extension}"));
-                let args = vec![
-                    OsString::from("-c"),
-                    OsString::from("-Wno-override-module"),
-                    OsString::from(opt_flag),
-                    ll_path.as_os_str().to_os_string(),
-                    OsString::from("-o"),
-                    object_path.as_os_str().to_os_string(),
-                ];
-                scope.spawn(move || -> Result<PathBuf, LlvmBuildError> {
-                    run_tool(clang, &args, None)?;
-                    if !object_path.is_file() {
-                        return Err(LlvmBuildError::Toolchain(format!(
-                            "clang reported success but did not produce object '{}'",
-                            object_path.display()
-                        )));
-                    }
-                    Ok(object_path)
+    // Bound parallel clang processes by the machine's cores: a program with
+    // hundreds of modules must not spawn hundreds of compilers at once
+    // (audit item 3.8).
+    let max_parallel = std::thread::available_parallelism()
+        .map(|parallelism| parallelism.get())
+        .unwrap_or(4)
+        .max(1);
+    let mut objects = Vec::with_capacity(ll_paths.len());
+    for group in ll_paths
+        .iter()
+        .enumerate()
+        .collect::<Vec<_>>()
+        .chunks(max_parallel)
+    {
+        let results: Vec<Result<PathBuf, LlvmBuildError>> = std::thread::scope(|scope| {
+            let clang = toolchain.clang.as_path();
+            let handles: Vec<_> = group
+                .iter()
+                .map(|(index, ll_path)| {
+                    let object_path = temp_dir.join(format!("unit_{index}.{object_extension}"));
+                    let args = vec![
+                        OsString::from("-c"),
+                        OsString::from("-Wno-override-module"),
+                        OsString::from(opt_flag),
+                        ll_path.as_os_str().to_os_string(),
+                        OsString::from("-o"),
+                        object_path.as_os_str().to_os_string(),
+                    ];
+                    scope.spawn(move || -> Result<PathBuf, LlvmBuildError> {
+                        run_tool(clang, &args, None)?;
+                        if !object_path.is_file() {
+                            return Err(LlvmBuildError::Toolchain(format!(
+                                "clang reported success but did not produce object '{}'",
+                                object_path.display()
+                            )));
+                        }
+                        Ok(object_path)
+                    })
                 })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| {
-                handle.join().unwrap_or_else(|_| {
-                    Err(LlvmBuildError::Toolchain(
-                        "clang compilation thread panicked".to_string(),
-                    ))
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle.join().unwrap_or_else(|_| {
+                        Err(LlvmBuildError::Toolchain(
+                            "clang compilation thread panicked".to_string(),
+                        ))
+                    })
                 })
-            })
-            .collect()
-    });
-    let mut objects = Vec::with_capacity(results.len());
-    for result in results {
-        objects.push(result?);
+                .collect()
+        });
+        for result in results {
+            objects.push(result?);
+        }
     }
 
     link_executable(

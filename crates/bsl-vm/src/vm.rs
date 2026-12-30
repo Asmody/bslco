@@ -434,7 +434,14 @@ impl Vm {
                 self.module_states[module as usize] = ModuleState::Initialized;
                 Ok(())
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                // A failed init must not leave the module in `Initializing`:
+                // later accesses would report a misleading "cycle" instead of
+                // the real init failure (audit item 3.8). Reset so the next
+                // access re-runs init and surfaces the actual error again.
+                self.module_states[module as usize] = ModuleState::Uninitialized;
+                Err(error)
+            }
         }
     }
 
