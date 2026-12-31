@@ -847,3 +847,45 @@ fn symbols_structure_exposes_aliases_and_report_is_noop() {
     ));
     assert_eq!(rt.output(), "");
 }
+
+#[test]
+fn mid_accepts_omitted_length_and_title_case_compare_match_onescript() {
+    let mut rt = Runtime::new();
+    let source = s(&mut rt, "Привет");
+
+    assert_eq!(
+        string_call(&mut rt, "Сред", &[source, Value::int(3)]),
+        "ивет"
+    );
+    assert_eq!(
+        string_call(&mut rt, "Mid", &[source, Value::int(3), Value::omitted()]),
+        "ивет"
+    );
+    assert_eq!(
+        string_call(&mut rt, "Сред", &[source, Value::int(3), Value::int(2)]),
+        "ив"
+    );
+
+    let mixed = s(&mut rt, "шЛА Маша по шоссе(и) Сосала \"\"Сушку\"\"");
+    assert_eq!(
+        string_call(&mut rt, "ТРег", &[mixed]),
+        "Шла Маша По Шоссе(И) Сосала \"\"Сушку\"\""
+    );
+
+    let first = s(&mut rt, "Привет");
+    let second = s(&mut rt, "прИвет");
+    let apple = s(&mut rt, "Яблоко");
+    assert_eq!(int_call(&mut rt, "СтрСравнить", &[first, second]), 0);
+    assert_eq!(int_call(&mut rt, "СтрСравнить", &[first, apple]), -1);
+    assert_eq!(int_call(&mut rt, "StrCompare", &[apple, first]), 1);
+
+    let obj = Value::int(1);
+    assert_eq!(
+        call(&mut rt, "ОсвободитьОбъект", &[obj]).unwrap().tag(),
+        ValueTag::Undefined
+    );
+    assert_eq!(
+        call(&mut rt, "ВыполнитьСборкуМусора", &[]).unwrap().tag(),
+        ValueTag::Undefined
+    );
+}

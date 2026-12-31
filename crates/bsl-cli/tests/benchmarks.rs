@@ -55,7 +55,7 @@ fn benchmark_scripts_compile_and_contain_bench_marker() {
             "benchmark {} must contain a BENCH marker",
             path.display()
         );
-        if let Err(error) = bsl_conformance::compile_file(path) {
+        if let Err(error) = bsl_host::compile_file(path) {
             panic!("benchmark {} failed to compile: {error}", path.display());
         }
     }

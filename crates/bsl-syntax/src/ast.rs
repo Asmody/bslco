@@ -26,6 +26,9 @@ pub struct ModuleDirective {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Import {
     pub path: String,
+    /// `true` for `#Использовать "..."`: OneScript resolves quoted imports
+    /// relative to the importer's directory instead of searching libraries.
+    pub quoted: bool,
     pub span: Span,
 }
 

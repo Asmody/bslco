@@ -2,7 +2,7 @@ use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use bsl_conformance::{compile_file, CompileError};
+use bsl_host::{compile_file, CompileError};
 use bsl_syntax::{parse_module, Severity, SourceId, SourceText};
 
 pub fn run_check(paths: &[String]) -> io::Result<bool> {

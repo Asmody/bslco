@@ -176,6 +176,15 @@ fn check_value(value: ValueId, function: &AirFunction, errors: &mut Vec<AirValid
     }
 }
 
+fn check_eval_name(name: &str, function: &AirFunction, errors: &mut Vec<AirValidationError>) {
+    if name.is_empty() {
+        errors.push(AirValidationError::new(
+            "air.empty_eval_name",
+            format!("Empty eval name in {}", function.name),
+        ));
+    }
+}
+
 fn check_slot(
     slot: &SlotRef,
     module: &AirModule,
@@ -289,8 +298,10 @@ fn validate_instr(
             if let Some(dest) = dest {
                 check_dest(*dest);
             }
-            if let AirCallTarget::Dynamic(callee) = target {
-                check_value(*callee, function, errors);
+            match target {
+                AirCallTarget::Dynamic(callee) => check_value(*callee, function, errors),
+                AirCallTarget::EvalName { name } => check_eval_name(name, function, errors),
+                _ => {}
             }
             for arg in args {
                 check_value(*arg, function, errors);
@@ -310,6 +321,19 @@ fn validate_instr(
             }
         }
         AirInstr::Execute { code } => check_value(*code, function, errors),
+        AirInstr::EvalNameGet { dest, name } => {
+            check_dest(*dest);
+            check_eval_name(name, function, errors);
+        }
+        AirInstr::EvalNameSet { name, value } => {
+            check_eval_name(name, function, errors);
+            check_value(*value, function, errors);
+        }
+        AirInstr::EvalNameRef { dest, name } => {
+            check_dest(*dest);
+            check_eval_name(name, function, errors);
+        }
+        AirInstr::EvalNameDeclare { name } => check_eval_name(name, function, errors),
         AirInstr::AddHandler { event, handler } | AirInstr::RemoveHandler { event, handler } => {
             check_value(*event, function, errors);
             check_value(*handler, function, errors);

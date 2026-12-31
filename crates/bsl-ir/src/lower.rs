@@ -5,7 +5,7 @@ use bsl_semantics::{
     HirArgMode, HirArrayItem, HirCallTarget, HirExpr, HirModule, HirNewType, HirStmt,
     HirStructField, LinkedProgram, ModuleId, SymbolId, TypeId,
 };
-use bsl_syntax::{Annotation, BinaryOp, Diagnostic, DiagnosticBag, Span, UnaryOp};
+use bsl_syntax::{Annotation, BinaryOp, Diagnostic, DiagnosticBag, MethodKind, Span, UnaryOp};
 
 use crate::air::*;
 
@@ -78,6 +78,66 @@ pub fn lower_program(program: &LinkedProgram) -> ProgramLowerResult {
     }
 }
 
+/// Lowers a dynamic snippet expression into a single-function `$eval` AIR
+/// module. Identifiers become `EvalName*` operations resolved at runtime.
+pub fn lower_snippet_expression(expr: &HirExpr, module_name: &str) -> LowerResult {
+    let span = expr.span();
+    let hir = HirModule {
+        imports: Vec::new(),
+        module_objects: HashMap::new(),
+        vars: Vec::new(),
+        methods: Vec::new(),
+        body: Vec::new(),
+        symbols: Default::default(),
+        span,
+    };
+    let mut diagnostics = DiagnosticBag::default();
+    let lowerer =
+        FunctionLowerer::new_snippet(&hir, "$eval", None, 0, Vec::new(), &[], &mut diagnostics);
+    let function = lowerer.lower_snippet_expression_root(expr, span);
+    let module = AirModule {
+        name: module_name.to_string(),
+        module_id: None,
+        span,
+        globals: Vec::new(),
+        functions: vec![function],
+    };
+    LowerResult {
+        module,
+        diagnostics: diagnostics.into_vec(),
+    }
+}
+
+/// Lowers dynamic snippet statements into a single-function `$eval` AIR
+/// module returning `Undefined`.
+pub fn lower_snippet_statements(stmts: &[HirStmt], module_name: &str) -> LowerResult {
+    let span = stmts.first().map(HirStmt::span).unwrap_or_default();
+    let hir = HirModule {
+        imports: Vec::new(),
+        module_objects: HashMap::new(),
+        vars: Vec::new(),
+        methods: Vec::new(),
+        body: Vec::new(),
+        symbols: Default::default(),
+        span,
+    };
+    let mut diagnostics = DiagnosticBag::default();
+    let lowerer =
+        FunctionLowerer::new_snippet(&hir, "$eval", None, 0, Vec::new(), &[], &mut diagnostics);
+    let function = lowerer.lower_snippet_statements_root(stmts, span);
+    let module = AirModule {
+        name: module_name.to_string(),
+        module_id: None,
+        span,
+        globals: Vec::new(),
+        functions: vec![function],
+    };
+    LowerResult {
+        module,
+        diagnostics: diagnostics.into_vec(),
+    }
+}
+
 fn lower_module_into(
     hir: &HirModule,
     module_name: &str,
@@ -141,7 +201,7 @@ fn lower_module_into(
             });
         }
         let func_id = functions.len() as FuncId;
-        let lowerer = FunctionLowerer::new(
+        let mut lowerer = FunctionLowerer::new(
             hir,
             &method.name,
             Some(method.symbol),
@@ -150,6 +210,7 @@ fn lower_module_into(
             &global_map,
             diagnostics,
         );
+        lowerer.is_function = matches!(method.kind, MethodKind::Function);
         functions.push(lowerer.lower(&params, &method.body, method.span));
     }
     for job in pending_thunks {
@@ -215,6 +276,7 @@ fn lower_default_thunk(
         name,
         symbol: None,
         annotations: Vec::new(),
+        is_function: false,
         params: Vec::new(),
         slots: Vec::new(),
         value_count: next_value,
@@ -304,6 +366,48 @@ fn quote_string_literal(value: &str) -> String {
     format!("\"{}\"", with_continuations)
 }
 
+fn literal_int_value(expr: &HirExpr) -> Option<i64> {
+    match expr {
+        HirExpr::Number { raw, .. } => raw.trim().parse::<i64>().ok(),
+        HirExpr::Unary {
+            op: UnaryOp::Plus,
+            operand,
+            ..
+        } => literal_int_value(operand),
+        HirExpr::Unary {
+            op: UnaryOp::Minus,
+            operand,
+            ..
+        } => literal_int_value(operand)?.checked_neg(),
+        _ => None,
+    }
+}
+
+/// Labels inside a loop body can be targeted by `Goto` from outside the loop,
+/// so a constant-empty loop with labels must keep the regular dynamic header.
+fn statements_contain_label(stmts: &[HirStmt]) -> bool {
+    stmts.iter().any(|stmt| match stmt {
+        HirStmt::Label { .. } => true,
+        HirStmt::If {
+            branches,
+            else_branch,
+            ..
+        } => {
+            branches
+                .iter()
+                .any(|(_, body)| statements_contain_label(body))
+                || else_branch.as_deref().is_some_and(statements_contain_label)
+        }
+        HirStmt::While { body, .. } | HirStmt::For { body, .. } | HirStmt::ForEach { body, .. } => {
+            statements_contain_label(body)
+        }
+        HirStmt::Try {
+            body, except_body, ..
+        } => statements_contain_label(body) || statements_contain_label(except_body),
+        _ => false,
+    })
+}
+
 fn lower_label_key(name: &str) -> Cow<'_, str> {
     if name.chars().all(|character| !character.is_uppercase()) {
         Cow::Borrowed(name)
@@ -320,6 +424,7 @@ struct FunctionLowerer<'a> {
     name: String,
     symbol: Option<SymbolId>,
     annotations: Vec<Annotation>,
+    is_function: bool,
     span: Span,
     current_span: Span,
     slots: Vec<AirSlot>,
@@ -336,6 +441,12 @@ struct FunctionLowerer<'a> {
     catch_depth: usize,
     expr_depth: usize,
     stmt_depth: usize,
+    snippet_mode: bool,
+}
+
+enum ForCounter {
+    Slot(SlotRef),
+    EvalName(String),
 }
 
 impl<'a> FunctionLowerer<'a> {
@@ -356,6 +467,7 @@ impl<'a> FunctionLowerer<'a> {
             name: name.to_string(),
             symbol,
             annotations,
+            is_function: false,
             span: hir.span,
             current_span: hir.span,
             slots: Vec::new(),
@@ -372,7 +484,22 @@ impl<'a> FunctionLowerer<'a> {
             catch_depth: 0,
             expr_depth: 0,
             stmt_depth: 0,
+            snippet_mode: false,
         }
+    }
+
+    fn new_snippet(
+        hir: &'a HirModule,
+        name: &str,
+        symbol: Option<SymbolId>,
+        id: FuncId,
+        annotations: Vec<Annotation>,
+        globals: &'a [Option<GlobalId>],
+        diagnostics: &'a mut DiagnosticBag,
+    ) -> Self {
+        let mut lowerer = Self::new(hir, name, symbol, id, annotations, globals, diagnostics);
+        lowerer.snippet_mode = true;
+        lowerer
     }
 
     fn lower(mut self, params: &[LowerParam], body: &[HirStmt], span: Span) -> AirFunction {
@@ -393,23 +520,92 @@ impl<'a> FunctionLowerer<'a> {
                 default_thunk: param.default_thunk,
             });
         }
-        self.predeclare_labels(body);
+        if !self.snippet_mode {
+            self.predeclare_labels(body);
+        }
         self.lower_statements(body);
         debug_assert_eq!(self.catch_depth, 0);
         if self.current.is_some() {
             self.set_terminator(AirTerminator::Return { value: None });
         }
+        self.finish()
+    }
+
+    fn lower_snippet_expression_root(mut self, expr: &HirExpr, span: Span) -> AirFunction {
+        self.span = span;
+        self.current_span = span;
+        self.open_entry();
+        let value = self.lower_expr(expr);
+        debug_assert_eq!(self.catch_depth, 0);
+        if self.current.is_some() {
+            self.set_terminator(AirTerminator::Return { value: Some(value) });
+        }
+        self.finish()
+    }
+
+    fn lower_snippet_statements_root(mut self, stmts: &[HirStmt], span: Span) -> AirFunction {
+        self.span = span;
+        self.current_span = span;
+        self.open_entry();
+        self.lower_statements(stmts);
+        debug_assert_eq!(self.catch_depth, 0);
+        if self.current.is_some() {
+            self.set_terminator(AirTerminator::Return { value: None });
+        }
+        self.finish()
+    }
+
+    fn finish(self) -> AirFunction {
         AirFunction {
             id: self.id,
             name: self.name,
             symbol: self.symbol,
             annotations: self.annotations,
+            is_function: self.is_function,
             params: self.params,
             slots: self.slots,
             value_count: self.next_value,
             entry: 0,
             blocks: self.blocks,
             span: self.span,
+        }
+    }
+
+    fn emit_string_raise(&mut self, message: &str, span: Span, unwind: Option<BlockId>) {
+        let dest = self.alloc_value();
+        self.push_with_unwind(
+            AirInstr::Const {
+                dest,
+                value: AirConst::String(quote_string_literal(message)),
+            },
+            unwind,
+        );
+        self.set_terminator(AirTerminator::Raise {
+            value: Some(dest),
+            unwind,
+            span,
+        });
+    }
+
+    fn emit_counter_get(&mut self, counter: &ForCounter) -> ValueId {
+        let dest = self.alloc_value();
+        match counter {
+            ForCounter::Slot(slot) => self.push(AirInstr::SlotGet { dest, slot: *slot }),
+            ForCounter::EvalName(name) => self.push(AirInstr::EvalNameGet {
+                dest,
+                name: name.clone(),
+            }),
+        }
+        dest
+    }
+
+    fn emit_counter_set(&mut self, counter: &ForCounter, value: ValueId) {
+        match counter {
+            ForCounter::Slot(slot) => self.push(AirInstr::SlotSet { slot: *slot, value }),
+            ForCounter::EvalName(name) => self.push(AirInstr::EvalNameSet {
+                name: name.clone(),
+                value,
+            }),
         }
     }
 
@@ -646,6 +842,11 @@ impl<'a> FunctionLowerer<'a> {
                     self.push(AirInstr::SlotSet { slot, value: undef });
                 }
             }
+            HirStmt::EvalDeclare { names, .. } => {
+                for name in names {
+                    self.push(AirInstr::EvalNameDeclare { name: name.clone() });
+                }
+            }
             HirStmt::Assign { target, value, .. } => self.lower_assign(target, value),
             HirStmt::Expr { expr, .. } => {
                 let _ = self.lower_expr(expr);
@@ -683,17 +884,32 @@ impl<'a> FunctionLowerer<'a> {
                     span: *span,
                 });
             }
-            HirStmt::Return { value, .. } => {
-                let value = value.as_ref().map(|v| self.lower_expr(v));
-                self.close_active_iterators();
-                self.emit_end_try(self.catch_depth);
-                self.set_terminator(AirTerminator::Return { value });
+            HirStmt::Return { value, span } => {
+                if self.snippet_mode {
+                    let unwind = self.effective_unwind_target();
+                    self.emit_string_raise(
+                        "Оператор \"Возврат\" может использоваться только внутри метода",
+                        *span,
+                        unwind,
+                    );
+                } else {
+                    let value = value.as_ref().map(|v| self.lower_expr(v));
+                    self.close_active_iterators();
+                    self.emit_end_try(self.catch_depth);
+                    self.set_terminator(AirTerminator::Return { value });
+                }
             }
             HirStmt::Break { span } => {
                 if let Some(loop_target) = self.loop_stack.last().copied() {
                     let exits = self.catch_depth.saturating_sub(loop_target.catch_depth);
                     self.emit_end_try(exits);
                     self.set_terminator(AirTerminator::Jump(loop_target.break_block));
+                } else if self.snippet_mode {
+                    self.emit_string_raise(
+                        "Оператор \"Прервать\" может использоваться только внутри цикла",
+                        *span,
+                        None,
+                    );
                 } else {
                     self.diag(
                         *span,
@@ -707,6 +923,12 @@ impl<'a> FunctionLowerer<'a> {
                     let exits = self.catch_depth.saturating_sub(loop_target.catch_depth);
                     self.emit_end_try(exits);
                     self.set_terminator(AirTerminator::Jump(loop_target.continue_block));
+                } else if self.snippet_mode {
+                    self.emit_string_raise(
+                        "Оператор \"Продолжить\" может использоваться только внутри цикла",
+                        *span,
+                        None,
+                    );
                 } else {
                     self.diag(
                         *span,
@@ -716,6 +938,11 @@ impl<'a> FunctionLowerer<'a> {
                 }
             }
             HirStmt::Goto { label, span } => {
+                if self.snippet_mode {
+                    let unwind = self.effective_unwind_target();
+                    self.emit_string_raise("Операция не поддерживается: Перейти", *span, unwind);
+                    return;
+                }
                 let key = lower_label_key(label);
                 if let Some(target) = self.labels.get(key.as_ref()).copied() {
                     let current_depth = self.cleanup_stack.len();
@@ -744,7 +971,12 @@ impl<'a> FunctionLowerer<'a> {
                     );
                 }
             }
-            HirStmt::Label { name, .. } => {
+            HirStmt::Label { name, span } => {
+                if self.snippet_mode {
+                    let unwind = self.effective_unwind_target();
+                    self.emit_string_raise("Операция не поддерживается: Метка", *span, unwind);
+                    return;
+                }
                 let key = lower_label_key(name);
                 if let Some(target) = self.labels.get(key.as_ref()).copied() {
                     let stmt_span = self.current_span;
@@ -759,12 +991,38 @@ impl<'a> FunctionLowerer<'a> {
                 let value = self.lower_expr(code);
                 self.push(AirInstr::Execute { code: value });
             }
-            HirStmt::AddHandler { event, handler, .. } => {
+            HirStmt::AddHandler {
+                event,
+                handler,
+                span,
+            } => {
+                if self.snippet_mode {
+                    let unwind = self.effective_unwind_target();
+                    self.emit_string_raise(
+                        "Операция не поддерживается: ДобавитьОбработчик",
+                        *span,
+                        unwind,
+                    );
+                    return;
+                }
                 let event = self.lower_event_ref(event);
                 let handler = self.lower_expr(handler);
                 self.push(AirInstr::AddHandler { event, handler });
             }
-            HirStmt::RemoveHandler { event, handler, .. } => {
+            HirStmt::RemoveHandler {
+                event,
+                handler,
+                span,
+            } => {
+                if self.snippet_mode {
+                    let unwind = self.effective_unwind_target();
+                    self.emit_string_raise(
+                        "Операция не поддерживается: УдалитьОбработчик",
+                        *span,
+                        unwind,
+                    );
+                    return;
+                }
                 let event = self.lower_event_ref(event);
                 let handler = self.lower_expr(handler);
                 self.push(AirInstr::RemoveHandler { event, handler });
@@ -1092,6 +1350,14 @@ impl<'a> FunctionLowerer<'a> {
                 });
                 dest
             }
+            HirExpr::EvalName { name, .. } => {
+                let dest = self.alloc_value();
+                self.push(AirInstr::EvalNameGet {
+                    dest,
+                    name: name.clone(),
+                });
+                dest
+            }
             HirExpr::Index { object, index, .. } => {
                 let object = self.lower_expr(object);
                 let index = self.lower_expr(index);
@@ -1129,6 +1395,9 @@ impl<'a> FunctionLowerer<'a> {
                     },
                     HirCallTarget::Dynamic(callee) => {
                         AirCallTarget::Dynamic(self.lower_expr(callee))
+                    }
+                    HirCallTarget::EvalName { name } => {
+                        AirCallTarget::EvalName { name: name.clone() }
                     }
                 };
                 let mut args_lowered = Vec::with_capacity(args.len());
@@ -1203,6 +1472,14 @@ impl<'a> FunctionLowerer<'a> {
 
     fn lower_ref_arg(&mut self, expr: &HirExpr) -> ValueId {
         match expr {
+            HirExpr::EvalName { name, .. } => {
+                let dest = self.alloc_value();
+                self.push(AirInstr::EvalNameRef {
+                    dest,
+                    name: name.clone(),
+                });
+                dest
+            }
             HirExpr::Var { symbol, .. } => {
                 let slot = self.slot_for(*symbol);
                 let dest = self.alloc_value();
@@ -1243,6 +1520,13 @@ impl<'a> FunctionLowerer<'a> {
 
     fn lower_assign(&mut self, target: &HirExpr, value: &HirExpr) {
         match target {
+            HirExpr::EvalName { name, .. } => {
+                let value = self.lower_expr(value);
+                self.push(AirInstr::EvalNameSet {
+                    name: name.clone(),
+                    value,
+                });
+            }
             HirExpr::Var { symbol, .. } => {
                 let slot = self.slot_for(*symbol);
                 let value = self.lower_expr(value);
@@ -1279,6 +1563,12 @@ impl<'a> FunctionLowerer<'a> {
 
     fn store_lvalue(&mut self, target: &HirExpr, value: ValueId) {
         match target {
+            HirExpr::EvalName { name, .. } => {
+                self.push(AirInstr::EvalNameSet {
+                    name: name.clone(),
+                    value,
+                });
+            }
             HirExpr::Var { symbol, .. } => {
                 let slot = self.slot_for(*symbol);
                 self.push(AirInstr::SlotSet { slot, value });
@@ -1499,21 +1789,28 @@ impl<'a> FunctionLowerer<'a> {
         span: Span,
     ) {
         let stmt_span = self.current_span;
-        let HirExpr::Var { symbol, .. } = counter else {
-            self.diag(
-                span,
-                "air.unsupported_for_target",
-                "Счётчик цикла Для должен быть переменной",
-            );
-            return;
+        let counter_target = match counter {
+            HirExpr::Var { symbol, .. } => ForCounter::Slot(self.slot_for(*symbol)),
+            HirExpr::EvalName { name, .. } => ForCounter::EvalName(name.clone()),
+            _ => {
+                self.diag(
+                    span,
+                    "air.unsupported_for_target",
+                    "Счётчик цикла Для должен быть переменной",
+                );
+                return;
+            }
         };
-        let symbol = *symbol;
+        // Constant integer bounds with `from > to` guarantee zero iterations.
+        // Keep lowering the body for diagnostics and label/Goto structure, but
+        // jump straight to the loop exit from the header; unreachable removal
+        // then drops the body and increment blocks.
+        let constant_empty = matches!(
+            (literal_int_value(from), literal_int_value(to)),
+            (Some(start), Some(end)) if start > end
+        ) && !statements_contain_label(body);
         let from_value = self.lower_expr(from);
-        let counter_slot = self.slot_for(symbol);
-        self.push(AirInstr::SlotSet {
-            slot: counter_slot,
-            value: from_value,
-        });
+        self.emit_counter_set(&counter_target, from_value);
         let to_value = self.lower_expr(to);
         let to_slot = self.temp_slot("for_to");
         self.push(AirInstr::SlotSet {
@@ -1526,26 +1823,28 @@ impl<'a> FunctionLowerer<'a> {
         let exit = self.new_block();
         self.set_terminator(AirTerminator::Jump(header));
         self.switch_to(header);
-        let left = self.alloc_value();
-        let slot = self.slot_for(symbol);
-        self.push(AirInstr::SlotGet { dest: left, slot });
-        let right = self.alloc_value();
-        self.push(AirInstr::SlotGet {
-            dest: right,
-            slot: to_slot,
-        });
-        let condition = self.alloc_value();
-        self.push(AirInstr::Binary {
-            dest: condition,
-            op: BinaryOp::Le,
-            left,
-            right,
-        });
-        self.set_terminator(AirTerminator::Branch {
-            condition,
-            then_block: body_block,
-            else_block: exit,
-        });
+        if constant_empty {
+            self.set_terminator(AirTerminator::Jump(exit));
+        } else {
+            let left = self.emit_counter_get(&counter_target);
+            let right = self.alloc_value();
+            self.push(AirInstr::SlotGet {
+                dest: right,
+                slot: to_slot,
+            });
+            let condition = self.alloc_value();
+            self.push(AirInstr::Binary {
+                dest: condition,
+                op: BinaryOp::Le,
+                left,
+                right,
+            });
+            self.set_terminator(AirTerminator::Branch {
+                condition,
+                then_block: body_block,
+                else_block: exit,
+            });
+        }
         self.switch_to(body_block);
         self.loop_stack.push(LoopTargets {
             break_block: exit,
@@ -1560,11 +1859,7 @@ impl<'a> FunctionLowerer<'a> {
         }
         self.switch_to(increment);
         self.current_span = stmt_span;
-        let current = self.alloc_value();
-        self.push(AirInstr::SlotGet {
-            dest: current,
-            slot: counter_slot,
-        });
+        let current = self.emit_counter_get(&counter_target);
         let one = self.emit_const(AirConst::Number("1".to_string()));
         let next = self.alloc_value();
         self.push(AirInstr::Binary {
@@ -1573,10 +1868,7 @@ impl<'a> FunctionLowerer<'a> {
             left: current,
             right: one,
         });
-        self.push(AirInstr::SlotSet {
-            slot: counter_slot,
-            value: next,
-        });
+        self.emit_counter_set(&counter_target, next);
         self.set_terminator(AirTerminator::Jump(header));
         self.switch_to(exit);
         self.current_span = stmt_span;
@@ -1750,6 +2042,10 @@ fn can_throw(instr: &AirInstr) -> bool {
             | AirInstr::Call { .. }
             | AirInstr::New { .. }
             | AirInstr::Execute { .. }
+            | AirInstr::EvalNameGet { .. }
+            | AirInstr::EvalNameSet { .. }
+            | AirInstr::EvalNameRef { .. }
+            | AirInstr::EvalNameDeclare { .. }
             | AirInstr::AddHandler { .. }
             | AirInstr::RemoveHandler { .. }
             | AirInstr::IteratorCreate { .. }

@@ -15,6 +15,44 @@ pub struct BindResult {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+pub struct SnippetBindResult {
+    pub expression: Option<HirExpr>,
+    pub statements: Vec<HirStmt>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub fn bind_snippet_expression(expr: &Expr, registry: &ContextRegistry) -> SnippetBindResult {
+    let context = BindContext {
+        imports: Vec::new(),
+        module_objects: HashMap::new(),
+        exports: &[],
+    };
+    let mut binder = Binder::new_snippet(registry, &context);
+    let locals = HashMap::new();
+    let expression = binder.bind_expr(expr, &locals);
+    SnippetBindResult {
+        expression: Some(expression),
+        statements: Vec::new(),
+        diagnostics: binder.diagnostics.into_vec(),
+    }
+}
+
+pub fn bind_snippet_statements(stmts: &[Stmt], registry: &ContextRegistry) -> SnippetBindResult {
+    let context = BindContext {
+        imports: Vec::new(),
+        module_objects: HashMap::new(),
+        exports: &[],
+    };
+    let mut binder = Binder::new_snippet(registry, &context);
+    let locals = HashMap::new();
+    let statements = binder.bind_statements(stmts, &locals);
+    SnippetBindResult {
+        expression: None,
+        statements,
+        diagnostics: binder.diagnostics.into_vec(),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BindContext<'a> {
     pub imports: Vec<HirImport>,
@@ -72,7 +110,7 @@ const MAX_EXPRESSION_DEPTH: usize = 256;
 const MAX_STATEMENT_DEPTH: usize = 64;
 
 struct Binder<'a> {
-    ast: &'a Module,
+    ast: Option<&'a Module>,
     registry: &'a ContextRegistry,
     context: &'a BindContext<'a>,
     symbols: SymbolTable,
@@ -81,12 +119,13 @@ struct Binder<'a> {
     module_methods: HashMap<String, SymbolId>,
     expr_depth: usize,
     stmt_depth: usize,
+    snippet_mode: bool,
 }
 
 impl<'a> Binder<'a> {
     fn new(ast: &'a Module, registry: &'a ContextRegistry, context: &'a BindContext<'a>) -> Self {
         Self {
-            ast,
+            ast: Some(ast),
             registry,
             context,
             symbols: SymbolTable::default(),
@@ -95,6 +134,22 @@ impl<'a> Binder<'a> {
             module_methods: HashMap::new(),
             expr_depth: 0,
             stmt_depth: 0,
+            snippet_mode: false,
+        }
+    }
+
+    fn new_snippet(registry: &'a ContextRegistry, context: &'a BindContext<'a>) -> Self {
+        Self {
+            ast: None,
+            registry,
+            context,
+            symbols: SymbolTable::default(),
+            diagnostics: DiagnosticBag::default(),
+            module_vars: HashMap::new(),
+            module_methods: HashMap::new(),
+            expr_depth: 0,
+            stmt_depth: 0,
+            snippet_mode: true,
         }
     }
 
@@ -103,7 +158,7 @@ impl<'a> Binder<'a> {
     }
 
     fn bind(&mut self) -> HirModule {
-        let ast = self.ast;
+        let ast = self.ast.expect("bind_module requires a parsed module");
         let vars = self.predeclare_vars(ast);
         let predecls = self.predeclare_methods(ast);
         self.validate_module_directives(ast);
@@ -406,6 +461,12 @@ impl<'a> Binder<'a> {
     }
 
     fn bind_ident(&mut self, ident: &Ident, locals: &HashMap<String, SymbolId>) -> HirExpr {
+        if self.snippet_mode {
+            return HirExpr::EvalName {
+                name: ident.name.clone(),
+                span: ident.span,
+            };
+        }
         let Some(binding) = self.resolve_name(&ident.name, locals) else {
             self.diag(
                 ident.span,
@@ -493,33 +554,35 @@ impl<'a> Binder<'a> {
             Expr::Omitted { span } => HirExpr::Omitted { span: *span },
             Expr::Ident(ident) => self.bind_ident(ident, locals),
             Expr::Member { object, name, span } => {
-                if let Expr::Ident(ident) = object.as_ref() {
-                    if let Some(module) = self.resolve_import_module(ident, locals) {
-                        if let Some(export) =
-                            self.find_export_of_kind(module, &name.name, ExportKind::Var)
-                        {
-                            return HirExpr::ImportedVar {
-                                module,
-                                export: export.id,
-                                name: name.name.clone(),
-                                span: *span,
-                            };
+                if !self.snippet_mode {
+                    if let Expr::Ident(ident) = object.as_ref() {
+                        if let Some(module) = self.resolve_import_module(ident, locals) {
+                            if let Some(export) =
+                                self.find_export_of_kind(module, &name.name, ExportKind::Var)
+                            {
+                                return HirExpr::ImportedVar {
+                                    module,
+                                    export: export.id,
+                                    name: name.name.clone(),
+                                    span: *span,
+                                };
+                            }
+                            if let Some(export) =
+                                self.find_export_of_kind(module, &name.name, ExportKind::Method)
+                            {
+                                return HirExpr::ImportedMethodRef {
+                                    module,
+                                    export: export.id,
+                                    name: name.name.clone(),
+                                    span: *span,
+                                };
+                            }
+                            self.diag(
+                                name.span,
+                                "sem.unknown_module_member",
+                                format!("В модуле нет экспортного члена '{}'", name.name),
+                            );
                         }
-                        if let Some(export) =
-                            self.find_export_of_kind(module, &name.name, ExportKind::Method)
-                        {
-                            return HirExpr::ImportedMethodRef {
-                                module,
-                                export: export.id,
-                                name: name.name.clone(),
-                                span: *span,
-                            };
-                        }
-                        self.diag(
-                            name.span,
-                            "sem.unknown_module_member",
-                            format!("В модуле нет экспортного члена '{}'", name.name),
-                        );
                     }
                 }
                 HirExpr::Member {
@@ -590,6 +653,14 @@ impl<'a> Binder<'a> {
                 left_hir
             }
             Expr::ArrayLiteral { items, span } => {
+                if self.snippet_mode {
+                    self.diag(
+                        *span,
+                        "sem.typedbsl_literal_in_eval",
+                        "Литералы TypedBSL не поддерживаются в Вычислить",
+                    );
+                    return HirExpr::Undefined { span: *span };
+                }
                 let array_type = self.literal_type_id("Массив", *span);
                 let items = items
                     .iter()
@@ -606,6 +677,14 @@ impl<'a> Binder<'a> {
                 }
             }
             Expr::StructLiteral { fields, span } => {
+                if self.snippet_mode {
+                    self.diag(
+                        *span,
+                        "sem.typedbsl_literal_in_eval",
+                        "Литералы TypedBSL не поддерживаются в Вычислить",
+                    );
+                    return HirExpr::Undefined { span: *span };
+                }
                 let struct_type = self.literal_type_id("Структура", *span);
                 let fields = fields
                     .iter()
@@ -646,6 +725,21 @@ impl<'a> Binder<'a> {
         span: Span,
         locals: &HashMap<String, SymbolId>,
     ) -> HirExpr {
+        if self.snippet_mode {
+            let target = match callee {
+                Expr::Ident(ident) => HirCallTarget::EvalName {
+                    name: ident.name.clone(),
+                },
+                _ => HirCallTarget::Dynamic(Box::new(self.bind_expr(callee, locals))),
+            };
+            let (bound_args, arg_modes) = self.bind_call_args(args, None, true, locals);
+            return HirExpr::Call {
+                target,
+                args: bound_args,
+                arg_modes,
+                span,
+            };
+        }
         let mut target: Option<HirCallTarget> = None;
         let mut params: Option<Vec<ParamInfo>> = None;
 
@@ -788,6 +882,9 @@ impl<'a> Binder<'a> {
     }
 
     fn bind_handler(&mut self, expr: &Expr, locals: &HashMap<String, SymbolId>) -> HirExpr {
+        if self.snippet_mode {
+            return self.bind_expr(expr, locals);
+        }
         if let Expr::Ident(ident) = expr {
             let key = lower_name_cow(&ident.name);
             if let Some(&symbol) = self.module_methods.get(key.as_ref()) {
@@ -850,6 +947,21 @@ impl<'a> Binder<'a> {
         parenthesized_type: bool,
         locals: &HashMap<String, SymbolId>,
     ) -> HirExpr {
+        if self.snippet_mode {
+            let type_ref = match type_expr {
+                Expr::Ident(ident) if !parenthesized_type => HirNewType::Unresolved {
+                    name: ident.name.clone(),
+                    span: ident.span,
+                },
+                other => HirNewType::Dynamic(Box::new(self.bind_expr(other, locals))),
+            };
+            let bound_args = args.iter().map(|a| self.bind_expr(a, locals)).collect();
+            return HirExpr::New {
+                type_ref,
+                args: bound_args,
+                span,
+            };
+        }
         let type_ref = match type_expr {
             Expr::Ident(ident) => match self.registry.find_type(&ident.name) {
                 Some(info) => HirNewType::Resolved {
@@ -889,11 +1001,29 @@ impl<'a> Binder<'a> {
 
     fn bind_lvalue(&mut self, expr: &Expr, locals: &HashMap<String, SymbolId>) -> HirExpr {
         let bound = self.bind_expr(expr, locals);
+        if let HirExpr::ImportedVar {
+            module, name, span, ..
+        } = &bound
+        {
+            // Assignment to an exported variable of an imported module:
+            // lower it as a member assignment on the module object reference
+            // so the VM can write the module's global storage.
+            return HirExpr::Member {
+                object: Box::new(HirExpr::ModuleRef {
+                    module: *module,
+                    name: name.clone(),
+                    span: *span,
+                }),
+                name: name.clone(),
+                span: *span,
+            };
+        }
         match (&bound, expr) {
             (HirExpr::Undefined { .. }, _) => bound,
-            (HirExpr::Var { .. }, _) | (HirExpr::Member { .. }, _) | (HirExpr::Index { .. }, _) => {
-                bound
-            }
+            (HirExpr::Var { .. }, _)
+            | (HirExpr::EvalName { .. }, _)
+            | (HirExpr::Member { .. }, _)
+            | (HirExpr::Index { .. }, _) => bound,
             _ => {
                 self.diag(
                     expr.span(),
@@ -932,6 +1062,12 @@ impl<'a> Binder<'a> {
     fn bind_stmt(&mut self, stmt: &Stmt, locals: &HashMap<String, SymbolId>) -> Option<HirStmt> {
         match stmt {
             Stmt::Var(decl) => {
+                if self.snippet_mode {
+                    return Some(HirStmt::EvalDeclare {
+                        names: decl.names.iter().map(|name| name.name.clone()).collect(),
+                        span: decl.span,
+                    });
+                }
                 let mut symbols = Vec::new();
                 for name in &decl.names {
                     let key = lower_name_cow(&name.name);
@@ -1090,6 +1226,9 @@ fn is_assignable_argument(raw: &Expr, bound: &HirExpr) -> bool {
         Expr::Ident(_) | Expr::Member { .. } | Expr::Index { .. }
     ) && matches!(
         bound,
-        HirExpr::Var { .. } | HirExpr::Member { .. } | HirExpr::Index { .. }
+        HirExpr::Var { .. }
+            | HirExpr::EvalName { .. }
+            | HirExpr::Member { .. }
+            | HirExpr::Index { .. }
     )
 }

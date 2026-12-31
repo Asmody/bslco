@@ -28,6 +28,7 @@ fn valid_module() -> AirModule {
             name: "Ф".to_string(),
             symbol: Some(1),
             annotations: vec![],
+            is_function: true,
             params: vec![AirParam {
                 slot: 0,
                 name: "А".to_string(),

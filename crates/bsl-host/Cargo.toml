@@ -1,0 +1,18 @@
+[package]
+name = "bsl-host"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+bsl-frontend = { path = "../bsl-frontend" }
+bsl-semantics = { path = "../bsl-semantics" }
+bsl-runtime = { path = "../bsl-runtime" }
+bsl-vm = { path = "../bsl-vm" }

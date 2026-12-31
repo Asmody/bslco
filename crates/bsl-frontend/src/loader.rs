@@ -3,8 +3,13 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use bsl_semantics::{LoadedModule, ModuleGraph, ModuleId, ResolvedImport};
+use bsl_semantics::{
+    LoadedModule, ModuleGraph, ModuleId, ModuleSymbol, ModuleSymbolKind, ResolvedImport,
+};
 use bsl_syntax::{parse_module, Diagnostic, SourceId, SourceText, Span};
+
+const CLASS_DIRS: [&str; 4] = ["Классы", "Classes", "src/Классы", "src/Classes"];
+const MODULE_DIRS: [&str; 4] = ["Модули", "Modules", "src/Модули", "src/Modules"];
 
 #[derive(Debug, Clone, Default)]
 pub struct ModuleLoader {
@@ -26,11 +31,12 @@ impl ModuleLoader {
             visiting: HashSet::new(),
             active_directories: HashSet::new(),
             pending_directory_imports: Vec::new(),
+            libraries: HashMap::new(),
             order: Vec::new(),
             diagnostics: Vec::new(),
             next_source_id: 0,
         };
-        state.load_text(canonical, text);
+        state.load_text(canonical, text, Vec::new(), None);
         Ok(ModuleGraph {
             modules: state.modules,
             order: state.order,
@@ -46,6 +52,7 @@ struct LoadState<'a> {
     visiting: HashSet<PathBuf>,
     active_directories: HashSet<PathBuf>,
     pending_directory_imports: Vec<PendingDirectoryImport>,
+    libraries: HashMap<PathBuf, u32>,
     order: Vec<ModuleId>,
     diagnostics: Vec<Diagnostic>,
     next_source_id: u32,
@@ -63,9 +70,22 @@ enum ImportPath {
     Directory(PathBuf),
 }
 
+struct DirectoryEntry {
+    file: PathBuf,
+    symbols: Vec<ModuleSymbol>,
+    library: Option<u32>,
+}
+
 impl<'a> LoadState<'a> {
-    fn load_text(&mut self, path: PathBuf, text: String) -> ModuleId {
+    fn load_text(
+        &mut self,
+        path: PathBuf,
+        text: String,
+        symbols: Vec<ModuleSymbol>,
+        library: Option<u32>,
+    ) -> ModuleId {
         if let Some(&id) = self.by_path.get(&path) {
+            self.attach_symbols(id, symbols, library);
             return id;
         }
         self.visiting.insert(path.clone());
@@ -79,23 +99,24 @@ impl<'a> LoadState<'a> {
         let mut imports = Vec::new();
 
         for (import_index, import) in imports_ast.into_iter().enumerate() {
-            let (target, extra_targets) = match self.resolve_import_path(&path, &import.path) {
-                Some(ImportPath::File(candidate)) => (
-                    self.load_file_target(&candidate, import.span, &import.path),
-                    Vec::new(),
-                ),
-                Some(ImportPath::Directory(directory)) => {
-                    self.load_directory_target(&directory, &path, import.span, import_index)
-                }
-                None => {
-                    self.diagnostics.push(Diagnostic::error(
-                        import.span,
-                        "mod.import_not_found",
-                        format!("Не найден модуль '{}'", import.path),
-                    ));
-                    (None, Vec::new())
-                }
-            };
+            let (target, extra_targets) =
+                match self.resolve_import_path(&path, &import.path, import.quoted) {
+                    Some(ImportPath::File(candidate)) => (
+                        self.load_file_target(&candidate, import.span, &import.path),
+                        Vec::new(),
+                    ),
+                    Some(ImportPath::Directory(directory)) => {
+                        self.load_directory_target(&directory, &path, import.span, import_index)
+                    }
+                    None => {
+                        self.diagnostics.push(Diagnostic::error(
+                            import.span,
+                            "mod.import_not_found",
+                            format!("Не найден модуль '{}'", import.path),
+                        ));
+                        (None, Vec::new())
+                    }
+                };
             imports.push(ResolvedImport {
                 path: import.path,
                 target,
@@ -112,10 +133,28 @@ impl<'a> LoadState<'a> {
             source,
             ast,
             imports,
+            symbols,
+            library,
         });
         self.by_path.insert(path, id);
         self.order.push(id);
         id
+    }
+
+    fn attach_symbols(&mut self, id: ModuleId, symbols: Vec<ModuleSymbol>, library: Option<u32>) {
+        let Some(module) = self.modules.get_mut(id as usize) else {
+            return;
+        };
+        if module.library.is_none() {
+            module.library = library;
+        }
+        for symbol in symbols {
+            if !module.symbols.iter().any(|existing| {
+                existing.kind == symbol.kind && names_equal(&existing.name, &symbol.name)
+            }) {
+                module.symbols.push(symbol);
+            }
+        }
     }
 
     fn load_file_target(&mut self, candidate: &Path, span: Span, import: &str) -> Option<ModuleId> {
@@ -131,12 +170,46 @@ impl<'a> LoadState<'a> {
             return Some(id);
         }
         match fs::read_to_string(candidate) {
-            Ok(text) => Some(self.load_text(candidate.to_path_buf(), text)),
+            Ok(text) => Some(self.load_text(candidate.to_path_buf(), text, Vec::new(), None)),
             Err(error) => {
                 self.diagnostics.push(Diagnostic::error(
                     span,
                     "mod.import_read_error",
                     format!("Не удалось прочитать модуль '{import}': {error}"),
+                ));
+                None
+            }
+        }
+    }
+
+    fn load_library_entry(
+        &mut self,
+        entry: &DirectoryEntry,
+        span: Span,
+        import: &str,
+    ) -> Option<ModuleId> {
+        if self.visiting.contains(&entry.file) {
+            return None;
+        }
+        if let Some(&id) = self.by_path.get(&entry.file) {
+            self.attach_symbols(id, entry.symbols.clone(), entry.library);
+            return Some(id);
+        }
+        match fs::read_to_string(&entry.file) {
+            Ok(text) => Some(self.load_text(
+                entry.file.clone(),
+                text,
+                entry.symbols.clone(),
+                entry.library,
+            )),
+            Err(error) => {
+                self.diagnostics.push(Diagnostic::error(
+                    span,
+                    "mod.import_read_error",
+                    format!(
+                        "Не удалось прочитать модуль '{}' из библиотеки '{import}': {error}",
+                        entry.file.display()
+                    ),
                 ));
                 None
             }
@@ -159,28 +232,16 @@ impl<'a> LoadState<'a> {
             });
             return (None, Vec::new());
         }
-        let files = collect_os_files(directory);
+        let entries = self.collect_directory_entries(directory);
         self.active_directories.insert(directory.to_path_buf());
         let mut ids = Vec::new();
         let mut seen = HashSet::new();
-        for file in files {
-            if file == importer || self.visiting.contains(&file) {
+        for entry in &entries {
+            if entry.file == importer || self.visiting.contains(&entry.file) {
                 continue;
             }
-            let id = if let Some(&id) = self.by_path.get(&file) {
-                id
-            } else {
-                match fs::read_to_string(&file) {
-                    Ok(text) => self.load_text(file.clone(), text),
-                    Err(error) => {
-                        self.diagnostics.push(Diagnostic::error(
-                            span,
-                            "mod.import_read_error",
-                            format!("Не удалось прочитать модуль '{}': {error}", file.display()),
-                        ));
-                        continue;
-                    }
-                }
+            let Some(id) = self.load_library_entry(entry, span, &import_label(directory)) else {
+                continue;
             };
             if seen.insert(id) {
                 ids.push(id);
@@ -189,6 +250,105 @@ impl<'a> LoadState<'a> {
         self.active_directories.remove(directory);
         self.apply_pending_directory_imports(directory, &ids);
         split_targets(ids)
+    }
+
+    fn collect_directory_entries(&mut self, directory: &Path) -> Vec<DirectoryEntry> {
+        let loader_file = directory.join("package-loader.os");
+        if loader_file.is_file() {
+            return vec![DirectoryEntry {
+                file: canonical_or_normalized(&loader_file),
+                symbols: Vec::new(),
+                library: None,
+            }];
+        }
+
+        let manifest = directory.join("lib.config");
+        if manifest.is_file() {
+            let entries = self.manifest_entries(directory, &manifest);
+            if !entries.is_empty() {
+                return sort_entries(entries);
+            }
+        }
+
+        let library = self.library_id(directory);
+        let has_convention_dirs = CLASS_DIRS
+            .iter()
+            .chain(MODULE_DIRS.iter())
+            .any(|relative| directory.join(relative).is_dir());
+        if !has_convention_dirs {
+            return sort_entries(
+                collect_os_files(directory)
+                    .into_iter()
+                    .map(|file| DirectoryEntry {
+                        file,
+                        symbols: Vec::new(),
+                        library: None,
+                    })
+                    .collect(),
+            );
+        }
+
+        let mut entries = Vec::new();
+        let mut covered = HashSet::new();
+        for relative in CLASS_DIRS {
+            collect_convention_dir(
+                &directory.join(relative),
+                ModuleSymbolKind::Class,
+                library,
+                &mut entries,
+                &mut covered,
+            );
+        }
+        for relative in MODULE_DIRS {
+            collect_convention_dir(
+                &directory.join(relative),
+                ModuleSymbolKind::Module,
+                library,
+                &mut entries,
+                &mut covered,
+            );
+        }
+        // Preserve bslco's recursive directory imports for files outside the
+        // OneScript convention folders (nested folders, extra modules).
+        for file in collect_os_files(directory) {
+            if covered.contains(&file) {
+                continue;
+            }
+            entries.push(DirectoryEntry {
+                file,
+                symbols: Vec::new(),
+                library: None,
+            });
+        }
+        sort_entries(entries)
+    }
+
+    fn manifest_entries(&mut self, directory: &Path, manifest: &Path) -> Vec<DirectoryEntry> {
+        let Ok(bytes) = fs::read(manifest) else {
+            return Vec::new();
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let library = self.library_id(directory);
+        let mut entries = Vec::new();
+        for (kind, name, file) in parse_lib_config(&text) {
+            let path = directory.join(file.replace('/', std::path::MAIN_SEPARATOR_STR));
+            entries.push(DirectoryEntry {
+                file: canonical_or_normalized(&path),
+                symbols: vec![ModuleSymbol { name, kind }],
+                library: Some(library),
+            });
+        }
+        entries
+    }
+
+    fn library_id(&mut self, directory: &Path) -> u32 {
+        let key = canonical_or_normalized(directory);
+        if let Some(&id) = self.libraries.get(&key) {
+            return id;
+        }
+        let id = self.libraries.len() as u32;
+        self.libraries.insert(key, id);
+        id
     }
 
     fn apply_pending_directory_imports(&mut self, directory: &Path, ids: &[ModuleId]) {
@@ -228,14 +388,29 @@ impl<'a> LoadState<'a> {
         }
     }
 
-    fn resolve_import_path(&self, importer: &Path, import: &str) -> Option<ImportPath> {
-        let mut bases = Vec::new();
-        if let Some(dir) = importer.parent() {
-            bases.push(dir.to_path_buf());
-        }
-        bases.extend(self.loader.search_paths.iter().cloned());
-
+    fn resolve_import_path(
+        &self,
+        importer: &Path,
+        import: &str,
+        quoted: bool,
+    ) -> Option<ImportPath> {
         let import_path = Path::new(import);
+        let mut bases = Vec::new();
+        if quoted {
+            // OneScript resolves quoted imports relative to the importing
+            // module only (LoadByRelativePath): search paths are not consulted.
+            if import_path.is_absolute() {
+                bases.push(PathBuf::new());
+            } else if let Some(dir) = importer.parent() {
+                bases.push(dir.to_path_buf());
+            }
+        } else {
+            if let Some(dir) = importer.parent() {
+                bases.push(dir.to_path_buf());
+            }
+            bases.extend(self.loader.search_paths.iter().cloned());
+        }
+
         let has_bsl_ext = import_path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -252,7 +427,6 @@ impl<'a> LoadState<'a> {
             ["os", "tbsl"]
         };
 
-        // File and package-loader resolution keep their original precedence.
         for base in &bases {
             let mut candidates = Vec::new();
             if has_bsl_ext {
@@ -269,9 +443,7 @@ impl<'a> LoadState<'a> {
                     return Some(ImportPath::File(canonical_or_normalized(&candidate)));
                 }
             }
-        }
-        if !has_bsl_ext {
-            for base in &bases {
+            if !has_bsl_ext {
                 let candidate = base.join(import_path);
                 if candidate.is_dir() {
                     return Some(ImportPath::Directory(canonical_or_normalized(&candidate)));
@@ -279,6 +451,150 @@ impl<'a> LoadState<'a> {
             }
         }
         None
+    }
+}
+
+fn import_label(directory: &Path) -> String {
+    directory.display().to_string()
+}
+
+fn names_equal(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+fn sort_entries(mut entries: Vec<DirectoryEntry>) -> Vec<DirectoryEntry> {
+    entries.sort_by(|a, b| a.file.cmp(&b.file));
+    entries
+}
+
+fn collect_convention_dir(
+    directory: &Path,
+    kind: ModuleSymbolKind,
+    library: u32,
+    entries: &mut Vec<DirectoryEntry>,
+    covered: &mut HashSet<PathBuf>,
+) {
+    if !directory.is_dir() {
+        return;
+    }
+    let Ok(read_dir) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        if !path.is_file() || !is_os_file(&path) || is_package_loader(&path) {
+            continue;
+        }
+        let canonical = canonical_or_normalized(&path);
+        if !covered.insert(canonical.clone()) {
+            continue;
+        }
+        let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if !is_valid_identifier(name) {
+            continue;
+        }
+        entries.push(DirectoryEntry {
+            file: canonical,
+            symbols: vec![ModuleSymbol {
+                name: name.to_string(),
+                kind,
+            }],
+            library: Some(library),
+        });
+    }
+}
+
+fn is_valid_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(ch) if ch == '_' || ch.is_alphabetic() => {}
+        _ => return false,
+    }
+    chars.all(|ch| ch == '_' || ch.is_alphanumeric())
+}
+
+/// Extracts `(kind, name, file)` entries from a OneScript `lib.config`
+/// manifest (`<package-def><module name="..." file="..."/>...`).
+fn parse_lib_config(text: &str) -> Vec<(ModuleSymbolKind, String, String)> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let bytes = text.as_bytes();
+    let mut entries = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        let Some(open) = text[index..].find('<') else {
+            break;
+        };
+        index += open + 1;
+        if text[index..].starts_with("!--") {
+            if let Some(end) = text[index..].find("-->") {
+                index += end + 3;
+            } else {
+                break;
+            }
+            continue;
+        }
+        let Some(close) = find_tag_end(text, index) else {
+            break;
+        };
+        let tag = &text[index..close];
+        index = close + 1;
+        let mut parts = tag.splitn(2, |ch: char| ch.is_whitespace() || ch == '/');
+        let tag_name = parts.next().unwrap_or_default();
+        let kind = if tag_name.eq_ignore_ascii_case("class") {
+            ModuleSymbolKind::Class
+        } else if tag_name.eq_ignore_ascii_case("module") {
+            ModuleSymbolKind::Module
+        } else {
+            continue;
+        };
+        let attrs = parts.next().unwrap_or_default();
+        let name = tag_attribute(attrs, "name");
+        let file = tag_attribute(attrs, "file");
+        if let (Some(name), Some(file)) = (name, file) {
+            if !name.is_empty() && !file.is_empty() {
+                entries.push((kind, name, file));
+            }
+        }
+    }
+    entries
+}
+
+fn find_tag_end(text: &str, start: usize) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    for (offset, ch) in text[start..].char_indices() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => {}
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch == '>' => return Some(start + offset),
+            None => {}
+        }
+    }
+    None
+}
+
+fn tag_attribute(attrs: &str, name: &str) -> Option<String> {
+    let mut rest = attrs;
+    loop {
+        let trimmed = rest.trim_start();
+        let eq = trimmed.find('=')?;
+        let attr_name = trimmed[..eq].trim();
+        let after_eq = trimmed[eq + 1..].trim_start();
+        let mut chars = after_eq.chars();
+        let quote = chars.next()?;
+        if quote != '"' && quote != '\'' {
+            return None;
+        }
+        let value_start = after_eq[quote.len_utf8()..].to_string();
+        let end = value_start.find(quote)?;
+        let value = &value_start[..end];
+        let consumed = trimmed.len() - value_start.len() + end + quote.len_utf8();
+        rest = &trimmed[consumed..];
+        if attr_name.eq_ignore_ascii_case(name) {
+            return Some(value.to_string());
+        }
     }
 }
 

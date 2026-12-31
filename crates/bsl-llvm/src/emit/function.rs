@@ -860,6 +860,17 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
             AirInstr::EndTry => {
                 self.emit_line("call void @bsl_end_try(ptr %rt)");
             }
+            AirInstr::EvalNameGet { .. }
+            | AirInstr::EvalNameSet { .. }
+            | AirInstr::EvalNameRef { .. }
+            | AirInstr::EvalNameDeclare { .. } => {
+                return Err(LlvmError::Unsupported(format!(
+                    "unsupported AIR instruction {} in module '{}' function '{}'",
+                    instr_name(&op.instr),
+                    self.module.name,
+                    self.function.name
+                )));
+            }
             other => {
                 return Err(LlvmError::Unsupported(format!(
                     "unsupported AIR instruction {} in module '{}' function '{}'",
@@ -1287,6 +1298,12 @@ impl<'a, 's, 'o> FunctionEmitter<'a, 's, 'o> {
                     true,
                 );
                 self.emit_safepoint();
+            }
+            AirCallTarget::EvalName { name } => {
+                return Err(LlvmError::Unsupported(format!(
+                    "unsupported AIR instruction Call(EvalName '{name}') in module '{}' function '{}'",
+                    self.module.name, self.function.name
+                )));
             }
         }
         Ok(())

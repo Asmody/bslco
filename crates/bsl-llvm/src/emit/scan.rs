@@ -38,9 +38,17 @@ pub(super) fn instr_name(instr: &AirInstr) -> &'static str {
         AirInstr::MemberSet { .. } => "MemberSet",
         AirInstr::IndexGet { .. } => "IndexGet",
         AirInstr::IndexSet { .. } => "IndexSet",
+        AirInstr::Call {
+            target: AirCallTarget::EvalName { .. },
+            ..
+        } => "Call(EvalName)",
         AirInstr::Call { .. } => "Call(Dynamic)",
         AirInstr::New { .. } => "New",
         AirInstr::Execute { .. } => "Execute",
+        AirInstr::EvalNameGet { .. } => "EvalNameGet",
+        AirInstr::EvalNameSet { .. } => "EvalNameSet",
+        AirInstr::EvalNameRef { .. } => "EvalNameRef",
+        AirInstr::EvalNameDeclare { .. } => "EvalNameDeclare",
         AirInstr::AddHandler { .. } => "AddHandler",
         AirInstr::RemoveHandler { .. } => "RemoveHandler",
         AirInstr::IteratorCreate { .. } => "IteratorCreate",
@@ -58,6 +66,14 @@ fn unsupported_construct(instr: &AirInstr) -> String {
         AirInstr::ModuleRef { name, .. } => format!("ModuleRef '{name}'"),
         AirInstr::ImportedMethodRef { name, .. } => format!("ImportedMethodRef '{name}'"),
         AirInstr::Execute { .. } => "Execute (Выполнить)".to_string(),
+        AirInstr::Call {
+            target: AirCallTarget::EvalName { name },
+            ..
+        } => format!("Call(EvalName '{name}')"),
+        AirInstr::EvalNameGet { name, .. } => format!("EvalNameGet '{name}'"),
+        AirInstr::EvalNameSet { name, .. } => format!("EvalNameSet '{name}'"),
+        AirInstr::EvalNameRef { name, .. } => format!("EvalNameRef '{name}'"),
+        AirInstr::EvalNameDeclare { name } => format!("EvalNameDeclare '{name}'"),
         AirInstr::AddHandler { .. } => "AddHandler (ДобавитьОбработчик)".to_string(),
         AirInstr::RemoveHandler { .. } => "RemoveHandler (УдалитьОбработчик)".to_string(),
         AirInstr::New { .. } => "New(Dynamic)".to_string(),
@@ -205,6 +221,11 @@ fn scan_module(
                             strings.intern(name);
                         }
                         AirCallTarget::Dynamic(_) => {}
+                        AirCallTarget::EvalName { .. } => {
+                            return Err(unsupported_instruction(
+                                module, function, block.id, op_index, &op.instr,
+                            ));
+                        }
                     },
                     AirInstr::MethodRef { .. }
                     | AirInstr::GlobalFunctionRef { .. }
@@ -212,7 +233,11 @@ fn scan_module(
                     | AirInstr::ImportedMethodRef { .. }
                     | AirInstr::Execute { .. }
                     | AirInstr::AddHandler { .. }
-                    | AirInstr::RemoveHandler { .. } => {
+                    | AirInstr::RemoveHandler { .. }
+                    | AirInstr::EvalNameGet { .. }
+                    | AirInstr::EvalNameSet { .. }
+                    | AirInstr::EvalNameRef { .. }
+                    | AirInstr::EvalNameDeclare { .. } => {
                         return Err(unsupported_instruction(
                             module, function, block.id, op_index, &op.instr,
                         ));

@@ -78,7 +78,7 @@ fn run_test(paths: &[String]) -> ExitCode {
     let mut out = io::BufWriter::new(stdout.lock());
     let mut all_ok = true;
     for file in &files {
-        match bsl_conformance::run_test_file(file) {
+        match bsl_host::run_test_file(file) {
             Ok(report) => {
                 let _ = writeln!(
                     out,
@@ -156,7 +156,7 @@ fn run_script(args: &[String]) -> ExitCode {
 }
 
 fn run_script_with_args(script: PathBuf, script_args: Vec<String>) -> ExitCode {
-    let run = match bsl_conformance::run_script_file_with_args(&script, &script_args) {
+    let run = match bsl_host::run_script_file_with_args(&script, &script_args) {
         Ok(run) => run,
         Err(error) => {
             eprintln!("error: {error}");
@@ -176,11 +176,11 @@ fn run_script_with_args(script: PathBuf, script_args: Vec<String>) -> ExitCode {
         }
     }
     match run.outcome {
-        bsl_conformance::ScriptOutcome::Success => ExitCode::SUCCESS,
+        bsl_host::ScriptOutcome::Success => ExitCode::SUCCESS,
         // `ExitCode` is a byte: a plain `as u8` would silently turn
         // ЗавершитьРаботу(256) into exit code 0 (success). Clamp instead.
-        bsl_conformance::ScriptOutcome::Exit(code) => ExitCode::from(code.clamp(0, 255) as u8),
-        bsl_conformance::ScriptOutcome::BslException { message, trace } => {
+        bsl_host::ScriptOutcome::Exit(code) => ExitCode::from(code.clamp(0, 255) as u8),
+        bsl_host::ScriptOutcome::BslException { message, trace } => {
             eprint!("error: {message}");
             for frame in &trace {
                 eprint!(
@@ -191,7 +191,7 @@ fn run_script_with_args(script: PathBuf, script_args: Vec<String>) -> ExitCode {
             eprintln!();
             ExitCode::from(1)
         }
-        bsl_conformance::ScriptOutcome::Internal(message) => {
+        bsl_host::ScriptOutcome::Internal(message) => {
             eprintln!("error: {message}");
             ExitCode::from(2)
         }

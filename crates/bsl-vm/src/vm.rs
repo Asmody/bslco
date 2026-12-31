@@ -11,12 +11,15 @@ use bsl_runtime::{
     value_to_string, BinOp, CallableValue, DateLiteral, ErrorLocation, HeapObject, NumberLiteral,
     ObjId, Runtime, RuntimeError, UnOp, Value, ValueTag,
 };
-use bsl_semantics::{ContextRegistry, ExportId, ModuleId, SymbolId};
+use bsl_semantics::{
+    ContextRegistry, ExportId, ExportInfo, ExportKind, ExternalModule, ModuleId, SymbolId,
+};
 use bsl_syntax::{BinaryOp, UnaryOp};
 
 use crate::dynamic::{compile_file_unit, compile_source_unit, CompiledUnit};
 use crate::error::{TraceFrame, VmError};
-use crate::program::{VmExportKind, VmProgram};
+use crate::program::{VmExportKind, VmModule, VmProgram};
+use crate::snippet::{EvalBinding, SnippetCacheEntry, SnippetState};
 
 /// Default bound on BSL call depth; shared with the AOT runtime for VM/AOT
 /// parity (see `bsl-abi`). Rust recursion per BSL call overflows an 8 MB
@@ -57,6 +60,7 @@ pub(crate) struct Frame {
     pub(crate) this: Option<Value>,
     pub(crate) pending_exception: Option<Value>,
     pub(crate) caught_stack: Vec<Value>,
+    pub(crate) snippet: Option<Box<SnippetState>>,
 }
 
 #[derive(Clone, Copy)]
@@ -152,8 +156,8 @@ impl InstrArgs {
 
 pub struct Vm {
     program: VmProgram,
-    runtime: Runtime,
-    frames: Vec<Frame>,
+    pub(crate) runtime: Runtime,
+    pub(crate) frames: Vec<Frame>,
     globals: Vec<Vec<SlotStorage>>,
     module_states: Vec<ModuleState>,
     registry: ContextRegistry,
@@ -165,11 +169,7 @@ pub struct Vm {
     default_instances: Vec<Option<Value>>,
     /// Values that must survive a safepoint while they only live in Rust
     /// locals (for example `call_export` arguments during module init).
-    transient_roots: Vec<Value>,
-    /// Long-lived roots created by dynamic eval local variables; kept apart
-    /// from transient roots so temporary eval values can be truncated per
-    /// statement and loop iteration without unrooting locals.
-    eval_roots: Vec<Value>,
+    pub(crate) transient_roots: Vec<Value>,
     /// Lazily decoded function constants: module -> function -> constant -> value.
     /// Cached heap values are roots for GC.
     constant_cache: Vec<Vec<Vec<Option<Value>>>>,
@@ -178,16 +178,21 @@ pub struct Vm {
     func_meta: Vec<Vec<FuncMeta>>,
     /// Recycled call frames to avoid reallocating register/slot vectors on
     /// every function call.
-    frame_pool: Vec<Frame>,
+    pub(crate) frame_pool: Vec<Frame>,
     /// Shared immutable instruction references: cloning an `Rc` per step is
     /// O(1) instead of deep-cloning the whole `BytecodeInstr` (names, argument
     /// arrays and call targets) on every dispatched instruction.
     instr_cache: Vec<Vec<Vec<Rc<BytecodeInstr>>>>,
     start_script_path: Option<PathBuf>,
     /// Current BSL call depth; each `call_function_with_this` counts once.
-    call_depth: usize,
+    pub(crate) call_depth: usize,
     /// Maximum BSL call depth. Overrides: `BSLCO_MAX_CALL_DEPTH`.
-    max_call_depth: usize,
+    pub(crate) max_call_depth: usize,
+    /// Compiled dynamic snippets keyed by `(kind, source)`.
+    pub(crate) snippet_cache: HashMap<(bsl_frontend::SnippetKind, String), SnippetCacheEntry>,
+    pub(crate) snippet_clock: u64,
+    /// Snippet module slots that may be reused.
+    pub(crate) snippet_free_slots: Vec<ModuleId>,
 }
 
 impl Vm {
@@ -253,6 +258,10 @@ impl Vm {
             })
             .collect();
         let start_script_path = program.start_script_path.clone();
+        let mut class_registry = HashMap::new();
+        for (name, module) in &program.class_symbols {
+            class_registry.insert(bsl_runtime::ops::lower_name(name).into_owned(), *module);
+        }
         Vm {
             program,
             runtime,
@@ -262,10 +271,9 @@ impl Vm {
             registry,
             global_lower_names,
             search_paths: Vec::new(),
-            class_registry: HashMap::new(),
+            class_registry,
             default_instances,
             transient_roots: Vec::new(),
-            eval_roots: Vec::new(),
             constant_cache,
             func_meta,
             frame_pool: Vec::new(),
@@ -273,6 +281,9 @@ impl Vm {
             start_script_path,
             call_depth: 0,
             max_call_depth: max_call_depth_from_env(),
+            snippet_cache: HashMap::new(),
+            snippet_clock: 0,
+            snippet_free_slots: Vec::new(),
         }
     }
 
@@ -428,8 +439,17 @@ impl Vm {
             }
         }
         self.module_states[module as usize] = ModuleState::Initializing;
+        // OneScript runs class-only library module bodies per `Новый`
+        // instance (see `instantiate_script`), never at module init time.
+        if self.program.class_only_modules.contains(&module) {
+            self.module_states[module as usize] = ModuleState::Initialized;
+            return Ok(());
+        }
         let entry = self.program.entry_function(module);
-        match self.call_function(module, entry, &[]) {
+        // The module body runs as a method of the module object, so
+        // `ЭтотОбъект` inside it refers to the module's default instance.
+        let default_this = self.default_instance(module)?;
+        match self.call_function_with_this(module, entry, &[], Some(default_this)) {
             Ok(_) => {
                 self.module_states[module as usize] = ModuleState::Initialized;
                 Ok(())
@@ -443,15 +463,6 @@ impl Vm {
                 Err(error)
             }
         }
-    }
-
-    fn call_function(
-        &mut self,
-        module: ModuleId,
-        func_id: FuncId,
-        args: &[Value],
-    ) -> Result<Value, StepError> {
-        self.call_function_with_this(module, func_id, args, None)
     }
 
     pub(crate) fn call_function_with_this(
@@ -525,6 +536,7 @@ impl Vm {
             this: None,
             pending_exception: None,
             caught_stack: Vec::new(),
+            snippet: None,
         });
         frame.module = module;
         frame.func_id = func_id;
@@ -532,6 +544,7 @@ impl Vm {
         frame.this = this;
         frame.pending_exception = None;
         frame.caught_stack.clear();
+        frame.snippet = None;
         frame.regs.clear();
         frame.regs.resize(register_count, Value::undefined());
         frame.slots.clear();
@@ -603,7 +616,12 @@ impl Vm {
         }
 
         self.frames.push(frame);
+        self.run_frame_loop()
+    }
 
+    /// Executes the top frame until it returns or an error escapes it.
+    /// Shared by regular functions and dynamic snippet `$eval` functions.
+    pub(crate) fn run_frame_loop(&mut self) -> Result<Value, StepError> {
         loop {
             let frame_index = self.frames.len() - 1;
             self.maybe_safepoint();
@@ -627,11 +645,16 @@ impl Vm {
                     return Ok(value);
                 }
                 Err(StepError::Bsl(mut throw)) => {
-                    if let Some(handler_pc) = self.handler_for(frame_module, frame_func, pc) {
-                        let frame = &mut self.frames[frame_index];
-                        frame.pc = handler_pc;
-                        frame.pending_exception = Some(throw.value);
-                        continue;
+                    // `ЗавершитьРаботу` terminates the script immediately:
+                    // OneScript does not let BSL `Попытка` handlers intercept it.
+                    let terminating = self.runtime.exit_code().is_some();
+                    if !terminating {
+                        if let Some(handler_pc) = self.handler_for(frame_module, frame_func, pc) {
+                            let frame = &mut self.frames[frame_index];
+                            frame.pc = handler_pc;
+                            frame.pending_exception = Some(throw.value);
+                            continue;
+                        }
                     }
                     let module_name = self.module_name(frame_module);
                     let function_name = self.function_name(frame_module, frame_func);
@@ -658,6 +681,7 @@ impl Vm {
             frame.caught_stack.clear();
             frame.this = None;
             frame.pending_exception = None;
+            frame.snippet = None;
             self.frame_pool.push(frame);
         }
     }
@@ -777,6 +801,12 @@ impl Vm {
             BytecodeCallTarget::Dynamic(callee_reg) => {
                 let callee = self.frames[frame_index].regs[*callee_reg as usize];
                 let value = self.invoke_dynamic_callee(frame_index, callee, arg_values)?;
+                if let Some(dest) = dest {
+                    self.frames[frame_index].regs[dest as usize] = value;
+                }
+            }
+            BytecodeCallTarget::EvalName { name } => {
+                let value = self.eval_name_call(frame_index, name, arg_values)?;
                 if let Some(dest) = dest {
                     self.frames[frame_index].regs[dest as usize] = value;
                 }
@@ -939,6 +969,29 @@ impl Vm {
                 self.advance(frame_index, pc);
                 Ok(StepOutcome::Continue)
             }
+            BytecodeInstr::EvalNameGet { dest, name } => {
+                let value = self.read_eval_name(frame_index, name)?;
+                self.frames[frame_index].regs[*dest as usize] = value;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::EvalNameSet { name, value } => {
+                let assigned = self.frames[frame_index].regs[*value as usize];
+                self.write_eval_name(frame_index, name, assigned)?;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::EvalNameRef { dest, name } => {
+                let reference = self.ref_eval_name(frame_index, name)?;
+                self.frames[frame_index].regs[*dest as usize] = reference;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
+            BytecodeInstr::EvalNameDeclare { name } => {
+                self.declare_eval_name(frame_index, name)?;
+                self.advance(frame_index, pc);
+                Ok(StepOutcome::Continue)
+            }
             _ => unreachable!("non slot/ref instruction"),
         }
     }
@@ -1031,7 +1084,11 @@ impl Vm {
             | BytecodeInstr::RefMakeMember { .. }
             | BytecodeInstr::RefMakeIndex { .. }
             | BytecodeInstr::RefGet { .. }
-            | BytecodeInstr::RefSet { .. } => {
+            | BytecodeInstr::RefSet { .. }
+            | BytecodeInstr::EvalNameGet { .. }
+            | BytecodeInstr::EvalNameSet { .. }
+            | BytecodeInstr::EvalNameRef { .. }
+            | BytecodeInstr::EvalNameDeclare { .. } => {
                 let current_module = self.frames[frame_index].module;
                 return self.execute_slot_or_ref_instr(
                     frame_index,
@@ -1197,7 +1254,9 @@ impl Vm {
             } => {
                 let object_value = self.frames[frame_index].regs[*object as usize];
                 let assigned = self.frames[frame_index].regs[*value as usize];
-                if self.is_script_instance(object_value) {
+                if let Some(target_module) = self.module_ref_module(object_value) {
+                    self.set_module_member(target_module, name, assigned)?;
+                } else if self.is_script_instance(object_value) {
                     self.script_instance_member_set(object_value, name, assigned)?;
                 } else if let Err(error) = self.runtime.member_set(object_value, name, assigned) {
                     return Err(self.runtime_step_error(error));
@@ -1235,7 +1294,12 @@ impl Vm {
                 let object_value = self.frames[frame_index].regs[*object as usize];
                 let index_value = self.frames[frame_index].regs[*index as usize];
                 let assigned = self.frames[frame_index].regs[*value as usize];
-                if let Err(error) = self.runtime.index_set(object_value, index_value, assigned) {
+                if self.is_script_instance(object_value) && index_value.tag() == ValueTag::Str {
+                    let key = self.decode_string_value(index_value, "Индекс")?;
+                    self.script_instance_member_set(object_value, &key, assigned)?;
+                } else if let Err(error) =
+                    self.runtime.index_set(object_value, index_value, assigned)
+                {
                     return Err(self.runtime_step_error(error));
                 }
                 self.advance(frame_index, pc);
@@ -1337,11 +1401,15 @@ impl Vm {
                 let thrown = match value {
                     Some(reg) => {
                         let raw = self.frames[frame_index].regs[*reg as usize];
-                        let (module, func_id) = {
+                        let (module, func_id, is_snippet) = {
                             let frame = &self.frames[frame_index];
-                            (frame.module, frame.func_id)
+                            (frame.module, frame.func_id, frame.snippet.is_some())
                         };
-                        let location = self.raise_location(module, func_id, pc);
+                        let location = if is_snippet {
+                            None
+                        } else {
+                            self.raise_location(module, func_id, pc)
+                        };
                         match error_info::prepare_raise(&mut self.runtime, raw, location) {
                             Ok(value) => value,
                             Err(error) => return Err(self.runtime_step_error(error)),
@@ -2048,37 +2116,33 @@ impl Vm {
             .module(module)
             .map(|module| module.bytecode.globals.len())
             .ok_or_else(|| StepError::Internal(format!("Неизвестный модуль: {module}")))?;
-        let Some(ctor) = self.find_constructor(module) else {
-            if args.is_empty() {
-                let fields = vec![Value::undefined(); globals_len];
-                return Ok(self
-                    .runtime
-                    .alloc_script_instance(module, type_name, Some(fields)));
+        let ctor = self.find_constructor(module);
+        if let Some(ctor) = ctor {
+            let params = self
+                .program
+                .module(module)
+                .and_then(|module| module.bytecode.functions.get(ctor as usize))
+                .map(|function| function.params.clone())
+                .ok_or_else(|| StepError::Internal(format!("Неизвестная функция thunk {ctor}")))?;
+            let required = params
+                .iter()
+                .rposition(|param| !param.optional)
+                .map(|index| index + 1)
+                .unwrap_or(0);
+            let total = params.len();
+            let passed = args.len();
+            if passed > total {
+                return Err(self.bsl_message_error(format!(
+                    "Слишком много фактических параметров: необходимых параметров: {required}, передано параметров {passed}"
+                )));
             }
+            if passed < required {
+                return Err(self.bsl_message_error(format!(
+                    "Недостаточно фактических параметров: необходимых параметров: {required}, передано параметров {passed}"
+                )));
+            }
+        } else if !args.is_empty() {
             return Err(self.bsl_message_error("Конструктор не определен"));
-        };
-        let params = self
-            .program
-            .module(module)
-            .and_then(|module| module.bytecode.functions.get(ctor as usize))
-            .map(|function| function.params.clone())
-            .ok_or_else(|| StepError::Internal(format!("Неизвестная функция thunk {ctor}")))?;
-        let required = params
-            .iter()
-            .rposition(|param| !param.optional)
-            .map(|index| index + 1)
-            .unwrap_or(0);
-        let total = params.len();
-        let passed = args.len();
-        if passed > total {
-            return Err(self.bsl_message_error(format!(
-                "Слишком много фактических параметров: необходимых параметров: {required}, передано параметров {passed}"
-            )));
-        }
-        if passed < required {
-            return Err(self.bsl_message_error(format!(
-                "Недостаточно фактических параметров: необходимых параметров: {required}, передано параметров {passed}"
-            )));
         }
         let instance = self.runtime.alloc_script_instance(
             module,
@@ -2087,7 +2151,19 @@ impl Vm {
         );
         let root_start = self.transient_roots.len();
         self.transient_roots.push(instance);
-        let result = self.call_function_with_this(module, ctor, args, Some(instance));
+        // OneScript: the class module body runs for every new instance before
+        // its `ПриСозданииОбъекта` constructor.
+        let entry = self.program.entry_function(module);
+        let result = self.call_function_with_this(module, entry, &[], Some(instance));
+        let result = match result {
+            Ok(_) => match ctor {
+                Some(ctor) => self
+                    .call_function_with_this(module, ctor, args, Some(instance))
+                    .map(|_| ()),
+                None => Ok(()),
+            },
+            Err(error) => Err(error),
+        };
         self.transient_roots.truncate(root_start);
         result?;
         Ok(instance)
@@ -2485,21 +2561,30 @@ impl Vm {
                 self.runtime_call_builtin_lower(name, args)
             }
             "подключитьсценарий" => {
-                self.call_connect_script(frame_index, name, args)
+                let logical = self.context_frame(frame_index);
+                self.call_connect_script(logical, name, args)
             }
-            "загрузитьсценарий" => self.call_load_script(frame_index, name, args),
+            "загрузитьсценарий" => {
+                let logical = self.context_frame(frame_index);
+                self.call_load_script(logical, name, args)
+            }
             "загрузитьсценарийизстроки" => {
                 self.call_load_script_source(name, args)
             }
             "стрнайти" | "найти" | "стрзаменить" => {
                 self.call_rendered_string_builtin(name, args)
             }
-            "текущийсценарий" => self.call_current_script(frame_index, name, args),
+            "текущийсценарий" => {
+                let logical = self.context_frame(frame_index);
+                self.call_current_script(logical, name, args)
+            }
             "стартовыйсценарий" | "entryscript" => {
-                self.call_start_script(frame_index, name, args)
+                let logical = self.context_frame(frame_index);
+                self.call_start_script(logical, name, args)
             }
             "вызватьсобытие" | "raiseevent" => {
-                self.call_raise_event(frame_index, name, args)
+                let logical = self.context_frame(frame_index);
+                self.call_raise_event(logical, name, args)
             }
             "объединитьпути" => self.call_join_paths(name, args),
             "подробноепредставлениеошибки" | "краткоепредставлениеошибки" =>
@@ -2514,30 +2599,6 @@ impl Vm {
             }
             _ => self.runtime_call_builtin_lower(name, args),
         }
-    }
-
-    pub(crate) fn root_mark(&self) -> usize {
-        self.transient_roots.len()
-    }
-
-    pub(crate) fn root_push(&mut self, value: Value) {
-        self.transient_roots.push(value);
-    }
-
-    pub(crate) fn roots_truncate(&mut self, mark: usize) {
-        self.transient_roots.truncate(mark);
-    }
-
-    pub(crate) fn eval_root_mark(&self) -> usize {
-        self.eval_roots.len()
-    }
-
-    pub(crate) fn eval_root_push(&mut self, value: Value) {
-        self.eval_roots.push(value);
-    }
-
-    pub(crate) fn eval_roots_truncate(&mut self, mark: usize) {
-        self.eval_roots.truncate(mark);
     }
 
     pub(crate) fn frame_module(&self, frame_index: usize) -> Result<ModuleId, StepError> {
@@ -2596,20 +2657,6 @@ impl Vm {
             .functions_by_lower
             .get(lower.as_ref())
             .copied()
-    }
-
-    pub(crate) fn function_param_by_value(
-        &self,
-        module: ModuleId,
-        func_id: FuncId,
-        index: usize,
-    ) -> bool {
-        self.func_meta
-            .get(module as usize)
-            .and_then(|functions| functions.get(func_id as usize))
-            .and_then(|function| function.params.get(index))
-            .map(|param| param.by_value)
-            .unwrap_or(true)
     }
 
     pub(crate) fn decode_string_value(
@@ -2700,28 +2747,48 @@ impl Vm {
         }
     }
 
+    fn module_ref_module(&mut self, value: Value) -> Option<ModuleId> {
+        let object_id = value.as_obj()?;
+        match self.runtime.heap.get(object_id) {
+            Ok(HeapObject::ModuleRef(module)) => Some(*module),
+            _ => None,
+        }
+    }
+
+    /// Writes an exported variable of a module object (`Модуль.Переменная = ...`).
+    fn set_module_member(
+        &mut self,
+        target_module: ModuleId,
+        name: &str,
+        assigned: Value,
+    ) -> Result<(), StepError> {
+        self.ensure_module_ready(target_module)?;
+        let export = self.program.export_by_name(target_module, name).cloned();
+        let Some(export) = export else {
+            return Err(self.runtime_step_error(RuntimeError::UnknownMember(name.to_string())));
+        };
+        if export.kind != VmExportKind::Var {
+            return Err(self.runtime_step_error(RuntimeError::UnknownMember(name.to_string())));
+        }
+        let global_id = export
+            .target_symbol
+            .and_then(|symbol| self.global_for_symbol(target_module, symbol));
+        let Some(global_id) = global_id else {
+            return Err(self.runtime_step_error(RuntimeError::UnknownMember(name.to_string())));
+        };
+        match self.write_global_storage(target_module, global_id as usize, assigned) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(self.runtime_step_error(error)),
+        }
+    }
+
     pub(crate) fn get_member_value(
         &mut self,
         _frame_index: usize,
         object_value: Value,
         name: &str,
     ) -> Result<Value, StepError> {
-        let module_ref = if let Some(object_id) = object_value.as_obj() {
-            let inspected = self
-                .runtime
-                .heap
-                .get(object_id)
-                .map(|heap_object| match heap_object {
-                    HeapObject::ModuleRef(module) => Some(*module),
-                    _ => None,
-                });
-            match inspected {
-                Ok(module) => module,
-                Err(error) => return Err(self.runtime_step_error(error)),
-            }
-        } else {
-            None
-        };
+        let module_ref = self.module_ref_module(object_value);
         if let Some(target_module) = module_ref {
             let export = self.program.export_by_name(target_module, name).cloned();
             let Some(export) = export else {
@@ -2833,9 +2900,10 @@ impl Vm {
                     let Some(func_id) = self.program.function_for_symbol(module, symbol) else {
                         return Err(self.bsl_message_error(format!("Функция не найдена: {name}")));
                     };
-                    let current_module = self.frames.get(frame_index).map(|frame| frame.module);
+                    let logical = self.context_frame(frame_index);
+                    let current_module = self.frames.get(logical).map(|frame| frame.module);
                     let inherited_this = if current_module == Some(module) {
-                        self.frames.get(frame_index).and_then(|frame| frame.this)
+                        self.frames.get(logical).and_then(|frame| frame.this)
                     } else {
                         Some(self.default_instance(module)?)
                     };
@@ -3087,10 +3155,52 @@ impl Vm {
         let resolved = self.resolve_dynamic_path(frame_index, raw_path);
         let registry = self.registry.clone();
         let search_paths = self.search_paths.clone();
-        match compile_file_unit(&resolved, &registry, &search_paths) {
+        let external = self.external_module_bindings();
+        match compile_file_unit(&resolved, &registry, &search_paths, &external) {
             Ok(unit) => Ok(unit),
             Err(message) => Err(self.bsl_message_error(message)),
         }
+    }
+
+    /// Collects the module objects visible in the running program (OneScript
+    /// library modules) so dynamically compiled scripts can reference them.
+    fn external_module_bindings(&self) -> Vec<(ModuleId, ExternalModule)> {
+        let mut seen = HashMap::new();
+        let mut result = Vec::new();
+        for module in &self.program.modules {
+            for (name, module_id) in &module.module_objects {
+                if seen.contains_key(name) {
+                    continue;
+                }
+                let Some(target) = self.program.module(*module_id) else {
+                    continue;
+                };
+                let exports = target
+                    .exports
+                    .iter()
+                    .map(|export| ExportInfo {
+                        id: export.id,
+                        module: *module_id,
+                        name: export.name.clone(),
+                        kind: match export.kind {
+                            VmExportKind::Var => ExportKind::Var,
+                            VmExportKind::Method => ExportKind::Method,
+                        },
+                        params: export.params.clone(),
+                        target_symbol: export.target_symbol,
+                    })
+                    .collect();
+                seen.insert(name.clone(), *module_id);
+                result.push((
+                    *module_id,
+                    ExternalModule {
+                        name: name.clone(),
+                        exports,
+                    },
+                ));
+            }
+        }
+        result
     }
 
     fn append_compiled_unit(&mut self, unit: CompiledUnit) -> Result<ModuleId, StepError> {
@@ -3099,7 +3209,17 @@ impl Vm {
             modules,
             paths,
             entry,
+            class_symbols,
+            class_only_modules,
+            external_module_map,
         } = unit;
+        let mut module_remap: HashMap<ModuleId, ModuleId> = HashMap::new();
+        for offset in 0..modules.len() as ModuleId {
+            module_remap.insert(offset, base + offset);
+        }
+        for (local, global) in external_module_map {
+            module_remap.insert(local, global);
+        }
         for (offset, mut module) in modules.into_iter().enumerate() {
             let expected_local = offset as ModuleId;
             if module.id != expected_local {
@@ -3108,9 +3228,12 @@ impl Vm {
                     module.id
                 )));
             }
-            remap_bytecode_module_ids(&mut module.bytecode, base);
+            remap_bytecode_module_ids(&mut module.bytecode, &module_remap, base);
             for module_id in module.module_objects.values_mut() {
-                *module_id += base;
+                *module_id = module_remap
+                    .get(module_id)
+                    .copied()
+                    .unwrap_or(*module_id + base);
             }
             let global_count = module.bytecode.globals.len();
             let new_id = self.program.push_dynamic_module(module);
@@ -3166,6 +3289,17 @@ impl Vm {
             if let Some(path) = paths.get(offset).and_then(|path| path.clone()) {
                 self.program.set_module_path(new_id, path);
             }
+        }
+        for (name, module) in class_symbols {
+            let global_module = module + base;
+            self.class_registry.insert(
+                bsl_runtime::ops::lower_name(&name).into_owned(),
+                global_module,
+            );
+            self.program.class_symbols.push((name, global_module));
+        }
+        for module in class_only_modules {
+            self.program.class_only_modules.push(module + base);
         }
         Ok(base + entry)
     }
@@ -3236,6 +3370,102 @@ impl Vm {
         )
     }
 
+    pub(crate) fn snippet_registry(&self) -> &ContextRegistry {
+        &self.registry
+    }
+
+    pub(crate) fn snippet_function_shape(
+        &self,
+        module: ModuleId,
+        func_id: FuncId,
+    ) -> Result<(usize, usize, Pc), StepError> {
+        let Some(metas) = self.func_meta.get(module as usize) else {
+            return Err(StepError::Internal(format!("Неизвестный модуль: {module}")));
+        };
+        let Some(meta) = metas.get(func_id as usize) else {
+            let name = self.module_name(module);
+            return Err(StepError::Internal(format!(
+                "Неизвестная функция {func_id} в модуле '{name}'"
+            )));
+        };
+        if meta.id != func_id {
+            let name = self.module_name(module);
+            return Err(StepError::Internal(format!(
+                "Идентификатор функции {} не совпадает с {func_id} в модуле '{name}'",
+                meta.id
+            )));
+        }
+        Ok((meta.register_count, meta.slot_count, meta.entry_pc))
+    }
+
+    pub(crate) fn push_snippet_module_slot(&mut self, module: VmModule) -> ModuleId {
+        let id = self.program.push_snippet_module(module);
+        let (instrs, constants, meta, global_count) = {
+            let module = self.program.module(id).expect("just pushed snippet module");
+            let (instrs, constants, meta) = build_module_caches(module);
+            (instrs, constants, meta, module.bytecode.globals.len())
+        };
+        self.instr_cache.push(instrs);
+        self.constant_cache.push(constants);
+        self.func_meta.push(meta);
+        self.globals
+            .push(vec![SlotStorage::Value(Value::undefined()); global_count]);
+        self.module_states.push(ModuleState::Initialized);
+        self.default_instances.push(None);
+        id
+    }
+
+    pub(crate) fn replace_snippet_module_slot(&mut self, id: ModuleId, module: VmModule) {
+        self.reset_snippet_module_slot(id);
+        self.program.replace_snippet_module(id, module);
+        let (instrs, constants, meta, global_count) = {
+            let module = self.program.module(id).expect("snippet module slot exists");
+            let (instrs, constants, meta) = build_module_caches(module);
+            (instrs, constants, meta, module.bytecode.globals.len())
+        };
+        let index = id as usize;
+        if let Some(slot) = self.instr_cache.get_mut(index) {
+            *slot = instrs;
+        }
+        if let Some(slot) = self.constant_cache.get_mut(index) {
+            *slot = constants;
+        }
+        if let Some(slot) = self.func_meta.get_mut(index) {
+            *slot = meta;
+        }
+        if let Some(slot) = self.globals.get_mut(index) {
+            *slot = vec![SlotStorage::Value(Value::undefined()); global_count];
+        }
+        if let Some(slot) = self.module_states.get_mut(index) {
+            *slot = ModuleState::Initialized;
+        }
+        if let Some(slot) = self.default_instances.get_mut(index) {
+            *slot = None;
+        }
+    }
+
+    pub(crate) fn reset_snippet_module_slot(&mut self, id: ModuleId) {
+        let index = id as usize;
+        if let Some(slot) = self.instr_cache.get_mut(index) {
+            slot.clear();
+        }
+        if let Some(slot) = self.constant_cache.get_mut(index) {
+            slot.clear();
+        }
+        if let Some(slot) = self.func_meta.get_mut(index) {
+            slot.clear();
+        }
+        if let Some(slot) = self.globals.get_mut(index) {
+            slot.clear();
+        }
+        if let Some(slot) = self.module_states.get_mut(index) {
+            *slot = ModuleState::Initialized;
+        }
+        if let Some(slot) = self.default_instances.get_mut(index) {
+            *slot = None;
+        }
+    }
+
     fn collect_roots(&self) -> Vec<Value> {
         let mut roots = Vec::new();
         for frame in &self.frames {
@@ -3254,6 +3484,16 @@ impl Vm {
             for value in &frame.caught_stack {
                 roots.push(*value);
             }
+            if let Some(snippet) = &frame.snippet {
+                for cell in snippet.locals.values() {
+                    roots.push(Value::ref_value(*cell));
+                }
+                for binding in snippet.bindings.values() {
+                    if let EvalBinding::Cell(cell) = binding {
+                        roots.push(Value::ref_value(*cell));
+                    }
+                }
+            }
         }
         for module_globals in &self.globals {
             for slot in module_globals {
@@ -3268,9 +3508,6 @@ impl Vm {
         roots.extend(self.runtime.type_cache_roots());
         roots.extend(self.runtime.event_roots());
         for value in &self.transient_roots {
-            roots.push(*value);
-        }
-        for value in &self.eval_roots {
             roots.push(*value);
         }
         for module_constants in &self.constant_cache {
@@ -3318,6 +3555,40 @@ fn push_slot_root(roots: &mut Vec<Value>, slot: &SlotStorage) {
     }
 }
 
+type ModuleCaches = (
+    Vec<Vec<Rc<BytecodeInstr>>>,
+    Vec<Vec<Option<Value>>>,
+    Vec<FuncMeta>,
+);
+
+fn build_module_caches(module: &VmModule) -> ModuleCaches {
+    let instrs = module
+        .bytecode
+        .functions
+        .iter()
+        .map(|function| {
+            function
+                .ops
+                .iter()
+                .map(|op| Rc::new(op.instr.clone()))
+                .collect()
+        })
+        .collect();
+    let constants = module
+        .bytecode
+        .functions
+        .iter()
+        .map(|function| vec![None; function.constants.len()])
+        .collect();
+    let meta = module
+        .bytecode
+        .functions
+        .iter()
+        .map(build_func_meta)
+        .collect();
+    (instrs, constants, meta)
+}
+
 fn names_equal(left: &str, right: &str) -> bool {
     if left == right || left.eq_ignore_ascii_case(right) {
         return true;
@@ -3327,9 +3598,14 @@ fn names_equal(left: &str, right: &str) -> bool {
         .eq(right.chars().flat_map(char::to_lowercase))
 }
 
-fn remap_bytecode_module_ids(bytecode: &mut BytecodeModule, base: ModuleId) {
+fn remap_bytecode_module_ids(
+    bytecode: &mut BytecodeModule,
+    remap: &HashMap<ModuleId, ModuleId>,
+    base: ModuleId,
+) {
+    let map = |id: ModuleId| remap.get(&id).copied().unwrap_or(id + base);
     if let Some(id) = bytecode.module_id {
-        bytecode.module_id = Some(id + base);
+        bytecode.module_id = Some(map(id));
     }
     for function in &mut bytecode.functions {
         for op in &mut function.ops {
@@ -3337,13 +3613,13 @@ fn remap_bytecode_module_ids(bytecode: &mut BytecodeModule, base: ModuleId) {
                 BytecodeInstr::ModuleRef { module, .. }
                 | BytecodeInstr::ImportedVar { module, .. }
                 | BytecodeInstr::ImportedMethodRef { module, .. } => {
-                    *module += base;
+                    *module = map(*module);
                 }
                 BytecodeInstr::Call {
                     target: BytecodeCallTarget::Imported { module, .. },
                     ..
                 } => {
-                    *module += base;
+                    *module = map(*module);
                 }
                 _ => {}
             }

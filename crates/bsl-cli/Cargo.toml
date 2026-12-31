@@ -16,6 +16,6 @@ name = "bslco"
 path = "src/main.rs"
 
 [dependencies]
-bsl-conformance = { path = "../bsl-conformance" }
+bsl-host = { path = "../bsl-host" }
 bsl-llvm = { path = "../bsl-llvm" }
 bsl-syntax = { path = "../bsl-syntax" }

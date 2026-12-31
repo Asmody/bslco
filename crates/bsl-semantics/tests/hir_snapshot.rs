@@ -32,6 +32,7 @@ fn render_expr(expr: &HirExpr) -> String {
         HirExpr::Null { .. } => "Null".to_string(),
         HirExpr::Omitted { .. } => "<omitted>".to_string(),
         HirExpr::Var { symbol, name, .. } => format!("var#{symbol}:{name}"),
+        HirExpr::EvalName { name, .. } => format!("eval:{name}"),
         HirExpr::This { .. } => "this".to_string(),
         HirExpr::MethodRef { symbol, name, .. } => format!("method-ref#{symbol}:{name}"),
         HirExpr::GlobalFunctionRef { name, .. } => format!("global:{name}"),
@@ -49,6 +50,7 @@ fn render_expr(expr: &HirExpr) -> String {
                 HirCallTarget::GlobalFunction { name, .. } => format!("global:{name}"),
                 HirCallTarget::ImportedMethod { name, .. } => format!("imported:{name}"),
                 HirCallTarget::Dynamic(callee) => render_expr(callee),
+                HirCallTarget::EvalName { name } => format!("eval-call:{name}"),
             };
             let args: Vec<_> = args.iter().map(render_expr).collect();
             format!("{callee}({})", args.join(", "))
@@ -138,6 +140,9 @@ fn render_stmts(stmts: &[HirStmt], indent: usize, out: &mut String) {
         match stmt {
             HirStmt::VarDecl { symbols, .. } => {
                 out.push_str(&format!("{pad}var-decl {symbols:?}\n"));
+            }
+            HirStmt::EvalDeclare { names, .. } => {
+                out.push_str(&format!("{pad}eval-declare {names:?}\n"));
             }
             HirStmt::Assign { target, value, .. } => {
                 out.push_str(&format!(

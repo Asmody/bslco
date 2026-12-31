@@ -136,6 +136,11 @@ pub enum HirStmt {
         handler: HirExpr,
         span: Span,
     },
+    /// `Перем` inside a dynamic snippet: names are resolved at runtime.
+    EvalDeclare {
+        names: Vec<String>,
+        span: Span,
+    },
 }
 
 impl HirStmt {
@@ -157,7 +162,8 @@ impl HirStmt {
             | HirStmt::Label { span, .. }
             | HirStmt::Execute { span, .. }
             | HirStmt::AddHandler { span, .. }
-            | HirStmt::RemoveHandler { span, .. } => *span,
+            | HirStmt::RemoveHandler { span, .. }
+            | HirStmt::EvalDeclare { span, .. } => *span,
         }
     }
 }
@@ -298,6 +304,12 @@ pub enum HirExpr {
         fields: Vec<HirStructField>,
         span: Span,
     },
+    /// Identifier in a dynamic snippet: resolved through the runtime
+    /// snippet/caller frame environment.
+    EvalName {
+        name: String,
+        span: Span,
+    },
 }
 
 impl HirExpr {
@@ -326,7 +338,8 @@ impl HirExpr {
             | HirExpr::Unary { span, .. }
             | HirExpr::Binary { span, .. }
             | HirExpr::ArrayLiteral { span, .. }
-            | HirExpr::StructLiteral { span, .. } => *span,
+            | HirExpr::StructLiteral { span, .. }
+            | HirExpr::EvalName { span, .. } => *span,
         }
     }
 }
@@ -347,6 +360,10 @@ pub enum HirCallTarget {
         name: String,
     },
     Dynamic(Box<HirExpr>),
+    /// Call by identifier inside a dynamic snippet.
+    EvalName {
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -4,17 +4,17 @@ fn defines_fn(source: &str, symbol: &str) -> bool {
 
 fn runtime_sources() -> String {
     [
-        include_str!("../src/runtime/mod.rs"),
-        include_str!("../src/runtime/members.rs"),
-        include_str!("../src/runtime/objects.rs"),
-        include_str!("../src/runtime/builtin_dispatch.rs"),
+        include_str!("../../bsl-rt-stdlib/src/runtime/mod.rs"),
+        include_str!("../../bsl-rt-stdlib/src/runtime/members.rs"),
+        include_str!("../../bsl-rt-stdlib/src/runtime/objects.rs"),
+        include_str!("../../bsl-rt-stdlib/src/runtime/builtin_dispatch.rs"),
     ]
     .concat()
 }
 
 #[test]
 fn streams_owns_text_io_protocol() {
-    let streams = include_str!("../src/streams.rs");
+    let streams = include_str!("../../bsl-rt-stdlib/src/streams.rs");
     let runtime = runtime_sources();
     for symbol in [
         "call_text_writer_method",
@@ -37,7 +37,7 @@ fn streams_owns_text_io_protocol() {
 
 #[test]
 fn process_owns_process_env_and_exit_builtins() {
-    let process = include_str!("../src/process.rs");
+    let process = include_str!("../../bsl-rt-stdlib/src/process.rs");
     let runtime = runtime_sources();
     for symbol in [
         "builtin_pause",
@@ -55,7 +55,7 @@ fn process_owns_process_env_and_exit_builtins() {
 
 #[test]
 fn filesystem_owns_file_protocol_and_builtins() {
-    let filesystem = include_str!("../src/filesystem.rs");
+    let filesystem = include_str!("../../bsl-rt-stdlib/src/filesystem.rs");
     let runtime = runtime_sources();
     for symbol in [
         "is_file_method",
@@ -84,8 +84,8 @@ fn filesystem_owns_file_protocol_and_builtins() {
 
 #[test]
 fn datetime_and_math_own_time_and_math_builtins() {
-    let datetime = include_str!("../src/datetime.rs");
-    let math = include_str!("../src/math.rs");
+    let datetime = include_str!("../../bsl-rt-stdlib/src/datetime.rs");
+    let math = include_str!("../../bsl-rt-stdlib/src/math.rs");
     let runtime = runtime_sources();
     for symbol in [
         "builtin_date",

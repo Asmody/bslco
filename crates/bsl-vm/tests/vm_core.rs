@@ -428,3 +428,79 @@ fn failed_module_init_is_reported_again_not_as_a_cycle() {
         "second access must report the real init failure, got {second:?}"
     );
 }
+
+#[test]
+fn constant_empty_for_loop_skips_body_and_keeps_counter_init() {
+    let source = "Функция Ф() Экспорт\n\
+                      З = 0;\n\
+                      Для Сч = 1 По 0 Цикл\n\
+                          Попытка\n\
+                              З = З + 1;\n\
+                              Прервать;\n\
+                          Исключение\n\
+                              З = 100;\n\
+                          КонецПопытки;\n\
+                      КонецЦикла;\n\
+                      Возврат Сч * 100 + З;\n\
+                  КонецФункции";
+    let files = [("main.os", source)];
+    let result = run_export(&files, "main", "Ф", vec![]).unwrap();
+    assert_eq!(
+        result.as_int(),
+        Some(100),
+        "counter must be initialized to 1, body and handler must not run"
+    );
+}
+
+#[test]
+fn folded_constant_conditions_match_runtime_truthiness() {
+    let source = "Функция Ф() Экспорт\n\
+                      Р = 0;\n\
+                      Если \"\" Тогда Р = Р + 1; КонецЕсли;\n\
+                      Если \"abc\" Тогда Р = Р + 10; КонецЕсли;\n\
+                      Если 0.0 Тогда Р = Р + 100; КонецЕсли;\n\
+                      Если 0.1 Тогда Р = Р + 1000; КонецЕсли;\n\
+                      Если Неопределено Тогда Р = Р + 10000; КонецЕсли;\n\
+                      Возврат Р;\n\
+                  КонецФункции";
+    let files = [("main.os", source)];
+    let result = run_export(&files, "main", "Ф", vec![]).unwrap();
+    assert_eq!(result.as_int(), Some(1010));
+}
+
+#[test]
+fn folded_decimal_string_constants_and_unfolded_errors_match_runtime() {
+    let source = "Функция Стр() Экспорт\n\
+                      Возврат \"a\"\"b\" + \"c\";\n\
+                  КонецФункции\n\
+                  Функция Число() Экспорт\n\
+                      Возврат 1 / 2;\n\
+                  КонецФункции\n\
+                  Функция Булево() Экспорт\n\
+                      Возврат 0.1 + 0.2 = 0.3;\n\
+                  КонецФункции\n\
+                  Функция Ошибка() Экспорт\n\
+                      Возврат 1e38 + 1e38;\n\
+                  КонецФункции";
+    let files = [("main.os", source)];
+    let mut vm = build_vm(&files);
+
+    let text = vm.call_export("main", "Стр", vec![]).unwrap();
+    assert_eq!(value_to_string(&vm.runtime().heap, text).unwrap(), "a\"bc");
+
+    let number = vm.call_export("main", "Число", vec![]).unwrap();
+    assert_eq!(value_to_string(&vm.runtime().heap, number).unwrap(), "0.5");
+
+    let flag = vm.call_export("main", "Булево", vec![]).unwrap();
+    assert_eq!(flag.as_bool(), Some(true));
+
+    let error = vm.call_export("main", "Ошибка", vec![]).unwrap_err();
+    let message = match error {
+        VmError::BslException { message, .. } => message,
+        other => panic!("expected BSL exception, got {other:?}"),
+    };
+    assert!(
+        message.contains("Переполнение"),
+        "decimal overflow must survive folding: {message}"
+    );
+}

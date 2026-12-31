@@ -86,6 +86,27 @@ fn command_line_args_and_exit_code_work_for_run_script() {
 }
 
 #[test]
+fn exit_is_not_catchable_by_bsl_try() {
+    let dir = temp_dir("exit_uncatchable");
+    let script = dir.join("exit_catch.os");
+    fs::write(
+        &script,
+        "Сообщить(\"before\");\n\
+         Попытка\n\
+             ЗавершитьРаботу(7);\n\
+         Исключение\n\
+             Сообщить(\"caught\");\n\
+         КонецПопытки;\n\
+         Сообщить(\"after\");\n",
+    )
+    .unwrap();
+    let run = run_script_file_with_args(&script, &[]).expect("run");
+    assert_eq!(run.output.trim(), "before");
+    assert_eq!(run.outcome, ScriptOutcome::Exit(7));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn exit_is_rejected_in_test_mode() {
     let dir = temp_dir("exit_test");
     let script = dir.join("exit_test.os");
