@@ -4,7 +4,7 @@ use bsl_syntax::{Diagnostic, DiagnosticBag, MethodKind, Module};
 
 use crate::binder::{bind_module_with_imports, BindContext};
 use crate::hir::*;
-use crate::module_graph::{ModuleGraph, ModuleId};
+use crate::module_graph::{ModuleGraph, ModuleId, ModuleSymbolKind};
 use crate::registry::{names_equal, ContextRegistry};
 use crate::symbols::{ParamInfo, SymbolId};
 
@@ -32,6 +32,15 @@ pub struct ModuleExports {
     pub exports: Vec<ExportInfo>,
 }
 
+/// An already-loaded module exposed as an ambient module object to a
+/// separately compiled script (dynamic `ЗагрузитьСценарий`/`Выполнить` sees
+/// the running session's OneScript library modules).
+#[derive(Debug, Clone)]
+pub struct ExternalModule {
+    pub name: String,
+    pub exports: Vec<ExportInfo>,
+}
+
 #[derive(Debug, Clone)]
 pub struct LinkedProgram {
     /// Bound HIR modules, indexed by `ModuleId`; length equals the number of
@@ -40,6 +49,12 @@ pub struct LinkedProgram {
     /// Exports of each module, indexed by `ModuleId`; length equals the number
     /// of modules in the source `ModuleGraph`.
     pub exports: Vec<ModuleExports>,
+    /// Class symbols of loaded OneScript libraries: `(name, module)` pairs
+    /// usable with `Новый Имя` / `Новый("Имя")`.
+    pub class_symbols: Vec<(String, ModuleId)>,
+    /// Class-only library modules: their bodies are not executed at module
+    /// initialization time (OneScript runs them per `Новый` instance).
+    pub class_only_modules: Vec<ModuleId>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -56,14 +71,18 @@ impl LinkedProgram {
 }
 
 pub fn bind_graph(graph: &ModuleGraph, registry: &ContextRegistry) -> LinkedProgram {
+    bind_graph_with_external(graph, registry, &[])
+}
+
+pub fn bind_graph_with_external(
+    graph: &ModuleGraph,
+    registry: &ContextRegistry,
+    external_modules: &[ExternalModule],
+) -> LinkedProgram {
     let mut exports = Vec::with_capacity(graph.modules.len());
     let mut next_export = 0u32;
     for loaded in &graph.modules {
-        let module_name = loaded
-            .path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| format!("module_{}", loaded.id));
+        let module_name = loaded.export_name();
         let mut infos = Vec::new();
         collect_exports(&loaded.ast, loaded.id, &mut next_export, &mut infos);
         exports.push(ModuleExports {
@@ -77,6 +96,73 @@ pub fn bind_graph(graph: &ModuleGraph, registry: &ContextRegistry) -> LinkedProg
     diagnostics.extend(graph.diagnostics.iter().cloned());
     let exports_by_id: HashMap<ModuleId, &ModuleExports> =
         exports.iter().map(|e| (e.module, e)).collect();
+    let modules_by_id: HashMap<ModuleId, &crate::module_graph::LoadedModule> =
+        graph.modules.iter().map(|m| (m.id, m)).collect();
+
+    // OneScript library packages expose their modules and classes globally:
+    // a library loaded anywhere in the graph makes all its module symbols
+    // visible as module objects and all its class symbols as types.
+    let mut global_module_objects: Vec<(String, ModuleId)> = Vec::new();
+    let mut class_symbols: Vec<(String, ModuleId)> = Vec::new();
+    let class_only_modules: Vec<ModuleId> = graph
+        .modules
+        .iter()
+        .filter(|module| {
+            module.library.is_some()
+                && !module.symbols.is_empty()
+                && module
+                    .symbols
+                    .iter()
+                    .all(|symbol| symbol.kind == ModuleSymbolKind::Class)
+        })
+        .map(|module| module.id)
+        .collect();
+    for loaded in &graph.modules {
+        if loaded.library.is_none() {
+            continue;
+        }
+        for symbol in &loaded.symbols {
+            match symbol.kind {
+                ModuleSymbolKind::Module => {
+                    let key = symbol.name.to_lowercase();
+                    if !global_module_objects
+                        .iter()
+                        .any(|(existing, _)| existing == &key)
+                    {
+                        global_module_objects.push((key, loaded.id));
+                    }
+                }
+                ModuleSymbolKind::Class => {
+                    let key = symbol.name.to_lowercase();
+                    if !class_symbols
+                        .iter()
+                        .any(|(existing, _)| existing.eq_ignore_ascii_case(&key))
+                    {
+                        class_symbols.push((symbol.name.clone(), loaded.id));
+                    }
+                }
+            }
+        }
+    }
+
+    let external_base = graph.modules.len() as ModuleId;
+    let mut binding_exports = exports.clone();
+    for (index, external) in external_modules.iter().enumerate() {
+        let placeholder = external_base + index as ModuleId;
+        binding_exports.push(ModuleExports {
+            module: placeholder,
+            name: external.name.clone(),
+            exports: external
+                .exports
+                .iter()
+                .map(|export| ExportInfo {
+                    module: placeholder,
+                    ..export.clone()
+                })
+                .collect(),
+        });
+    }
+
     let mut modules = Vec::with_capacity(graph.modules.len());
     for loaded in &graph.modules {
         let mut import_objects = HashMap::new();
@@ -95,18 +181,27 @@ pub fn bind_graph(graph: &ModuleGraph, registry: &ContextRegistry) -> LinkedProg
                     .into_iter()
                     .chain(resolved.extra_targets.iter().copied());
                 for module_id in module_ids {
-                    if let Some(export_module) = exports_by_id.get(&module_id) {
-                        if !export_module.name.eq_ignore_ascii_case("package-loader") {
-                            import_objects.insert(export_module.name.to_lowercase(), module_id);
-                        }
-                    }
+                    add_imported_module_objects(
+                        module_id,
+                        &modules_by_id,
+                        &exports_by_id,
+                        &mut import_objects,
+                    );
                 }
             }
+        }
+        for (key, module_id) in &global_module_objects {
+            import_objects.entry(key.clone()).or_insert(*module_id);
+        }
+        for (index, external) in external_modules.iter().enumerate() {
+            import_objects
+                .entry(external.name.to_lowercase())
+                .or_insert(external_base + index as ModuleId);
         }
         let context = BindContext {
             imports: hir_imports,
             module_objects: import_objects,
-            exports: &exports,
+            exports: &binding_exports,
         };
         let result = bind_module_with_imports(&loaded.ast, registry, &context);
         diagnostics.extend(result.diagnostics);
@@ -137,7 +232,36 @@ pub fn bind_graph(graph: &ModuleGraph, registry: &ContextRegistry) -> LinkedProg
     LinkedProgram {
         modules,
         exports,
+        class_symbols,
+        class_only_modules,
         diagnostics: items,
+    }
+}
+
+/// Registers the module objects provided by an imported file/directory target.
+/// OneScript library classes are types only and are not added as module
+/// objects; library modules use their declared symbol name. Ordinary modules
+/// keep the file-stem naming used by bslco.
+fn add_imported_module_objects(
+    module_id: ModuleId,
+    modules_by_id: &HashMap<ModuleId, &crate::module_graph::LoadedModule>,
+    exports_by_id: &HashMap<ModuleId, &ModuleExports>,
+    import_objects: &mut HashMap<String, ModuleId>,
+) {
+    if let Some(target) = modules_by_id.get(&module_id) {
+        if !target.symbols.is_empty() {
+            for symbol in &target.symbols {
+                if symbol.kind == ModuleSymbolKind::Module {
+                    import_objects.insert(symbol.name.to_lowercase(), module_id);
+                }
+            }
+            return;
+        }
+    }
+    if let Some(export_module) = exports_by_id.get(&module_id) {
+        if !export_module.name.eq_ignore_ascii_case("package-loader") {
+            import_objects.insert(export_module.name.to_lowercase(), module_id);
+        }
     }
 }
 

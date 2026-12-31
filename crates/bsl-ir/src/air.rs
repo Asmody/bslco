@@ -50,6 +50,9 @@ pub struct AirFunction {
     pub name: String,
     pub symbol: Option<SymbolId>,
     pub annotations: Vec<Annotation>,
+    /// `true` for `Функция` declarations (`false` for `Процедура` and
+    /// internal entry/thunk functions).
+    pub is_function: bool,
     pub params: Vec<AirParam>,
     pub slots: Vec<AirSlot>,
     pub value_count: u32,
@@ -213,6 +216,21 @@ pub enum AirInstr {
     Execute {
         code: ValueId,
     },
+    EvalNameGet {
+        dest: ValueId,
+        name: String,
+    },
+    EvalNameSet {
+        name: String,
+        value: ValueId,
+    },
+    EvalNameRef {
+        dest: ValueId,
+        name: String,
+    },
+    EvalNameDeclare {
+        name: String,
+    },
     AddHandler {
         event: ValueId,
         handler: ValueId,
@@ -257,6 +275,9 @@ pub enum AirCallTarget {
         name: String,
     },
     Dynamic(ValueId),
+    EvalName {
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

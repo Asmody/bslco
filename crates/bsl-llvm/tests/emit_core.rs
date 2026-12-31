@@ -108,6 +108,8 @@ fn compile_single(source: &str) -> (LinkedProgram, Vec<AirModule>) {
     let program = LinkedProgram {
         modules: vec![bound.module],
         exports: vec![exports],
+        class_symbols: Vec::new(),
+        class_only_modules: Vec::new(),
         diagnostics: Vec::new(),
     };
     (program, vec![lowered.module])
@@ -279,6 +281,7 @@ fn module_with_instr(instr: AirInstr, value_count: u32) -> AirModule {
             name: "Ф".to_string(),
             symbol: None,
             annotations: Vec::new(),
+            is_function: false,
             params: Vec::new(),
             slots: Vec::new(),
             value_count,
@@ -718,6 +721,7 @@ fn all_unary_and_binary_operation_discriminants_are_emitted() {
             name: "Ф".to_string(),
             symbol: None,
             annotations: Vec::new(),
+            is_function: false,
             params: Vec::new(),
             slots: Vec::new(),
             value_count: 3,
@@ -877,6 +881,7 @@ fn ref_ops_and_this_are_emitted() {
             name: "Ф".to_string(),
             symbol: None,
             annotations: Vec::new(),
+            is_function: false,
             params: Vec::new(),
             slots: vec![AirSlot {
                 name: "Л".to_string(),
@@ -1929,6 +1934,76 @@ fn unsupported_air_instructions_are_rejected_deterministically() {
                     second,
                     "unsupported error must be deterministic"
                 );
+            }
+            other => panic!("expected Unsupported for {label}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn unsupported_air_eval_name_instructions_are_rejected() {
+    let cases: Vec<(&str, AirInstr, u32)> = vec![
+        (
+            "EvalNameGet",
+            AirInstr::EvalNameGet {
+                dest: 0,
+                name: "х".to_string(),
+            },
+            1,
+        ),
+        (
+            "EvalNameSet",
+            AirInstr::EvalNameSet {
+                name: "х".to_string(),
+                value: 0,
+            },
+            1,
+        ),
+        (
+            "EvalNameRef",
+            AirInstr::EvalNameRef {
+                dest: 0,
+                name: "х".to_string(),
+            },
+            1,
+        ),
+        (
+            "EvalNameDeclare",
+            AirInstr::EvalNameDeclare {
+                name: "х".to_string(),
+            },
+            0,
+        ),
+        (
+            "Call(EvalName",
+            AirInstr::Call {
+                dest: Some(0),
+                target: AirCallTarget::EvalName {
+                    name: "Ф".to_string(),
+                },
+                args: Vec::new(),
+            },
+            1,
+        ),
+    ];
+    for (label, instr, value_count) in cases {
+        let result = emit_handcrafted(module_with_instr(instr, value_count));
+        match result {
+            Err(LlvmError::Unsupported(message)) => {
+                assert!(
+                    message.contains(label),
+                    "message {message:?} for {label} should name the instruction"
+                );
+                assert!(
+                    message.contains("unsupported AIR"),
+                    "message {message:?} for {label} must include unsupported AIR"
+                );
+                assert!(
+                    message.contains("static AOT"),
+                    "message {message:?} for {label} must include static AOT"
+                );
+                assert!(message.contains("main"), "{message}");
+                assert!(message.contains("Ф"), "{message}");
             }
             other => panic!("expected Unsupported for {label}, got {other:?}"),
         }

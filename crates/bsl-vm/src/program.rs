@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use bsl_ir::{BytecodeModule, FuncId, GlobalId};
-use bsl_semantics::{ExportId, ExportKind, LinkedProgram, ModuleId, SymbolId};
+use bsl_semantics::{ExportId, ExportKind, LinkedProgram, ModuleId, ParamInfo, SymbolId};
 
 use crate::error::VmBuildError;
 
@@ -18,6 +18,9 @@ pub struct VmExport {
     pub name: String,
     pub kind: VmExportKind,
     pub target_symbol: Option<SymbolId>,
+    /// Export signature, retained so dynamically compiled scripts can be
+    /// bound against already-loaded modules (arity checks).
+    pub params: Vec<ParamInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +49,11 @@ pub struct VmProgram {
     pub start_script_path: Option<PathBuf>,
     /// Lowercase module-name index for O(1) `module_by_name` lookups.
     pub module_by_lower: HashMap<String, ModuleId>,
+    /// Class symbols of loaded OneScript libraries: `(name, module)` pairs.
+    pub class_symbols: Vec<(String, ModuleId)>,
+    /// Class-only library modules whose bodies run per instance, not at
+    /// module initialization.
+    pub class_only_modules: Vec<ModuleId>,
 }
 
 impl VmProgram {
@@ -103,6 +111,7 @@ impl VmProgram {
                                 ExportKind::Method => VmExportKind::Method,
                             },
                             target_symbol: export.target_symbol,
+                            params: export.params.clone(),
                         })
                         .collect()
                 })
@@ -181,6 +190,8 @@ impl VmProgram {
             module_paths,
             start_script_path: None,
             module_by_lower,
+            class_symbols: program.class_symbols.clone(),
+            class_only_modules: program.class_only_modules.clone(),
         })
     }
 
@@ -219,6 +230,27 @@ impl VmProgram {
         self.module_paths.push(None);
         self.module_by_lower.entry(lower).or_insert(id);
         id
+    }
+
+    /// Appends an internal dynamic snippet module without registering its name
+    /// in the module-name index.
+    pub fn push_snippet_module(&mut self, mut module: VmModule) -> ModuleId {
+        let id = self.modules.len() as ModuleId;
+        module.id = id;
+        self.modules.push(module);
+        self.module_paths.push(None);
+        id
+    }
+
+    /// Replaces the contents of an existing snippet module slot.
+    pub fn replace_snippet_module(&mut self, id: ModuleId, mut module: VmModule) {
+        let index = id as usize;
+        module.id = id;
+        self.modules[index] = module;
+        if index >= self.module_paths.len() {
+            self.module_paths.resize(index + 1, None);
+        }
+        self.module_paths[index] = None;
     }
 
     pub fn module(&self, id: ModuleId) -> Option<&VmModule> {

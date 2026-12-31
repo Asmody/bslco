@@ -11,17 +11,23 @@ use crate::vm::Vm;
 struct ParamMeta {
     name: String,
     annotations: Vec<Annotation>,
+    by_value: bool,
+    optional: bool,
+    default_thunk: Option<bsl_ir::FuncId>,
 }
 
 struct MethodMeta {
     name: String,
     annotations: Vec<Annotation>,
     params: Vec<ParamMeta>,
+    is_function: bool,
+    export: bool,
 }
 
 struct GlobalMeta {
     name: String,
     annotations: Vec<Annotation>,
+    export: bool,
 }
 
 pub(crate) fn call_reflector_method(
@@ -53,7 +59,7 @@ pub(crate) fn call_reflector_method(
                 }
             };
             let methods = reflector_methods_metadata(vm, module);
-            let result = build_methods_table(vm.runtime_mut(), &methods);
+            let result = build_methods_table(vm, module, &methods);
             match result {
                 Ok(value) => Ok(value),
                 Err(error) => Err(vm.runtime_step_error(error)),
@@ -120,10 +126,16 @@ fn reflector_enum_values(vm: &Vm, target: Value) -> Option<Vec<String>> {
 }
 
 fn reflector_methods_metadata(vm: &Vm, module: ModuleId) -> Vec<MethodMeta> {
-    let Some(module) = vm.program().module(module) else {
+    let Some(program_module) = vm.program().module(module) else {
         return Vec::new();
     };
-    module
+    let exported: Vec<String> = program_module
+        .exports
+        .iter()
+        .filter(|export| export.kind == crate::program::VmExportKind::Method)
+        .map(|export| export.name.to_lowercase())
+        .collect();
+    program_module
         .bytecode
         .functions
         .iter()
@@ -137,8 +149,13 @@ fn reflector_methods_metadata(vm: &Vm, module: ModuleId) -> Vec<MethodMeta> {
                 .map(|param| ParamMeta {
                     name: param.name.clone(),
                     annotations: param.annotations.clone(),
+                    by_value: param.by_value,
+                    optional: param.optional,
+                    default_thunk: param.default_thunk,
                 })
                 .collect(),
+            is_function: function.is_function,
+            export: exported.contains(&function.name.to_lowercase()),
         })
         .collect()
 }
@@ -155,33 +172,60 @@ fn reflector_globals_metadata(vm: &Vm, module: ModuleId, include_all: bool) -> V
         .map(|global| GlobalMeta {
             name: global.name.clone(),
             annotations: global.annotations.clone(),
+            export: global.export,
         })
         .collect()
 }
 
 fn build_methods_table(
-    runtime: &mut Runtime,
+    vm: &mut Vm,
+    module: ModuleId,
     methods: &[MethodMeta],
 ) -> Result<Value, RuntimeError> {
-    let table = new_table_with_columns(runtime, &["Имя", "Аннотации", "Параметры"])?;
-    for method in methods {
-        let name = runtime.alloc_string(&method.name);
-        let annotations = build_annotations_table(runtime, &method.annotations)?;
-        let params = build_params_table(runtime, &method.params)?;
-        append_table_row(runtime, table, vec![name, annotations, params])?;
-    }
-    Ok(table)
+    let table = new_table_with_columns(
+        vm.runtime_mut(),
+        &[
+            "Имя",
+            "КоличествоПараметров",
+            "ЭтоФункция",
+            "Аннотации",
+            "Параметры",
+            "Экспорт",
+        ],
+    )?;
+    let root_start = vm.transient_roots.len();
+    vm.transient_roots.push(table);
+    let result = (|| -> Result<Value, RuntimeError> {
+        for method in methods {
+            let params = build_params_table(vm, module, &method.params)?;
+            let runtime = vm.runtime_mut();
+            let name = runtime.alloc_string(&method.name);
+            let count = Value::int(method.params.len() as i64);
+            let is_function = Value::bool(method.is_function);
+            let annotations = build_annotations_table(runtime, &method.annotations)?;
+            let is_export = Value::bool(method.export);
+            append_table_row(
+                runtime,
+                table,
+                vec![name, count, is_function, annotations, params, is_export],
+            )?;
+        }
+        Ok(table)
+    })();
+    vm.transient_roots.truncate(root_start);
+    result
 }
 
 fn build_properties_table(
     runtime: &mut Runtime,
     globals: &[GlobalMeta],
 ) -> Result<Value, RuntimeError> {
-    let table = new_table_with_columns(runtime, &["Имя", "Аннотации"])?;
+    let table = new_table_with_columns(runtime, &["Имя", "Аннотации", "Экспорт"])?;
     for global in globals {
         let name = runtime.alloc_string(&global.name);
         let annotations = build_annotations_table(runtime, &global.annotations)?;
-        append_table_row(runtime, table, vec![name, annotations])?;
+        let is_export = Value::bool(global.export);
+        append_table_row(runtime, table, vec![name, annotations, is_export])?;
     }
     Ok(table)
 }
@@ -198,14 +242,47 @@ fn build_enum_properties_table(
     Ok(table)
 }
 
-fn build_params_table(runtime: &mut Runtime, params: &[ParamMeta]) -> Result<Value, RuntimeError> {
-    let table = new_table_with_columns(runtime, &["Имя", "Аннотации"])?;
-    for param in params {
-        let name = runtime.alloc_string(&param.name);
-        let annotations = build_annotations_table(runtime, &param.annotations)?;
-        append_table_row(runtime, table, vec![name, annotations])?;
-    }
-    Ok(table)
+fn build_params_table(
+    vm: &mut Vm,
+    module: ModuleId,
+    params: &[ParamMeta],
+) -> Result<Value, RuntimeError> {
+    let table = new_table_with_columns(
+        vm.runtime_mut(),
+        &[
+            "Имя",
+            "ПоЗначению",
+            "ЕстьЗначениеПоУмолчанию",
+            "ЗначениеПоУмолчанию",
+            "Аннотации",
+        ],
+    )?;
+    let root_start = vm.transient_roots.len();
+    vm.transient_roots.push(table);
+    let result = (|| -> Result<Value, RuntimeError> {
+        for param in params {
+            let default_value = match param.default_thunk {
+                Some(thunk) => match vm.call_function_with_this(module, thunk, &[], None) {
+                    Ok(value) => value,
+                    Err(_) => Value::undefined(),
+                },
+                None => Value::undefined(),
+            };
+            let runtime = vm.runtime_mut();
+            let name = runtime.alloc_string(&param.name);
+            let by_value = Value::bool(param.by_value);
+            let has_default = Value::bool(param.optional);
+            let annotations = build_annotations_table(runtime, &param.annotations)?;
+            append_table_row(
+                runtime,
+                table,
+                vec![name, by_value, has_default, default_value, annotations],
+            )?;
+        }
+        Ok(table)
+    })();
+    vm.transient_roots.truncate(root_start);
+    result
 }
 
 fn append_annotation_row(

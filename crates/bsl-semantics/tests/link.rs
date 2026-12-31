@@ -619,3 +619,72 @@ fn imported_var_argument_is_by_value() {
     }
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn assignment_to_imported_module_variable_is_a_member_set_on_module_ref() {
+    let dir = temp_dir("import_assign");
+    let program = bind_two(
+        &dir,
+        "#Использовать lib\nlib.Значение = 5;",
+        "Перем Значение Экспорт;",
+    );
+    assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+    let main = main_module(&program);
+    match &main.body[0] {
+        bsl_semantics::HirStmt::Assign {
+            target: HirExpr::Member { object, name, .. },
+            ..
+        } => {
+            assert_eq!(name, "Значение");
+            assert!(
+                matches!(object.as_ref(), HirExpr::ModuleRef { .. }),
+                "expected ModuleRef target, got {object:?}"
+            );
+        }
+        other => panic!("expected member assignment, got {other:?}"),
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn library_manifest_binds_module_objects_and_class_types() {
+    let dir = temp_dir("library_manifest_link");
+    fs::create_dir_all(dir.join("lib")).unwrap();
+    write(
+        &dir,
+        "lib/lib.config",
+        "<package-def>\
+         <module name=\"Модуль\" file=\"mod.os\"/>\
+         <class name=\"Класс\" file=\"cls.os\"/>\
+         </package-def>",
+    );
+    write(
+        &dir,
+        "lib/mod.os",
+        "Функция Ф() Экспорт\n    Возврат 1;\nКонецФункции",
+    );
+    write(&dir, "lib/cls.os", "Перем П Экспорт;");
+    let entry = write(
+        &dir,
+        "main.os",
+        "#Использовать \"lib\"\n\
+         Процедура П()\n\
+             А = Модуль.Ф();\n\
+         КонецПроцедуры",
+    );
+    let graph = ModuleLoader::new(Vec::new()).load(&entry).unwrap();
+    let program = bind_graph(&graph, &ContextRegistry::new());
+    assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+    let main = main_module(&program);
+    assert!(main.module_objects.contains_key("модуль"));
+    assert!(!main.module_objects.contains_key("класс"));
+    assert!(
+        program
+            .class_symbols
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("Класс")),
+        "class symbol must be registered: {:?}",
+        program.class_symbols
+    );
+    let _ = fs::remove_dir_all(dir);
+}

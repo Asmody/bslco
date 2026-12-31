@@ -1384,8 +1384,9 @@ impl<'a> Parser<'a> {
                 );
             } else {
                 match parse_import_path(args) {
-                    Ok(path) => self.module_imports.push(Import {
+                    Ok((path, quoted)) => self.module_imports.push(Import {
                         path,
+                        quoted,
                         span: token.span,
                     }),
                     Err((code, message)) => self.error(token.span, code, message),
@@ -1654,7 +1655,7 @@ pub(crate) fn strip_directive_comment(line: &str) -> &str {
     line.trim_end()
 }
 
-fn parse_import_path(args: &str) -> Result<String, (&'static str, &'static str)> {
+fn parse_import_path(args: &str) -> Result<(String, bool), (&'static str, &'static str)> {
     let args = args.trim();
     if args.is_empty() {
         return Err((
@@ -1685,7 +1686,7 @@ fn parse_import_path(args: &str) -> Result<String, (&'static str, &'static str)>
                         "Ожидалось имя библиотеки после #Использовать",
                     ));
                 }
-                return Ok(path);
+                return Ok((path, true));
             }
             let ch = rest[index..].chars().next().expect("valid UTF-8");
             path.push(ch);
@@ -1704,7 +1705,7 @@ fn parse_import_path(args: &str) -> Result<String, (&'static str, &'static str)>
             "Лишние аргументы у директивы #Использовать",
         ));
     }
-    Ok(path.to_string())
+    Ok((path.to_string(), false))
 }
 
 fn is_valid_region_name(name: &str) -> bool {

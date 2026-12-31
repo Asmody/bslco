@@ -32,6 +32,8 @@ impl CompiledSource {
             module_paths: self.module_paths,
             start_script_path: None,
             module_by_lower,
+            class_symbols: Vec::new(),
+            class_only_modules: Vec::new(),
         }
     }
 }
@@ -48,6 +50,7 @@ fn build_exports(module: &HirModule) -> Vec<VmExport> {
             name: var.name.clone(),
             kind: VmExportKind::Var,
             target_symbol: Some(var.symbol),
+            params: Vec::new(),
         });
         next_export += 1;
     }
@@ -60,6 +63,16 @@ fn build_exports(module: &HirModule) -> Vec<VmExport> {
             name: method.name.clone(),
             kind: VmExportKind::Method,
             target_symbol: Some(method.symbol),
+            params: method
+                .params
+                .iter()
+                .map(|param| bsl_semantics::ParamInfo {
+                    name: param.name.clone(),
+                    by_value: param.by_value,
+                    optional: param.default.is_some(),
+                    variadic: false,
+                })
+                .collect(),
         });
         next_export += 1;
     }

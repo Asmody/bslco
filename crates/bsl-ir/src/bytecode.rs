@@ -25,6 +25,9 @@ pub struct BytecodeFunction {
     pub name: String,
     pub symbol: Option<SymbolId>,
     pub annotations: Vec<Annotation>,
+    /// `true` for `Функция` declarations (`false` for `Процедура` and
+    /// internal entry/thunk functions).
+    pub is_function: bool,
     pub params: Vec<AirParam>,
     pub slots: Vec<AirSlot>,
     pub register_count: u32,
@@ -92,6 +95,9 @@ pub enum BytecodeCallTarget {
         name: Rc<str>,
     },
     Dynamic(Reg),
+    EvalName {
+        name: Rc<str>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -224,6 +230,21 @@ pub enum BytecodeInstr {
     },
     Execute {
         code: Reg,
+    },
+    EvalNameGet {
+        dest: Reg,
+        name: Rc<str>,
+    },
+    EvalNameSet {
+        name: Rc<str>,
+        value: Reg,
+    },
+    EvalNameRef {
+        dest: Reg,
+        name: Rc<str>,
+    },
+    EvalNameDeclare {
+        name: Rc<str>,
     },
     AddHandler {
         event: Reg,
@@ -382,6 +403,7 @@ fn encode_function(function: &AirFunction) -> BytecodeFunction {
         name: function.name.clone(),
         symbol: function.symbol,
         annotations: function.annotations.clone(),
+        is_function: function.is_function,
         params: function.params.clone(),
         slots: function.slots.clone(),
         register_count: function.value_count,
@@ -561,6 +583,21 @@ fn encode_instr(
             args: Rc::from(args.as_slice()),
         },
         AirInstr::Execute { code } => BytecodeInstr::Execute { code: *code },
+        AirInstr::EvalNameGet { dest, name } => BytecodeInstr::EvalNameGet {
+            dest: *dest,
+            name: Rc::from(name.as_str()),
+        },
+        AirInstr::EvalNameSet { name, value } => BytecodeInstr::EvalNameSet {
+            name: Rc::from(name.as_str()),
+            value: *value,
+        },
+        AirInstr::EvalNameRef { dest, name } => BytecodeInstr::EvalNameRef {
+            dest: *dest,
+            name: Rc::from(name.as_str()),
+        },
+        AirInstr::EvalNameDeclare { name } => BytecodeInstr::EvalNameDeclare {
+            name: Rc::from(name.as_str()),
+        },
         AirInstr::AddHandler { event, handler } => BytecodeInstr::AddHandler {
             event: *event,
             handler: *handler,
@@ -610,6 +647,9 @@ fn encode_call_target(target: &AirCallTarget) -> BytecodeCallTarget {
             name: Rc::from(name.as_str()),
         },
         AirCallTarget::Dynamic(reg) => BytecodeCallTarget::Dynamic(*reg),
+        AirCallTarget::EvalName { name } => BytecodeCallTarget::EvalName {
+            name: Rc::from(name.as_str()),
+        },
     }
 }
 
@@ -720,6 +760,19 @@ fn check_pc(pc: Pc, function: &BytecodeFunction, errors: &mut Vec<BytecodeValida
     }
 }
 
+fn check_eval_name(
+    name: &str,
+    function: &BytecodeFunction,
+    errors: &mut Vec<BytecodeValidationError>,
+) {
+    if name.is_empty() {
+        errors.push(BytecodeValidationError::new(
+            "bytecode.empty_eval_name",
+            format!("Empty eval name in {}", function.name),
+        ));
+    }
+}
+
 fn check_slot(
     slot: &SlotRef,
     module: &BytecodeModule,
@@ -806,6 +859,19 @@ fn validate_instr(
         | BytecodeInstr::ImportedMethodRef { dest, .. }
         | BytecodeInstr::Execute { code: dest }
         | BytecodeInstr::CatchException { dest } => check_reg(*dest, function, errors),
+        BytecodeInstr::EvalNameGet { dest, name } => {
+            check_reg(*dest, function, errors);
+            check_eval_name(name, function, errors);
+        }
+        BytecodeInstr::EvalNameSet { name, value } => {
+            check_eval_name(name, function, errors);
+            check_reg(*value, function, errors);
+        }
+        BytecodeInstr::EvalNameRef { dest, name } => {
+            check_reg(*dest, function, errors);
+            check_eval_name(name, function, errors);
+        }
+        BytecodeInstr::EvalNameDeclare { name } => check_eval_name(name, function, errors),
         BytecodeInstr::MemberGet { dest, object, .. } => {
             check_reg(*dest, function, errors);
             check_reg(*object, function, errors);
@@ -836,8 +902,10 @@ fn validate_instr(
             if let Some(dest) = dest {
                 check_reg(*dest, function, errors);
             }
-            if let BytecodeCallTarget::Dynamic(callee) = target {
-                check_reg(*callee, function, errors);
+            match target {
+                BytecodeCallTarget::Dynamic(callee) => check_reg(*callee, function, errors),
+                BytecodeCallTarget::EvalName { name } => check_eval_name(name, function, errors),
+                _ => {}
             }
             for arg in args.iter() {
                 check_reg(*arg, function, errors);

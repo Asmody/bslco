@@ -61,6 +61,8 @@ fn compile_single(source: &str) -> (LinkedProgram, Vec<AirModule>) {
             name: "main".to_string(),
             exports: Vec::new(),
         }],
+        class_symbols: Vec::new(),
+        class_only_modules: Vec::new(),
         diagnostics: Vec::new(),
     };
     (program, vec![lowered.module])
@@ -258,6 +260,7 @@ fn simple_function(id: u32, name: &str) -> AirFunction {
         name: name.to_string(),
         symbol: None,
         annotations: Vec::new(),
+        is_function: false,
         params: Vec::new(),
         slots: Vec::new(),
         value_count: 0,
@@ -363,6 +366,7 @@ fn advanced_module() -> AirModule {
             name: "Ф".to_string(),
             symbol: None,
             annotations: Vec::new(),
+            is_function: false,
             params: Vec::new(),
             slots: Vec::new(),
             value_count: 11,
@@ -974,6 +978,8 @@ fn main_ir_handles_empty_program() {
     let program = LinkedProgram {
         modules: Vec::new(),
         exports: Vec::new(),
+        class_symbols: Vec::new(),
+        class_only_modules: Vec::new(),
         diagnostics: Vec::new(),
     };
     let emitted = emit_program_core(&program, &[], AotTarget::WindowsX64Msvc)
@@ -1176,6 +1182,8 @@ fn clang_compiles_advanced_ops_main_and_real_programs() {
     let program = LinkedProgram {
         modules: Vec::new(),
         exports: Vec::new(),
+        class_symbols: Vec::new(),
+        class_only_modules: Vec::new(),
         diagnostics: Vec::new(),
     };
     cases.push((

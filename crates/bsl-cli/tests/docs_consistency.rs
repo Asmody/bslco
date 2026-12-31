@@ -35,11 +35,11 @@ fn architecture_doc_has_required_sections() {
         assert_contains(&text, section, "docs/architecture.md");
     }
     for needle in [
-        "AOT/VM = 0.24x",
+        "AOT/VM = 0.23x",
         "VM/OneScript = 0.42x",
         "AOT/OneScript = 0.10x",
         "§7.4",
-        "2026-12-28-review-fixes-compute-benchmarks.md",
+        "2026-12-31-compute-benchmarks.md",
     ] {
         assert_contains(&text, needle, "docs/architecture.md (benchmark/DoD notes)");
     }
@@ -50,20 +50,22 @@ fn architecture_doc_has_required_sections() {
 }
 
 #[test]
-fn readme_documents_release_state_and_limitations() {
+fn readme_documents_build_cli_aot_benchmarks_and_license() {
     let readme = read_repo_file("README.md");
     for needle in [
-        "bslco run <script.os>",
-        "1.4.0",
+        "## Сборка",
+        "## CLI",
+        "## AOT-сборка",
+        "## Бенчмарки",
+        "## Документация",
+        "## Лицензия",
+        "## Благодарности",
+        "bslco run <script.os> [args...]",
+        "1.5.0",
         "docs/architecture.md",
         "docs/versioning.md",
         "docs/decisions/2026-12-27-aot-dynamic-code-policy.md",
-        "docs/benchmarks/2026-12-28-review-fixes-compute-benchmarks.md",
-        "docs/benchmarks/2026-12-28-benchmark.md",
-        "54 эталонных файла / 742 теста",
-        "26 файлов / 297 тестов",
-        "M4c",
-        "full-profile",
+        "docs/benchmarks/2026-12-31-compute-benchmarks.md",
         "AOT/OneScript = 0.10x",
         "LICENSE-MIT",
         "LICENSE-APACHE",
@@ -76,6 +78,7 @@ fn readme_documents_release_state_and_limitations() {
 fn changelog_has_v1_release_entry() {
     let changelog = read_repo_file("CHANGELOG.md");
     assert_contains(&changelog, "## [1.0.0] - 2026-12-29", "CHANGELOG.md");
+    assert_contains(&changelog, "## [1.5.0] - 2026-12-31", "CHANGELOG.md");
     assert_contains(&changelog, "## [Unreleased]", "CHANGELOG.md");
     assert_contains(&changelog, "Ограничения v1", "CHANGELOG.md");
     assert_contains(&changelog, "docs/versioning.md", "CHANGELOG.md");

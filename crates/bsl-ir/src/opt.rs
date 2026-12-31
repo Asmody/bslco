@@ -1,5 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet, VecDeque};
 
+use bsl_literal::{
+    decode_string_literal, encode_string_literal, parse_number_literal, parse_number_text, Decimal,
+    ParsedNumber,
+};
 use bsl_syntax::{BinaryOp, UnaryOp};
 
 use crate::air::*;
@@ -20,13 +25,233 @@ pub fn optimize_module_in_place(module: &mut AirModule) {
 
 pub fn optimize_function(function: &mut AirFunction) {
     for _ in 0..8 {
-        let mut changed = fold_constants_and_branches(function);
+        let mut changed = propagate_slot_constants(function);
+        changed |= fold_constants_and_branches(function);
         changed |= eliminate_dead_pure_ops(function);
         changed |= remove_unreachable_blocks(function);
         if !changed {
             break;
         }
     }
+}
+
+/// Forward constant propagation over local slots and the CFG.
+///
+/// Only local slots whose address is never taken (`RefMakeSlot`) and that are
+/// not by-reference parameters are tracked: a call or alias cannot mutate
+/// them, so a constant written on every reaching path is still that constant
+/// at a `SlotGet`. `Execute` may mutate any local visible by name, so it
+/// clears all tracked slot facts. Facts are not propagated over unwind edges
+/// or into handler blocks except from handler entry (unknown) and normal
+/// successors of the handler body.
+fn propagate_slot_constants(function: &mut AirFunction) -> bool {
+    let block_count = function.blocks.len();
+    if block_count == 0 || function.entry as usize >= block_count {
+        return false;
+    }
+    let safe_slots = collect_propagatable_slots(function);
+    let mut in_states: Vec<Option<HashMap<SlotId, AirConst>>> = vec![None; block_count];
+    in_states[function.entry as usize] = Some(HashMap::new());
+    for (index, block) in function.blocks.iter().enumerate() {
+        if block.handler {
+            in_states[index] = Some(HashMap::new());
+        }
+    }
+    let mut queue: VecDeque<usize> = in_states
+        .iter()
+        .enumerate()
+        .filter_map(|(index, state)| state.as_ref().map(|_| index))
+        .collect();
+    while let Some(index) = queue.pop_front() {
+        let Some(state) = in_states[index].clone() else {
+            continue;
+        };
+        let out_state = simulate_slot_state(&function.blocks[index].ops, state, &safe_slots);
+        let successors: Vec<usize> = match &function.blocks[index].terminator {
+            AirTerminator::Jump(target) => vec![*target as usize],
+            AirTerminator::Branch {
+                then_block,
+                else_block,
+                ..
+            } => vec![*then_block as usize, *else_block as usize],
+            _ => Vec::new(),
+        };
+        for successor in successors {
+            if successor >= block_count {
+                continue;
+            }
+            let changed = match &mut in_states[successor] {
+                None => {
+                    in_states[successor] = Some(out_state.clone());
+                    true
+                }
+                Some(existing) => merge_slot_states(existing, &out_state),
+            };
+            if changed {
+                queue.push_back(successor);
+            }
+        }
+    }
+
+    let mut changed = false;
+    for (index, block) in function.blocks.iter_mut().enumerate() {
+        let Some(state) = in_states[index].clone() else {
+            continue;
+        };
+        if rewrite_slot_constants(&mut block.ops, state, &safe_slots) {
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn collect_propagatable_slots(function: &AirFunction) -> HashSet<SlotId> {
+    let mut excluded: HashSet<SlotId> = function
+        .params
+        .iter()
+        .filter(|param| !param.by_value)
+        .map(|param| param.slot)
+        .collect();
+    for block in &function.blocks {
+        for op in &block.ops {
+            if let AirInstr::RefMakeSlot {
+                slot: SlotRef::Local(slot),
+                ..
+            } = &op.instr
+            {
+                excluded.insert(*slot);
+            }
+        }
+    }
+    function
+        .slots
+        .iter()
+        .enumerate()
+        .filter_map(|(index, _)| {
+            let slot = index as SlotId;
+            (!excluded.contains(&slot)).then_some(slot)
+        })
+        .collect()
+}
+
+fn propagatable_slot_index(slot: &SlotRef, safe_slots: &HashSet<SlotId>) -> Option<SlotId> {
+    match slot {
+        SlotRef::Local(index) if safe_slots.contains(index) => Some(*index),
+        _ => None,
+    }
+}
+
+fn merge_slot_states(
+    existing: &mut HashMap<SlotId, AirConst>,
+    incoming: &HashMap<SlotId, AirConst>,
+) -> bool {
+    let before = existing.len();
+    existing.retain(|slot, value| incoming.get(slot) == Some(value));
+    existing.len() != before
+}
+
+fn simulate_slot_state(
+    ops: &[AirOp],
+    mut state: HashMap<SlotId, AirConst>,
+    safe_slots: &HashSet<SlotId>,
+) -> HashMap<SlotId, AirConst> {
+    let mut values: HashMap<ValueId, AirConst> = HashMap::new();
+    for op in ops {
+        match &op.instr {
+            AirInstr::Const { dest, value } => {
+                values.insert(*dest, value.clone());
+            }
+            AirInstr::SlotSet { slot, value } => {
+                if let Some(slot) = propagatable_slot_index(slot, safe_slots) {
+                    match values.get(value) {
+                        Some(constant) => {
+                            state.insert(slot, constant.clone());
+                        }
+                        None => {
+                            state.remove(&slot);
+                        }
+                    }
+                }
+            }
+            AirInstr::SlotGet { dest, slot } => {
+                if let Some(slot) = propagatable_slot_index(slot, safe_slots) {
+                    if let Some(constant) = state.get(&slot) {
+                        values.insert(*dest, constant.clone());
+                    }
+                }
+            }
+            _ if instr_invalidates_local_slot_facts(&op.instr) => {
+                state.clear();
+            }
+            _ => {}
+        }
+    }
+    state
+}
+
+/// `Execute` and dynamic calls can run a snippet rooted at the current frame,
+/// which resolves and rewrites local slots by name (`EvalNameSet`/by-ref
+/// arguments). The builtin `Вычислить`/`Eval` is the direct such call;
+/// dynamic call targets may hold a reference to it, so they are conservative.
+fn instr_invalidates_local_slot_facts(instr: &AirInstr) -> bool {
+    match instr {
+        AirInstr::Execute { .. } => true,
+        AirInstr::Call { target, .. } => match target {
+            AirCallTarget::Method { .. } | AirCallTarget::Imported { .. } => false,
+            AirCallTarget::Dynamic(_) | AirCallTarget::EvalName { .. } => true,
+            AirCallTarget::Global { name, .. } => {
+                let lower = name.to_lowercase();
+                lower == "вычислить" || lower == "eval"
+            }
+        },
+        _ => false,
+    }
+}
+
+fn rewrite_slot_constants(
+    ops: &mut [AirOp],
+    mut state: HashMap<SlotId, AirConst>,
+    safe_slots: &HashSet<SlotId>,
+) -> bool {
+    let mut values: HashMap<ValueId, AirConst> = HashMap::new();
+    let mut changed = false;
+    for op in ops {
+        let replacement = match &op.instr {
+            AirInstr::Const { dest, value } => {
+                values.insert(*dest, value.clone());
+                None
+            }
+            AirInstr::SlotSet { slot, value } => {
+                if let Some(slot) = propagatable_slot_index(slot, safe_slots) {
+                    match values.get(value) {
+                        Some(constant) => {
+                            state.insert(slot, constant.clone());
+                        }
+                        None => {
+                            state.remove(&slot);
+                        }
+                    }
+                }
+                None
+            }
+            AirInstr::SlotGet { dest, slot } => propagatable_slot_index(slot, safe_slots)
+                .and_then(|slot| state.get(&slot).cloned().map(|constant| (*dest, constant))),
+            _ if instr_invalidates_local_slot_facts(&op.instr) => {
+                state.clear();
+                None
+            }
+            _ => None,
+        };
+        if let Some((dest, constant)) = replacement {
+            op.instr = AirInstr::Const {
+                dest,
+                value: constant.clone(),
+            };
+            values.insert(dest, constant);
+            changed = true;
+        }
+    }
+    changed
 }
 
 fn fold_constants_and_branches(function: &mut AirFunction) -> bool {
@@ -39,28 +264,19 @@ fn fold_constants_and_branches(function: &mut AirFunction) -> bool {
                     constants.insert(*dest, value.clone());
                     None
                 }
-                AirInstr::ToBool { dest, value } => match constants.get(value) {
-                    Some(AirConst::Bool(b)) => Some((*dest, AirConst::Bool(*b))),
-                    Some(AirConst::Number(raw)) => {
-                        parse_int_const(raw).map(|value| (*dest, AirConst::Bool(value != 0)))
-                    }
-                    _ => None,
-                },
+                AirInstr::ToBool { dest, value } => constants
+                    .get(value)
+                    .and_then(const_truthiness)
+                    .map(|truthy| (*dest, AirConst::Bool(truthy))),
                 AirInstr::Unary { dest, op, operand } => match (op, constants.get(operand)) {
-                    (UnaryOp::Not, Some(AirConst::Bool(b))) => Some((*dest, AirConst::Bool(!*b))),
-                    (UnaryOp::Not, Some(AirConst::Number(raw))) => {
-                        parse_int_const(raw).map(|value| (*dest, AirConst::Bool(value == 0)))
+                    (UnaryOp::Not, Some(constant)) => {
+                        const_truthiness(constant).map(|truthy| (*dest, AirConst::Bool(!truthy)))
                     }
-                    (UnaryOp::Plus, Some(constant @ AirConst::Number(raw))) => {
-                        parse_int_const(raw).map(|_| (*dest, constant.clone()))
+                    (UnaryOp::Plus, Some(AirConst::Number(raw))) => {
+                        fold_unary_number(UnaryOp::Plus, raw).map(|value| (*dest, value))
                     }
                     (UnaryOp::Minus, Some(AirConst::Number(raw))) => {
-                        parse_int_const(raw).and_then(|value| {
-                            // i64::MIN negation produces a Decimal at runtime.
-                            value
-                                .checked_neg()
-                                .map(|negated| (*dest, AirConst::Number(negated.to_string())))
-                        })
+                        fold_unary_number(UnaryOp::Minus, raw).map(|value| (*dest, value))
                     }
                     _ => None,
                 },
@@ -111,71 +327,231 @@ fn fold_constants_and_branches(function: &mut AirFunction) -> bool {
     changed
 }
 
-fn simple_string_literal_inner(raw: &str) -> Option<&str> {
-    let inner = raw.strip_prefix('"')?.strip_suffix('"')?;
-    if inner.contains('"') || inner.contains('\n') || inner.contains('\r') {
-        return None;
+/// Mirrors runtime `bsl_rt_core::ops::to_bool` for constants that can be
+/// decoded without raising. Returns `None` when runtime evaluation would
+/// throw or when the rule is not known to match runtime semantics.
+fn const_truthiness(constant: &AirConst) -> Option<bool> {
+    match constant {
+        AirConst::Undefined | AirConst::Null | AirConst::Omitted => Some(false),
+        AirConst::Bool(value) => Some(*value),
+        AirConst::Number(raw) => match parse_number_text(raw.trim()).ok()? {
+            ParsedNumber::Int(value) => Some(value != 0),
+            ParsedNumber::Decimal(decimal) => Some(!decimal.is_zero()),
+        },
+        AirConst::String(raw) => decode_string_literal(raw).ok().map(|text| !text.is_empty()),
+        AirConst::Date(raw) => date_literal_truthiness(raw),
     }
-    Some(inner)
 }
 
-fn parse_int_const(raw: &str) -> Option<i64> {
-    let text = raw.trim();
-    if text.contains('.') || text.contains('e') || text.contains('E') {
+fn date_literal_truthiness(raw: &str) -> Option<bool> {
+    let digits = date_literal_digits(raw);
+    if !date_digits_are_valid(&digits) {
         return None;
     }
-    text.parse::<i64>().ok()
+    Some(digits.iter().any(|&digit| digit != 0))
+}
+
+#[derive(Clone, Copy)]
+enum NumericConst {
+    Int(i64),
+    Decimal(Decimal),
+}
+
+impl NumericConst {
+    fn to_decimal(self) -> Decimal {
+        match self {
+            NumericConst::Int(value) => Decimal::from_i64(value),
+            NumericConst::Decimal(decimal) => decimal,
+        }
+    }
+}
+
+fn parse_numeric_const(raw: &str) -> Option<NumericConst> {
+    match parse_number_text(raw.trim()).ok()? {
+        ParsedNumber::Int(value) => Some(NumericConst::Int(value)),
+        ParsedNumber::Decimal(decimal) => Some(NumericConst::Decimal(decimal)),
+    }
+}
+
+fn encode_decimal_const(decimal: Decimal) -> AirConst {
+    let mut text = decimal.to_string();
+    if !text.contains('.') && !text.contains('e') && !text.contains('E') {
+        // Keep the Decimal tag on runtime decode instead of narrowing to Int.
+        text.push_str(".0");
+    }
+    AirConst::Number(text)
+}
+
+fn numeric_const_op(op: BinaryOp) -> bool {
+    matches!(
+        op,
+        BinaryOp::Add
+            | BinaryOp::Sub
+            | BinaryOp::Mul
+            | BinaryOp::Div
+            | BinaryOp::Mod
+            | BinaryOp::Eq
+            | BinaryOp::NotEq
+            | BinaryOp::Lt
+            | BinaryOp::Le
+            | BinaryOp::Gt
+            | BinaryOp::Ge
+    )
+}
+
+fn fold_unary_number(op: UnaryOp, raw: &str) -> Option<AirConst> {
+    match parse_number_text(raw.trim()).ok()? {
+        ParsedNumber::Int(value) => match op {
+            UnaryOp::Plus => Some(AirConst::Number(value.to_string())),
+            UnaryOp::Minus => {
+                if let Some(negated) = value.checked_neg() {
+                    Some(AirConst::Number(negated.to_string()))
+                } else {
+                    // Negating i64::MIN produces a Decimal at runtime.
+                    let negated = Decimal::from_i64(value).neg().ok()?;
+                    Some(encode_decimal_const(negated))
+                }
+            }
+            UnaryOp::Not => None,
+        },
+        ParsedNumber::Decimal(decimal) => match op {
+            UnaryOp::Plus => Some(encode_decimal_const(decimal)),
+            UnaryOp::Minus => {
+                let negated = decimal.neg().ok()?;
+                Some(encode_decimal_const(negated))
+            }
+            UnaryOp::Not => None,
+        },
+    }
+}
+
+fn fold_numeric_binary(op: BinaryOp, left: NumericConst, right: NumericConst) -> Option<AirConst> {
+    match op {
+        BinaryOp::Add => {
+            if let (NumericConst::Int(a), NumericConst::Int(b)) = (left, right) {
+                if let Some(value) = a.checked_add(b) {
+                    return Some(AirConst::Number(value.to_string()));
+                }
+            }
+            let sum = left.to_decimal().add(&right.to_decimal()).ok()?;
+            Some(encode_decimal_const(sum))
+        }
+        BinaryOp::Sub => {
+            if let (NumericConst::Int(a), NumericConst::Int(b)) = (left, right) {
+                if let Some(value) = a.checked_sub(b) {
+                    return Some(AirConst::Number(value.to_string()));
+                }
+            }
+            let difference = left.to_decimal().sub(&right.to_decimal()).ok()?;
+            Some(encode_decimal_const(difference))
+        }
+        BinaryOp::Mul => {
+            if let (NumericConst::Int(a), NumericConst::Int(b)) = (left, right) {
+                if let Some(value) = a.checked_mul(b) {
+                    return Some(AirConst::Number(value.to_string()));
+                }
+            }
+            let product = left.to_decimal().mul(&right.to_decimal()).ok()?;
+            Some(encode_decimal_const(product))
+        }
+        BinaryOp::Div => {
+            let right_is_zero = match right {
+                NumericConst::Int(value) => value == 0,
+                NumericConst::Decimal(decimal) => decimal.is_zero(),
+            };
+            if right_is_zero {
+                return None;
+            }
+            if let (NumericConst::Int(a), NumericConst::Int(b)) = (left, right) {
+                if let Some(quotient) = a.checked_div(b) {
+                    if a.checked_rem(b) == Some(0) {
+                        return Some(AirConst::Number(quotient.to_string()));
+                    }
+                }
+            }
+            let quotient = left.to_decimal().div(&right.to_decimal()).ok()?;
+            Some(encode_decimal_const(quotient))
+        }
+        BinaryOp::Mod => {
+            let right_is_zero = match right {
+                NumericConst::Int(value) => value == 0,
+                NumericConst::Decimal(decimal) => decimal.is_zero(),
+            };
+            if right_is_zero {
+                return None;
+            }
+            if let (NumericConst::Int(a), NumericConst::Int(b)) = (left, right) {
+                return Some(AirConst::Number(a.checked_rem(b).unwrap_or(0).to_string()));
+            }
+            let remainder = left.to_decimal().rem(&right.to_decimal()).ok()?;
+            Some(encode_decimal_const(remainder))
+        }
+        BinaryOp::Eq
+        | BinaryOp::NotEq
+        | BinaryOp::Lt
+        | BinaryOp::Le
+        | BinaryOp::Gt
+        | BinaryOp::Ge => {
+            let ordering = compare_numeric(left, right);
+            let result = match op {
+                BinaryOp::Eq => ordering == Ordering::Equal,
+                BinaryOp::NotEq => ordering != Ordering::Equal,
+                BinaryOp::Lt => ordering == Ordering::Less,
+                BinaryOp::Le => ordering != Ordering::Greater,
+                BinaryOp::Gt => ordering == Ordering::Greater,
+                BinaryOp::Ge => ordering != Ordering::Less,
+                _ => unreachable!(),
+            };
+            Some(AirConst::Bool(result))
+        }
+        BinaryOp::And | BinaryOp::Or => None,
+    }
+}
+
+fn compare_numeric(left: NumericConst, right: NumericConst) -> Ordering {
+    match (left, right) {
+        (NumericConst::Int(a), NumericConst::Int(b)) => a.cmp(&b),
+        _ => left.to_decimal().compare(&right.to_decimal()),
+    }
+}
+
+fn string_cmp_units(left_raw: &str, right_raw: &str) -> Option<Ordering> {
+    let left = decode_string_literal(left_raw).ok()?;
+    let right = decode_string_literal(right_raw).ok()?;
+    Some(left.encode_utf16().cmp(right.encode_utf16()))
 }
 
 fn fold_binary(op: BinaryOp, left: &AirConst, right: &AirConst) -> Option<AirConst> {
     if let (AirConst::Number(a), AirConst::Number(b)) = (left, right) {
-        let a = parse_int_const(a)?;
-        let b = parse_int_const(b)?;
-        let folded = match op {
-            BinaryOp::Add => a
-                .checked_add(b)
-                .map(|value| AirConst::Number(value.to_string())),
-            BinaryOp::Sub => a
-                .checked_sub(b)
-                .map(|value| AirConst::Number(value.to_string())),
-            BinaryOp::Mul => a
-                .checked_mul(b)
-                .map(|value| AirConst::Number(value.to_string())),
-            BinaryOp::Div => {
-                if b == 0 {
-                    None
-                } else if a.checked_rem(b) == Some(0) {
-                    a.checked_div(b)
-                        .map(|value| AirConst::Number(value.to_string()))
-                } else {
-                    // Exact integer division only; non-exact results are Decimal.
-                    None
-                }
-            }
-            BinaryOp::Mod => {
-                if b == 0 {
-                    None
-                } else {
-                    Some(AirConst::Number(a.checked_rem(b).unwrap_or(0).to_string()))
-                }
-            }
-            BinaryOp::Eq => Some(AirConst::Bool(a == b)),
-            BinaryOp::NotEq => Some(AirConst::Bool(a != b)),
-            BinaryOp::Lt => Some(AirConst::Bool(a < b)),
-            BinaryOp::Le => Some(AirConst::Bool(a <= b)),
-            BinaryOp::Gt => Some(AirConst::Bool(a > b)),
-            BinaryOp::Ge => Some(AirConst::Bool(a >= b)),
-            _ => None,
-        };
-        if folded.is_some() {
-            return folded;
+        if numeric_const_op(op) {
+            let left = parse_numeric_const(a)?;
+            let right = parse_numeric_const(b)?;
+            return fold_numeric_binary(op, left, right);
         }
     }
     match (op, left, right) {
         (BinaryOp::Add, AirConst::String(a), AirConst::String(b)) => {
-            let left = simple_string_literal_inner(a)?;
-            let right = simple_string_literal_inner(b)?;
-            Some(AirConst::String(format!("\"{left}{right}\"")))
+            let mut value = decode_string_literal(a).ok()?;
+            value.push_str(&decode_string_literal(b).ok()?);
+            Some(AirConst::String(encode_string_literal(&value)))
+        }
+        (BinaryOp::Eq, AirConst::String(a), AirConst::String(b)) => {
+            Some(AirConst::Bool(string_cmp_units(a, b)? == Ordering::Equal))
+        }
+        (BinaryOp::NotEq, AirConst::String(a), AirConst::String(b)) => {
+            Some(AirConst::Bool(string_cmp_units(a, b)? != Ordering::Equal))
+        }
+        (BinaryOp::Lt, AirConst::String(a), AirConst::String(b)) => {
+            Some(AirConst::Bool(string_cmp_units(a, b)? == Ordering::Less))
+        }
+        (BinaryOp::Le, AirConst::String(a), AirConst::String(b)) => {
+            Some(AirConst::Bool(string_cmp_units(a, b)? != Ordering::Greater))
+        }
+        (BinaryOp::Gt, AirConst::String(a), AirConst::String(b)) => {
+            Some(AirConst::Bool(string_cmp_units(a, b)? == Ordering::Greater))
+        }
+        (BinaryOp::Ge, AirConst::String(a), AirConst::String(b)) => {
+            Some(AirConst::Bool(string_cmp_units(a, b)? != Ordering::Less))
         }
         (BinaryOp::Eq, AirConst::Bool(a), AirConst::Bool(b)) => Some(AirConst::Bool(a == b)),
         (BinaryOp::NotEq, AirConst::Bool(a), AirConst::Bool(b)) => Some(AirConst::Bool(a != b)),
@@ -183,8 +559,12 @@ fn fold_binary(op: BinaryOp, left: &AirConst, right: &AirConst) -> Option<AirCon
         (BinaryOp::Eq, AirConst::Undefined, AirConst::Undefined) => Some(AirConst::Bool(true)),
         (BinaryOp::NotEq, AirConst::Null, AirConst::Null) => Some(AirConst::Bool(false)),
         (BinaryOp::NotEq, AirConst::Undefined, AirConst::Undefined) => Some(AirConst::Bool(false)),
-        (BinaryOp::And, AirConst::Bool(a), AirConst::Bool(b)) => Some(AirConst::Bool(*a && *b)),
-        (BinaryOp::Or, AirConst::Bool(a), AirConst::Bool(b)) => Some(AirConst::Bool(*a || *b)),
+        (BinaryOp::And, left, right) => Some(AirConst::Bool(
+            const_truthiness(left)? && const_truthiness(right)?,
+        )),
+        (BinaryOp::Or, left, right) => Some(AirConst::Bool(
+            const_truthiness(left)? || const_truthiness(right)?,
+        )),
         _ => None,
     }
 }
@@ -302,6 +682,12 @@ fn instr_uses(instr: &AirInstr, used: &mut HashSet<ValueId>) {
         AirInstr::Execute { code } => {
             used.insert(*code);
         }
+        AirInstr::EvalNameGet { .. }
+        | AirInstr::EvalNameRef { .. }
+        | AirInstr::EvalNameDeclare { .. } => {}
+        AirInstr::EvalNameSet { value, .. } => {
+            used.insert(*value);
+        }
         AirInstr::AddHandler { event, handler } | AirInstr::RemoveHandler { event, handler } => {
             used.insert(*event);
             used.insert(*handler);
@@ -355,162 +741,33 @@ fn eliminate_dead_pure_ops(function: &mut AirFunction) -> bool {
 }
 
 /// Returns true when decoding the constant at runtime can raise a BSL
-/// exception (invalid number/date literal). The checks mirror
-/// `parse_number_literal` / `Decimal::parse` / `parse_date_literal` in
-/// `bsl-runtime` without allocating.
+/// exception (invalid number/date literal). Number validation reuses the
+/// shared runtime parser from `bsl-literal`; date validation mirrors
+/// `parse_date_literal`.
 fn const_may_throw(value: &AirConst) -> bool {
     match value {
-        AirConst::Number(raw) => !number_literal_is_valid(raw),
+        AirConst::Number(raw) => parse_number_literal(raw).is_err(),
         AirConst::Date(raw) => !date_literal_is_valid(raw),
         AirConst::String(_) => false,
         AirConst::Undefined | AirConst::Null | AirConst::Bool(_) | AirConst::Omitted => false,
     }
 }
 
-fn number_literal_is_valid(raw: &str) -> bool {
-    let text = raw.trim();
-    let plain_integer = !text.contains('.') && !text.contains('e') && !text.contains('E');
-    if plain_integer && text.parse::<i64>().is_ok() {
-        return true;
-    }
-    decimal_parse_is_valid(text)
-}
-
-fn decimal_parse_is_valid(text: &str) -> bool {
-    const MAX_SCALE: i128 = 28;
-    let bytes = text.as_bytes();
-    if bytes.is_empty() {
-        return false;
-    }
-    let mut pos = 0usize;
-    let mut negative = false;
-    match bytes[0] {
-        b'+' => pos += 1,
-        b'-' => {
-            negative = true;
-            pos += 1;
-        }
-        _ => {}
-    }
-    let int_start = pos;
-    let mut mantissa: i128 = 0;
-    while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-        let digit = i128::from(bytes[pos] - b'0');
-        let Some(next) = mantissa
-            .checked_mul(10)
-            .and_then(|value| value.checked_add(digit))
-        else {
-            return false;
-        };
-        mantissa = next;
-        pos += 1;
-    }
-    if pos == int_start {
-        return false;
-    }
-    let mut scale: i128 = 0;
-    if pos < bytes.len() && bytes[pos] == b'.' {
-        pos += 1;
-        let frac_start = pos;
-        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-            if scale == MAX_SCALE {
-                return false;
-            }
-            let digit = i128::from(bytes[pos] - b'0');
-            let Some(next) = mantissa
-                .checked_mul(10)
-                .and_then(|value| value.checked_add(digit))
-            else {
-                return false;
-            };
-            mantissa = next;
-            pos += 1;
-            scale += 1;
-        }
-        if pos == frac_start {
-            return false;
-        }
-    }
-    if pos < bytes.len() && matches!(bytes[pos], b'e' | b'E') {
-        pos += 1;
-        let mut exponent_negative = false;
-        match bytes.get(pos) {
-            Some(b'+') => pos += 1,
-            Some(b'-') => {
-                exponent_negative = true;
-                pos += 1;
-            }
-            _ => {}
-        }
-        let exp_start = pos;
-        let mut exponent: i64 = 0;
-        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-            let digit = i64::from(bytes[pos] - b'0');
-            let Some(next) = exponent
-                .checked_mul(10)
-                .and_then(|value| value.checked_add(digit))
-            else {
-                return false;
-            };
-            exponent = next;
-            pos += 1;
-        }
-        if pos == exp_start {
-            return false;
-        }
-        let signed_exponent = if exponent_negative {
-            -exponent
-        } else {
-            exponent
-        };
-        let final_scale = scale - i128::from(signed_exponent);
-        if final_scale < 0 {
-            let extra = (-final_scale) as u128;
-            if mantissa != 0 {
-                if extra > 39 {
-                    return false;
-                }
-                let Some(factor) = pow10_checked(extra as u32) else {
-                    return false;
-                };
-                let Some(next) = mantissa.checked_mul(factor) else {
-                    return false;
-                };
-                mantissa = next;
-            }
-        } else if final_scale > MAX_SCALE {
-            return false;
-        }
-    }
-    if pos != bytes.len() {
-        return false;
-    }
-    if negative && mantissa.checked_neg().is_none() {
-        return false;
-    }
-    true
-}
-
-fn pow10_checked(exp: u32) -> Option<i128> {
-    let mut value: i128 = 1;
-    for _ in 0..exp {
-        value = value.checked_mul(10)?;
-    }
-    Some(value)
-}
-
-fn date_literal_is_valid(raw: &str) -> bool {
+fn date_literal_digits(raw: &str) -> Vec<u8> {
     let trimmed = raw.trim();
     let inner = if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
         &trimmed[1..trimmed.len() - 1]
     } else {
         trimmed
     };
-    let digits: Vec<u8> = inner
+    inner
         .bytes()
         .filter(|byte| byte.is_ascii_digit())
         .map(|byte| byte - b'0')
-        .collect();
+        .collect()
+}
+
+fn date_digits_are_valid(digits: &[u8]) -> bool {
     if !matches!(digits.len(), 8 | 12 | 14) {
         return false;
     }
@@ -537,6 +794,10 @@ fn date_literal_is_valid(raw: &str) -> bool {
         && (0..=23).contains(&hour)
         && (0..=59).contains(&minute)
         && (0..=59).contains(&second)
+}
+
+fn date_literal_is_valid(raw: &str) -> bool {
+    date_digits_are_valid(&date_literal_digits(raw))
 }
 
 fn days_in_month(year: i64, month: i64) -> i64 {

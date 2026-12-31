@@ -2,7 +2,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use bsl_ir::{encode_module, lower_program, optimize_module_in_place, AirModule, BytecodeModule};
-use bsl_semantics::{bind_graph, standard_registry, ContextRegistry, LinkedProgram, ModuleId};
+use bsl_semantics::{
+    bind_graph_with_external, standard_registry, ContextRegistry, ExternalModule, LinkedProgram,
+    ModuleId,
+};
 
 use crate::error::CompileError;
 use crate::format::{format_air_errors, format_bytecode_errors};
@@ -58,6 +61,18 @@ pub fn compile_to_air(
     registry: &ContextRegistry,
     search_paths: &[PathBuf],
 ) -> Result<CompiledProgram, CompileError> {
+    compile_to_air_with_external(path, registry, search_paths, &[])
+}
+
+/// Same as [`compile_to_air`], but additionally binds the supplied
+/// already-loaded modules as ambient module objects (used when dynamically
+/// compiling scripts inside a running VM session).
+pub fn compile_to_air_with_external(
+    path: &Path,
+    registry: &ContextRegistry,
+    search_paths: &[PathBuf],
+    external_modules: &[ExternalModule],
+) -> Result<CompiledProgram, CompileError> {
     let mut graph = ModuleLoader::new(search_paths.to_vec())
         .load(path)
         .map_err(CompileError::Io)?;
@@ -86,7 +101,7 @@ pub fn compile_to_air(
             ))
         })?;
 
-    let linked = bind_graph(&graph, registry);
+    let linked = bind_graph_with_external(&graph, registry, external_modules);
     if !linked.diagnostics.is_empty() {
         return Err(CompileError::Diagnostics {
             stage: "bind",
@@ -130,7 +145,8 @@ pub fn compile_to_air(
 
 /// Convenience wrapper used by `bslco test`/`run`/`build` and tests.
 pub fn compile_to_air_standard(path: &Path) -> Result<CompiledProgram, CompileError> {
-    compile_to_air(path, &standard_registry(), &[stdlib_path()])
+    let paths = crate::library::library_search_paths(path);
+    compile_to_air(path, &standard_registry(), &paths)
 }
 
 /// Encodes already optimized AIR modules into validated VM bytecode.

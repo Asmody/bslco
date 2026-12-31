@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use bsl_frontend::{compile_to_air, CompileError};
-use bsl_semantics::{ContextRegistry, ModuleId};
+use bsl_frontend::{compile_to_air_with_external, library_search_paths, CompileError};
+use bsl_semantics::{ContextRegistry, ExternalModule, ModuleId};
 use bsl_syntax::{Diagnostic, SourceId, SourceText};
 
 use crate::compile::program_from_compiled;
@@ -15,6 +15,11 @@ pub(crate) struct CompiledUnit {
     pub modules: Vec<VmModule>,
     pub paths: Vec<Option<PathBuf>>,
     pub entry: ModuleId,
+    pub class_symbols: Vec<(String, ModuleId)>,
+    pub class_only_modules: Vec<ModuleId>,
+    /// `(local placeholder module id, existing global module id)` pairs for
+    /// ambient modules resolved against the running VM.
+    pub external_module_map: Vec<(ModuleId, ModuleId)>,
 }
 
 /// Compiles a BSL source file through the full pipeline for dynamic
@@ -23,13 +28,35 @@ pub(crate) fn compile_file_unit(
     path: &Path,
     registry: &ContextRegistry,
     search_paths: &[PathBuf],
+    external: &[(ModuleId, ExternalModule)],
 ) -> Result<CompiledUnit, String> {
-    let compiled = compile_to_air(path, registry, search_paths).map_err(format_compile_error)?;
+    // Search directories configured for the running session (entry script
+    // config) keep priority; the dynamically loaded file's own directory
+    // config contributes only extra directories.
+    let mut paths = search_paths.to_vec();
+    for extra in library_search_paths(path) {
+        if !paths.iter().any(|existing| existing == &extra) {
+            paths.push(extra);
+        }
+    }
+    let external_modules: Vec<ExternalModule> =
+        external.iter().map(|(_, module)| module.clone()).collect();
+    let compiled = compile_to_air_with_external(path, registry, &paths, &external_modules)
+        .map_err(format_compile_error)?;
     let program = program_from_compiled(&compiled).map_err(format_compile_error)?;
+    let local_count = program.modules.len() as ModuleId;
+    let external_module_map = external
+        .iter()
+        .enumerate()
+        .map(|(index, (global, _))| (local_count + index as ModuleId, *global))
+        .collect();
     Ok(CompiledUnit {
         modules: program.modules,
         paths: program.module_paths,
         entry: compiled.entry_module,
+        class_symbols: program.class_symbols,
+        class_only_modules: program.class_only_modules,
+        external_module_map,
     })
 }
 
@@ -56,6 +83,9 @@ pub(crate) fn compile_source_unit(
             modules: compiled.modules,
             paths: compiled.module_paths,
             entry: compiled.entry,
+            class_symbols: Vec::new(),
+            class_only_modules: Vec::new(),
+            external_module_map: Vec::new(),
         }),
         Err(error) => Err(format_source_compile_error(
             &error,

@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use bsl_frontend::ModuleLoader;
-use bsl_semantics::ModuleGraph;
+use bsl_semantics::{ModuleGraph, ModuleSymbolKind};
 use bsl_syntax::Severity;
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -337,5 +337,150 @@ fn package_loader_directory_still_loads_package_loader_file() {
         .modules
         .iter()
         .any(|m| m.path.file_name().unwrap() == "extra.os"));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn manifest_library_loads_declared_modules_and_classes_with_symbols() {
+    let dir = temp_dir("manifest_lib");
+    let entry = write(&dir, "main.os", "#Использовать \"lib\"");
+    write(
+        &dir,
+        "lib/lib.config",
+        "<?xml version=\"1.0\"?>\n\
+         <package-def>\n\
+             <!-- comment -->\n\
+             <module name=\"МойМодуль\" file=\"src/mod.os\"/>\n\
+             <class name=\"МойКласс\" file=\"src/cls.os\"/>\n\
+             <class name=\"ВторойКласс\" file=\"src/cls.os\"/>\n\
+         </package-def>",
+    );
+    write(
+        &dir,
+        "lib/src/mod.os",
+        "Функция Ф() Экспорт\n    Возврат 1;\nКонецФункции",
+    );
+    write(&dir, "lib/src/cls.os", "Перем П Экспорт;");
+    write(&dir, "lib/src/ignored.os", "Перем Лишний Экспорт;");
+    let graph = ModuleLoader::new(Vec::new()).load(&entry).unwrap();
+    assert!(graph.diagnostics.is_empty(), "{:?}", graph.diagnostics);
+    assert_eq!(graph.modules.len(), 3);
+    assert!(!graph
+        .modules
+        .iter()
+        .any(|m| m.path.file_name().unwrap() == "ignored.os"));
+
+    let module = graph
+        .modules
+        .iter()
+        .find(|m| m.path.file_name().unwrap() == "mod.os")
+        .unwrap();
+    assert_eq!(module.symbols.len(), 1);
+    assert_eq!(module.symbols[0].name, "МойМодуль");
+    assert_eq!(module.symbols[0].kind, ModuleSymbolKind::Module);
+    assert!(module.library.is_some());
+
+    let class = graph
+        .modules
+        .iter()
+        .find(|m| m.path.file_name().unwrap() == "cls.os")
+        .unwrap();
+    let mut names: Vec<(&str, ModuleSymbolKind)> = class
+        .symbols
+        .iter()
+        .map(|symbol| (symbol.name.as_str(), symbol.kind))
+        .collect();
+    names.sort_by_key(|(name, _)| *name);
+    assert_eq!(
+        names,
+        vec![
+            ("ВторойКласс", ModuleSymbolKind::Class),
+            ("МойКласс", ModuleSymbolKind::Class),
+        ]
+    );
+    assert_eq!(class.library, module.library);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn convention_library_dirs_name_classes_and_modules() {
+    let dir = temp_dir("convention_lib");
+    let entry = write(&dir, "main.os", "#Использовать \"lib\"");
+    write(&dir, "lib/Классы/Кл.os", "Перем П Экспорт;");
+    write(
+        &dir,
+        "lib/Модули/Мод.os",
+        "Функция Ф() Экспорт\n    Возврат 2;\nКонецФункции",
+    );
+    write(&dir, "lib/extra.os", "Перем Лишний Экспорт;");
+    let graph = ModuleLoader::new(Vec::new()).load(&entry).unwrap();
+    assert!(graph.diagnostics.is_empty(), "{:?}", graph.diagnostics);
+
+    let class = graph
+        .modules
+        .iter()
+        .find(|m| m.path.file_name().unwrap() == "Кл.os")
+        .unwrap();
+    assert_eq!(class.symbols.len(), 1);
+    assert_eq!(class.symbols[0].name, "Кл");
+    assert_eq!(class.symbols[0].kind, ModuleSymbolKind::Class);
+    assert!(class.library.is_some());
+
+    let module = graph
+        .modules
+        .iter()
+        .find(|m| m.path.file_name().unwrap() == "Мод.os")
+        .unwrap();
+    assert_eq!(module.symbols.len(), 1);
+    assert_eq!(module.symbols[0].name, "Мод");
+    assert_eq!(module.symbols[0].kind, ModuleSymbolKind::Module);
+
+    let extra = graph
+        .modules
+        .iter()
+        .find(|m| m.path.file_name().unwrap() == "extra.os")
+        .unwrap();
+    assert!(extra.symbols.is_empty());
+    assert!(extra.library.is_none());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn quoted_relative_import_wins_over_search_path_package_loader() {
+    let dir = temp_dir("quoted_vs_search");
+    let system_lib = dir.join("system_lib");
+    fs::create_dir_all(&system_lib).unwrap();
+    fs::write(
+        system_lib.join("package-loader.os"),
+        "Перем Загрузчик Экспорт;",
+    )
+    .unwrap();
+    let package = dir.join("pkg");
+    let entry = write(&package, "main.os", "#Использовать \".\"");
+    write(
+        &package,
+        "Модули/Модуль.os",
+        "Функция Ф() Экспорт\n    Возврат 5;\nКонецФункции",
+    );
+    let graph = ModuleLoader::new(vec![system_lib]).load(&entry).unwrap();
+    assert!(graph.diagnostics.is_empty(), "{:?}", graph.diagnostics);
+    assert!(!graph
+        .modules
+        .iter()
+        .any(|m| m.path.file_name().unwrap() == "package-loader.os"));
+    let main = graph
+        .modules
+        .iter()
+        .find(|m| m.path.file_name().unwrap() == "main.os")
+        .unwrap();
+    let module = graph
+        .modules
+        .iter()
+        .find(|m| m.path.file_name().unwrap() == "Модуль.os")
+        .unwrap();
+    assert_eq!(main.imports[0].target, Some(module.id));
+    assert_eq!(module.symbols.len(), 1);
+    assert_eq!(module.symbols[0].name, "Модуль");
+    assert_eq!(module.symbols[0].kind, ModuleSymbolKind::Module);
     let _ = fs::remove_dir_all(dir);
 }

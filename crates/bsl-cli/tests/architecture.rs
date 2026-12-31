@@ -79,6 +79,7 @@ fn assert_only_deps(crate_name: &str, allowed: &[&str]) {
 fn dependency_rule_is_enforced() {
     assert!(section_deps("bsl-abi", "dependencies").is_empty());
     assert!(section_deps("bsl-stdlib", "dependencies").is_empty());
+    assert!(section_deps("bsl-literal", "dependencies").is_empty());
     assert!(section_deps("bsl-syntax", "dependencies").is_empty());
     assert!(
         !section_deps("bsl-syntax", "dev-dependencies").contains("bsl-abi"),
@@ -86,9 +87,48 @@ fn dependency_rule_is_enforced() {
     );
 
     assert_only_deps("bsl-semantics", &["bsl-syntax", "bsl-stdlib"]);
-    assert_only_deps("bsl-ir", &["bsl-syntax", "bsl-semantics"]);
+    assert_only_deps("bsl-ir", &["bsl-syntax", "bsl-semantics", "bsl-literal"]);
     assert_only_deps("bsl-frontend", &["bsl-syntax", "bsl-semantics", "bsl-ir"]);
-    assert_only_deps("bsl-runtime", &["bsl-abi", "bsl-stdlib"]);
+    // Stage 3.6 increment 3: bsl-rt-core is the runtime's pure-model core
+    // (value/heap state machine, ops/args/encoding, pure date math, regex
+    // engine) and may only depend on the shared ABI contract;
+    // bsl-rt-stdlib owns the `Runtime` facade, its dispatchers and every
+    // domain module and depends only on the core; the FFI shell bsl-runtime
+    // keeps the staticlib and re-exports both.
+    assert_only_deps("bsl-rt-core", &["bsl-abi", "bsl-literal"]);
+    assert_only_deps("bsl-rt-stdlib", &["bsl-rt-core"]);
+    assert_only_deps(
+        "bsl-runtime",
+        &["bsl-abi", "bsl-stdlib", "bsl-rt-core", "bsl-rt-stdlib"],
+    );
+    for forbidden in [
+        "bsl-rt-stdlib",
+        "bsl-llvm",
+        "bsl-cli",
+        "bsl-conformance",
+        "bsl-vm",
+        "bsl-host",
+    ] {
+        assert!(
+            !section_deps("bsl-rt-core", "dependencies").contains(forbidden),
+            "bsl-rt-core [dependencies] must not include {forbidden}"
+        );
+    }
+    for forbidden in [
+        "bsl-abi",
+        "bsl-stdlib",
+        "bsl-runtime",
+        "bsl-llvm",
+        "bsl-cli",
+        "bsl-conformance",
+        "bsl-vm",
+        "bsl-host",
+    ] {
+        assert!(
+            !section_deps("bsl-rt-stdlib", "dependencies").contains(forbidden),
+            "bsl-rt-stdlib [dependencies] must not include {forbidden}"
+        );
+    }
 
     for forbidden in ["bsl-conformance", "bsl-llvm", "bsl-cli"] {
         assert!(
@@ -109,7 +149,29 @@ fn dependency_rule_is_enforced() {
             "bsl-conformance [dependencies] must not include {forbidden}"
         );
     }
-    assert_only_deps("bsl-cli", &["bsl-syntax", "bsl-conformance", "bsl-llvm"]);
+    // Stage 3.3: the script-execution service layer lives in bsl-host;
+    // the CLI must not reach the reference/test crate.
+    assert_only_deps(
+        "bsl-host",
+        &["bsl-runtime", "bsl-vm", "bsl-frontend", "bsl-semantics"],
+    );
+    for forbidden in ["bsl-llvm", "bsl-cli", "bsl-conformance"] {
+        assert!(
+            !section_deps("bsl-host", "dependencies").contains(forbidden),
+            "bsl-host [dependencies] must not include {forbidden}"
+        );
+    }
+    assert_only_deps("bsl-conformance", &["bsl-host"]);
+    assert!(
+        section_deps("bsl-conformance", "dependencies").contains("bsl-host"),
+        "bsl-conformance re-exports the host surface: {deps:?}",
+        deps = section_deps("bsl-conformance", "dependencies")
+    );
+    assert_only_deps("bsl-cli", &["bsl-syntax", "bsl-host", "bsl-llvm"]);
+    assert!(
+        !section_deps("bsl-cli", "dependencies").contains("bsl-conformance"),
+        "bsl-cli [dependencies] must not include bsl-conformance (audit item 3.3)"
+    );
 }
 
 fn source_files(crate_name: &str) -> Vec<PathBuf> {
@@ -146,6 +208,7 @@ fn inner_layers_do_not_touch_os_services() {
     for crate_name in [
         "bsl-abi",
         "bsl-stdlib",
+        "bsl-literal",
         "bsl-syntax",
         "bsl-semantics",
         "bsl-ir",

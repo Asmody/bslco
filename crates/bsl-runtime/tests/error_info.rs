@@ -71,13 +71,15 @@ fn error_info_constructor_validates_arguments() {
         "unexpected error: {bad_description:?}"
     );
 
-    let bad_stack = rt
+    // OneScript: the second constructor argument is arbitrary parameters
+    // data exposed through `.Параметры`, not a validated stack array.
+    let with_parameters = rt
         .new_object("ИнформацияОбОшибке", &[description, Value::int(1)])
-        .expect_err("non-array stack must fail");
-    assert!(
-        matches!(bad_stack, RuntimeError::Bsl(ref message) if message.contains("ИнформацияОбОшибке")),
-        "unexpected error: {bad_stack:?}"
-    );
+        .expect("arbitrary parameters must be accepted");
+    let parameters = rt
+        .member_get(with_parameters, "Параметры")
+        .expect(".Параметры");
+    assert_eq!(parameters.as_int(), Some(1));
 
     let bad_cause = rt
         .new_object("ИнформацияОбОшибке", &[description, stack, cause_value])
